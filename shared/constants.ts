@@ -10,6 +10,8 @@ import type {
   BotDifficultyMetadata,
   BotPersonality,
   BotPersonalityMetadata,
+  BossId,
+  BossMetadata,
   CalloutBubble,
   ChaosMutatorId,
   ChaosMutatorMetadata,
@@ -30,6 +32,7 @@ import type {
   TitleMetadata,
   TrailId,
   TrailMetadata,
+  UltimateMetadata,
   WeaponMetadata,
   WeaponType,
 } from './types';
@@ -472,6 +475,138 @@ export const DEFAULT_CUSTOM_RULES: CustomMatchRules = {
   enablePoisonFog: true,
   enableChaos: true,
   enableColdSwim: true,
+  enableUltimates: true,
+};
+
+export const BOSS_IDS: BossId[] = ['magma_rex', 'kraken', 'mecha_void'];
+
+export const BOSSES: Record<BossId, BossMetadata> = {
+  magma_rex: {
+    id: 'magma_rex',
+    name: 'Magma Rex Bạo Chúa',
+    emoji: '🦖',
+    arenaMap: 'volcano',
+    maxHp: 1200,
+    description: 'Khủng long dung nham khổng lồ với cú dậm vỡ đất & cầu lửa!',
+    accentColor: '#ff5722',
+  },
+  kraken: {
+    id: 'kraken',
+    name: 'Kraken Biển Sâu',
+    emoji: '🐙',
+    arenaMap: 'pirate',
+    maxHp: 1100,
+    description: 'Quái thú xúc tu đại dương quét sạch hai chiến thuyền hải tặc!',
+    accentColor: '#00b4d8',
+  },
+  mecha_void: {
+    id: 'mecha_void',
+    name: 'Mecha Hư Không',
+    emoji: '🤖',
+    arenaMap: 'blackhole',
+    maxHp: 1300,
+    description: 'Cỗ máy hố đen tối thượng bắn tia laser quét toàn sàn đấu!',
+    accentColor: '#a855f7',
+  },
+};
+
+export const ULTIMATES: Record<AnimalId, UltimateMetadata> = {
+  corgi: {
+    id: 'corgi',
+    name: 'Cú Húc Hoàng Gia',
+    emoji: '🐶',
+    description: 'Lao ủi siêu tốc hất tung mọi đối thủ trên đường!',
+    color: '#f59e0b',
+    duration: 4.5,
+  },
+  cat: {
+    id: 'cat',
+    name: 'Liên Hoàn Móng Vuốt',
+    emoji: '🐱',
+    description: 'Tốc độ chớp nhoáng kèm cú vả bay nửa sân!',
+    color: '#fb923c',
+    duration: 4.5,
+  },
+  duck: {
+    id: 'duck',
+    name: 'Sóng Âm Quạc Quạc',
+    emoji: '🦆',
+    description: 'Gào sóng âm 360° đẩy văng toàn bộ đối thủ gần!',
+    color: '#facc15',
+    duration: 4.0,
+  },
+  panda: {
+    id: 'panda',
+    name: 'Lăn Tròn Kungfu',
+    emoji: '🐼',
+    description: 'Hóa quả cầu gấu trúc lăn nghiền nát sàn đấu!',
+    color: '#10b981',
+    duration: 4.5,
+  },
+  bunny: {
+    id: 'bunny',
+    name: 'Siêu Bật Lò Xo',
+    emoji: '🐰',
+    description: 'Bật nhảy siêu cao & tung Dropkick địa chấn trên không!',
+    color: '#f472b6',
+    duration: 5.0,
+  },
+  croc: {
+    id: 'croc',
+    name: 'Vòng Xoáy Tử Thần',
+    emoji: '🐊',
+    description: 'Quay cuồng càn quét miễn khống chế cực gắt!',
+    color: '#22c55e',
+    duration: 4.5,
+  },
+  shiba: {
+    id: 'shiba',
+    name: 'Hào Quang Láo Cá',
+    emoji: '🐕',
+    description: 'Tăng tốc né tránh tối đa & cú đấm Bonk chí mạng!',
+    color: '#ea580c',
+    duration: 4.5,
+  },
+  fox: {
+    id: 'fox',
+    name: 'Ảo Ảnh Đuôi Lửa',
+    emoji: '🦊',
+    description: 'Lướt nhanh rực lửa hất văng mọi kẻ cản đường!',
+    color: '#ff6b35',
+    duration: 4.5,
+  },
+  penguin: {
+    id: 'penguin',
+    name: 'Bão Tuyết Nam Cực',
+    emoji: '🐧',
+    description: 'Trượt băng siêu tốc kèm luồng khí đóng băng quanh thân!',
+    color: '#38bdf8',
+    duration: 4.5,
+  },
+  pig: {
+    id: 'pig',
+    name: 'Cú Húc Khổng Lồ',
+    emoji: '🐷',
+    description: 'Phóng to nặng ký tông bay cả đội hình đối phương!',
+    color: '#fb7185',
+    duration: 5.0,
+  },
+  otter: {
+    id: 'otter',
+    name: 'Đại Thủy Triều',
+    emoji: '🦦',
+    description: 'Tạo vòng xoáy nước đẩy lùi & đánh rớt vũ khí đối thủ!',
+    color: '#0ea5e9',
+    duration: 4.5,
+  },
+  dino: {
+    id: 'dino',
+    name: 'Gầm Vang Kỷ Jura',
+    emoji: '🦖',
+    description: 'Gầm rung chuyển mặt đất làm choáng kẻ địch xung quanh!',
+    color: '#34d399',
+    duration: 4.0,
+  },
 };
 
 export const DEFAULT_LOADOUT: AccessoryLoadout = {
@@ -531,6 +666,8 @@ export const MAP_IDS: MapId[] = [
   'blackhole',
   'candy_factory',
   'ice_rink',
+  'gauntlet',
+  'sky_tower',
 ];
 
 export const MAPS: Record<MapId, MapMetadata> = {
@@ -719,6 +856,74 @@ export const MAPS: Record<MapId, MapMetadata> = {
       [4.2, 1.2, -3.5],
       [-4.2, 1.2, 3.5],
       [4.2, 1.2, 3.5],
+    ],
+  },
+  gauntlet: {
+    id: 'gauntlet',
+    name: 'Đường Đua Bão Tố',
+    description: 'Chinh phục búa xoay, thanh quét & băng chuyền để cán đích đầu tiên!',
+    hazardLabel: 'Thanh quét, búa xoay & băng chuyền',
+    friction: 0.56,
+    killY: -6.5,
+    roundDuration: 105,
+    spawnPoints: [
+      [-3.0, 1.2, 31.0],
+      [0, 1.2, 31.5],
+      [3.0, 1.2, 31.0],
+      [-3.0, 1.2, 33.5],
+      [0, 1.2, 34.0],
+      [3.0, 1.2, 33.5],
+    ],
+  },
+  sky_tower: {
+    id: 'sky_tower',
+    name: 'Tháp Sụp Đổ 3 Tầng',
+    description: '3 tầng sàn kính & gạch vỡ nát dưới chân — rơi xuống tầng cuối để sống sót!',
+    hazardLabel: 'Sàn kính vỡ & gạch sụp 3 tầng',
+    friction: 0.58,
+    killY: -5.5,
+    roundDuration: 105,
+    spawnPoints: [
+      [-3.5, 9.6, -2.5],
+      [3.5, 9.6, -2.5],
+      [-3.5, 9.6, 2.5],
+      [3.5, 9.6, 2.5],
+      [0, 9.6, -3.5],
+      [0, 9.6, 3.5],
+    ],
+  },
+  plaza: {
+    id: 'plaza',
+    name: 'Quảng Trường Tiệc 3D',
+    description: 'Công viên tương tác tự do — dạo chơi, quay Gacha & bước lên bục chọn bản đồ!',
+    hazardLabel: 'Bục chọn bản đồ & Máy Gacha',
+    friction: 0.6,
+    killY: -5.0,
+    roundDuration: 999,
+    spawnPoints: [
+      [-4.5, 1.2, 4.5],
+      [4.5, 1.2, 4.5],
+      [-4.5, 1.2, -4.5],
+      [4.5, 1.2, -4.5],
+      [0, 1.2, 6.0],
+      [0, 1.2, -6.0],
+    ],
+  },
+  custom: {
+    id: 'custom',
+    name: 'Đấu Trường Tự Tạo',
+    description: 'Bản đồ tùy biến do chính bạn tự ghép khối đảo, cầu, bệ nhảy & đại bác!',
+    hazardLabel: 'Bản đồ tự thiết kế',
+    friction: 0.58,
+    killY: -6.0,
+    roundDuration: 90,
+    spawnPoints: [
+      [-4.5, 1.2, -2.5],
+      [0, 1.2, -3.0],
+      [4.5, 1.2, -2.5],
+      [-4.5, 1.2, 2.5],
+      [0, 1.2, 3.0],
+      [4.5, 1.2, 2.5],
     ],
   },
 };
@@ -948,6 +1153,9 @@ export const GAME_MODE_IDS: GameMode[] = [
   'candy_heist',
   'hockey',
   'dojo',
+  'boss_raid',
+  'obstacle_race',
+  'plaza',
 ];
 
 export const GAME_MODES: Record<GameMode, GameModeMetadata> = {
@@ -999,6 +1207,24 @@ export const GAME_MODES: Record<GameMode, GameModeMetadata> = {
     emoji: '🥋',
     description: 'Thử mọi vũ khí, luyện Phản Đòn & Tụ Lực với bù nhìn tự hồi sinh!',
   },
+  boss_raid: {
+    id: 'boss_raid',
+    name: 'Đánh Trùm Co-op',
+    emoji: '🦖',
+    description: 'Hợp lực cả đội hạ gục Siêu Trùm khổng lồ với 3 giai đoạn!',
+  },
+  obstacle_race: {
+    id: 'obstacle_race',
+    name: 'Đua Vượt Chướng Ngại',
+    emoji: '🏃',
+    description: 'Chạy nước rút qua búa xoay, thanh quét & băng chuyền tới đích!',
+  },
+  plaza: {
+    id: 'plaza',
+    name: 'Quảng Trường 3D',
+    emoji: '🎡',
+    description: 'Sảnh tự do đi dạo, quay Gacha & bước lên bục chọn đấu trường!',
+  },
 };
 
 export const SOLO_MODE_IDS: SoloMode[] = [
@@ -1012,6 +1238,9 @@ export const SOLO_MODE_IDS: SoloMode[] = [
   'candy_heist',
   'hockey',
   'dojo',
+  'boss_raid',
+  'obstacle_race',
+  'plaza',
 ];
 
 export const SOLO_MODES: Record<SoloMode, SoloModeMetadata> = {
@@ -1074,6 +1303,24 @@ export const SOLO_MODES: Record<SoloMode, SoloModeMetadata> = {
     name: 'Phòng Tập Chiêu',
     emoji: '🥋',
     description: 'Tập luyện tự do cùng bù nhìn & triệu hồi mọi vũ khí!',
+  },
+  boss_raid: {
+    id: 'boss_raid',
+    name: 'Đánh Trùm Co-op',
+    emoji: '🦖',
+    description: 'Cùng đồng đội Bot đánh bại Siêu Trùm 3 giai đoạn!',
+  },
+  obstacle_race: {
+    id: 'obstacle_race',
+    name: 'Đua Vượt Chướng Ngại',
+    emoji: '🏃',
+    description: 'Vượt qua Đường Đua Bão Tố chạm vạch đích sớm nhất!',
+  },
+  plaza: {
+    id: 'plaza',
+    name: 'Quảng Trường 3D',
+    emoji: '🎡',
+    description: 'Dạo chơi Quảng Trường 3D, thử máy Gacha & chọn bản đồ!',
   },
 };
 

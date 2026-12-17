@@ -2777,6 +2777,80 @@ export function createProjectileVisual(p: ProjectileSnapshot): ProjectileVisual 
       bodyGroup.add(fuseSpark);
       break;
     }
+
+    case 'boss_orb': {
+      const orbCoreMat = new THREE.MeshStandardMaterial({
+        color: 0xf472b6,
+        emissive: 0xa855f7,
+        emissiveIntensity: 1.08,
+        roughness: 0.14,
+      });
+      const outerAuraMat = new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.42,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const orbRingMat = new THREE.MeshStandardMaterial({
+        color: 0x7df9ff,
+        emissive: 0x22d3ee,
+        emissiveIntensity: 0.95,
+        roughness: 0.2,
+      });
+
+      const core = new THREE.Mesh(new THREE.SphereGeometry(0.38, 18, 14), orbCoreMat);
+      core.castShadow = true;
+      bodyGroup.add(core);
+
+      const halo = new THREE.Mesh(new THREE.SphereGeometry(0.52, 16, 12), outerAuraMat);
+      bodyGroup.add(halo);
+
+      const ringA = new THREE.Mesh(new THREE.TorusGeometry(0.5, 0.04, 8, 24), orbRingMat);
+      ringA.name = 'orbRingA';
+      bodyGroup.add(ringA);
+
+      const ringB = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.036, 8, 24), orbRingMat);
+      ringB.name = 'orbRingB';
+      ringB.rotation.x = Math.PI / 2;
+      bodyGroup.add(ringB);
+      break;
+    }
+
+    case 'egg_bomb': {
+      const shellMat = new THREE.MeshPhysicalMaterial({
+        color: 0xfff8dc,
+        roughness: 0.22,
+        metalness: 0.04,
+        clearcoat: 0.85,
+      });
+      const goldBandMat = new THREE.MeshStandardMaterial({
+        color: 0xffc300,
+        roughness: 0.22,
+        metalness: 0.72,
+      });
+      const sparkMat = new THREE.MeshStandardMaterial({
+        color: 0xffea70,
+        emissive: 0xff8c00,
+        emissiveIntensity: 1.05,
+        roughness: 0.2,
+      });
+
+      const eggMesh = new THREE.Mesh(new THREE.SphereGeometry(0.24, 18, 14), shellMat);
+      eggMesh.scale.set(1, 1.32, 1);
+      eggMesh.castShadow = true;
+      bodyGroup.add(eggMesh);
+
+      const belt = new THREE.Mesh(new THREE.TorusGeometry(0.242, 0.026, 8, 20), goldBandMat);
+      belt.rotation.x = Math.PI / 2 + 0.25;
+      belt.position.y = 0.02;
+      bodyGroup.add(belt);
+
+      fuseSpark = new THREE.Mesh(createStarShapeGeometry(0.085, 0.032, 5, 0.012), sparkMat);
+      fuseSpark.position.set(0, 0.34, 0);
+      bodyGroup.add(fuseSpark);
+      break;
+    }
   }
 
   const visual: ProjectileVisual = {
@@ -2885,13 +2959,21 @@ export function updateProjectileVisual(
       p.rotY + time * 11,
       Math.cos(time * 16) * 0.55
     );
-  } else if (p.kind === 'mini_bomb') {
+  } else if (p.kind === 'mini_bomb' || p.kind === 'egg_bomb') {
     v.bodyGroup.rotation.set(time * 7, p.rotY + time * 5, time * 8);
     if (v.fuseSpark) {
       const s = 0.75 + Math.sin(time * 34) * 0.3;
       v.fuseSpark.scale.setScalar(s);
       v.fuseSpark.rotation.z = time * 16;
     }
+  } else if (p.kind === 'boss_orb') {
+    const pulse = 0.94 + Math.sin(time * 12) * 0.1;
+    v.bodyGroup.scale.setScalar(pulse);
+    v.bodyGroup.rotation.set(time * 3.5, time * 4.8, time * 2.5);
+    const ringA = v.bodyGroup.getObjectByName('orbRingA');
+    const ringB = v.bodyGroup.getObjectByName('orbRingB');
+    if (ringA) ringA.rotation.x = time * 9.5;
+    if (ringB) ringB.rotation.y = -time * 11.2;
   }
 }
 

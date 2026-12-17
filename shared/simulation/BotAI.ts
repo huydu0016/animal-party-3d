@@ -134,7 +134,7 @@ export class BotAI {
     dt: number,
     difficulty: BotDifficulty = 'normal',
   ): PlayerInput {
-    if (!bot.alive || snapshot.phase !== 'playing' || bot.isDummy) {
+    if (!bot.alive || snapshot.phase !== 'playing' || bot.isDummy || bot.action === 'downed') {
       return { ...DEFAULT_INPUT };
     }
 
@@ -207,6 +207,7 @@ export class BotAI {
     let headbutt = false;
     let dodge = false;
     let guard = false;
+    let ult = false;
     let emote: EmoteType | null = null;
 
     if (bot.hp < 35 && mem.emoteCooldown <= 0 && this.nextRand(mem) < 0.35) {
@@ -251,7 +252,7 @@ export class BotAI {
           )
         : null;
 
-    const safeAnchor = this.getSafeAnchor(bot, snapshot);
+    const safeAnchor = this.getSafeAnchor(bot, snapshot, arena);
 
     // 2. Carrying a KO'd opponent -> walk toward nearest edge (without walking off!) and toss them off!
     if (bot.action === 'carrying' && bot.grabTargetId) {
@@ -690,6 +691,111 @@ export class BotAI {
             grab = true;
           }
         }
+      } else if (snapshot.boss && snapshot.boss.hp > 0) {
+        const b = snapshot.boss;
+        const downedAlly = snapshot.fighters.find(
+          (f) => f.id !== bot.id && f.alive && f.action === 'downed',
+        );
+
+        let dodgeBossDanger = false;
+        for (const tl of b.telegraphs) {
+          if (tl.kind === 'laser' && tl.danger) {
+            const ang = tl.angle ?? 0;
+            const ux = Math.sin(ang);
+            const uz = Math.cos(ang);
+            const dx = bot.x - tl.x;
+            const dz = bot.z - tl.z;
+            const along = dx * ux + dz * uz;
+            const perp = Math.abs(-dx * uz + dz * ux);
+            if (along >= 0 && along <= (tl.length ?? 12) && perp <= tl.radius + 1.1) {
+              if (bot.grounded) jump = true;
+              dodge = true;
+              dodgeBossDanger = true;
+              break;
+            }
+          } else if (Math.hypot(bot.x - tl.x, bot.z - tl.z) <= tl.radius + 0.8 && tl.progress > 0.35) {
+            const dx = bot.x - tl.x;
+            const dz = bot.z - tl.z;
+            const d = Math.hypot(dx, dz) || 1;
+            moveX = dx / d;
+            moveZ = dz / d;
+            sprint = bot.stamina > 12;
+            dodgeBossDanger = true;
+            break;
+          }
+        }
+
+        if (!dodgeBossDanger && downedAlly) {
+          const dx = downedAlly.x - bot.x;
+          const dz = downedAlly.z - bot.z;
+          const d = Math.hypot(dx, dz) || 1;
+          moveX = dx / d;
+          moveZ = dz / d;
+          sprint = d > 2.2 && bot.stamina > 20;
+          if ((downedAlly.y - bot.y > 0.35 || (snapshot.hazard.map === 'volcano' && d > 2.1)) && bot.grounded) {
+            jump = true;
+          }
+          if (d <= 2.1 && Math.abs(downedAlly.y - bot.y) <= 0.65) {
+            moveX = 0;
+            moveZ = 0;
+            grab = true;
+          }
+        } else if (!dodgeBossDanger) {
+          const incomingOrb = snapshot.projectiles?.find(
+            (p) =>
+              p.kind === 'boss_orb' &&
+              p.ownerId === '__boss__' &&
+              Math.hypot(p.x - bot.x, p.z - bot.z) < 2.2,
+          );
+          if (incomingOrb) {
+            guard = true;
+          } else {
+            const dx = b.x - bot.x;
+            const dz = b.z - bot.z;
+            const d = Math.hypot(dx, dz) || 1;
+            if (d > 2.75) {
+              moveX = dx / d;
+              moveZ = dz / d;
+              sprint = d > 5.0 && bot.stamina > 25 && !bot.exhausted;
+              if (snapshot.hazard.map === 'volcano' && d < 4.8 && bot.y < 1.25 && bot.grounded) {
+                jump = true;
+              }
+            }
+            if (d <= 4.2 && mem.actionCooldown <= 0) {
+              punch = true;
+              if ((bot.ultCharge ?? 0) >= 100) ult = true;
+              mem.actionCooldown = tuning.attackMin + this.nextRand(mem) * tuning.attackRange;
+            }
+          }
+        }
+      } else if (activeMode === 'obstacle_race' || snapshot.hazard.map === 'gauntlet') {
+        let targetX = 0;
+        const targetZ = -35;
+        if (bot.z <= -4.5 && bot.z >= -23 && snapshot.destructibleTiles) {
+          const aheadPanes = snapshot.destructibleTiles.filter(
+            (t) => t.glass && !t.broken && t.z < bot.z + 0.5,
+          );
+          if (aheadPanes.length > 0) {
+            aheadPanes.sort((a, b) => b.z - a.z);
+            const rowPane = aheadPanes.find((p) => p.hp > 500) ?? aheadPanes[0];
+            targetX = rowPane.x;
+          }
+        } else if (bot.z < -22 && bot.z > -27) {
+          targetX = bot.x >= 0 ? 2.6 : -2.6;
+        }
+        const dx = targetX - bot.x;
+        const dz = targetZ - bot.z;
+        const d = Math.hypot(dx, dz) || 1;
+        moveX = dx / d;
+        moveZ = dz / d;
+        sprint = bot.stamina > 10 && !bot.exhausted;
+
+        // Jump sweepers & platform gaps
+        const nearSweeper = Math.abs(bot.z - 21.0) < 2.1 || Math.abs(bot.z - 15.0) < 2.1;
+        const nearGap = bot.grounded && !arena.isOverSafeGround(bot.x, bot.z - 1.5, 0.05);
+        if ((nearSweeper || nearGap) && bot.grounded) {
+          jump = true;
+        }
       } else {
         const distToKoth = koth ? Math.hypot(koth.x - bot.x, koth.z - bot.z) : 0;
         const mustRushKoth =
@@ -997,9 +1103,18 @@ export class BotAI {
       }
     }
 
-    // 7. Edge avoidance & wind counter-steering (skip center override during submarine stair climb)
+    if ((bot.ultCharge ?? 0) >= 100 && !(bot.ultActiveTimer && bot.ultActiveTimer > 0)) {
+      if (
+        (snapshot.boss && snapshot.boss.hp > 0 && Math.hypot(snapshot.boss.x - bot.x, snapshot.boss.z - bot.z) < 8.5) ||
+        (nearestEnemy && this.distXZ(bot, nearestEnemy) < 6.8)
+      ) {
+        ult = true;
+      }
+    }
+
+    // 7. Edge avoidance & wind counter-steering (skip center override during submarine stair climb or gauntlet race)
     const safe =
-      hazardUrgent && snapshot.map === 'submarine'
+      (hazardUrgent && snapshot.map === 'submarine') || snapshot.hazard.map === 'gauntlet'
         ? { moveX, moveZ, sprint, jump }
         : this.applyEdgeAndHazardSafety(
             bot,
@@ -1024,6 +1139,7 @@ export class BotAI {
       headbutt,
       dodge,
       guard,
+      ult,
       emote,
     };
   }
@@ -1084,7 +1200,11 @@ export class BotAI {
     return { moveX: mx, moveZ: mz, sprint: sp, jump: jp };
   }
 
-  private getSafeAnchor(bot: FighterSnapshot, snapshot: GameSnapshot): { x: number; z: number } {
+  private getSafeAnchor(
+    bot: FighterSnapshot,
+    snapshot: GameSnapshot,
+    arena: ArenaHandle,
+  ): { x: number; z: number } {
     const activeMode = snapshot.cupRoundMode ?? snapshot.gameMode;
     if (activeMode === 'koth' && snapshot.koth) {
       return { x: snapshot.koth.x, z: snapshot.koth.z };
@@ -1160,8 +1280,28 @@ export class BotAI {
       }
       return { x: 0, z: 0 };
     }
-    if (snapshot.hazard.map === 'candy_factory' || snapshot.hazard.map === 'ice_rink') {
+    if (snapshot.hazard.map === 'candy_factory' || snapshot.hazard.map === 'ice_rink' || snapshot.hazard.map === 'plaza') {
       return { x: 0, z: 0 };
+    }
+    if (snapshot.hazard.map === 'sky_tower' && snapshot.destructibleTiles) {
+      let best = { x: 0, z: 0 };
+      let bestScore = Infinity;
+      for (const t of snapshot.destructibleTiles) {
+        if (t.broken) continue;
+        const d = Math.hypot(t.x - bot.x, t.z - bot.z) + Math.abs(t.y - bot.y) * 0.4;
+        if (d < bestScore) {
+          bestScore = d;
+          best = { x: t.x, z: t.z };
+        }
+      }
+      return best;
+    }
+    if (snapshot.hazard.map === 'gauntlet') {
+      return { x: 0, z: -35 };
+    }
+    if (snapshot.hazard.map === 'custom') {
+      const c = arena.getKothCenter();
+      return { x: c.x, z: c.z };
     }
     return { x: -0.5, z: 0 };
   }

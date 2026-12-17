@@ -1,16 +1,20 @@
 import * as THREE from 'three';
 import {
   ANIMALS,
+  BOSSES,
   CALLOUT_BUBBLES,
   DEFAULT_LOADOUT,
   loadoutPrimaryAccessory,
   normalizeLoadout,
   TITLES,
+  ULTIMATES,
 } from '../../shared/constants';
 import type {
   AccessoryId,
   AccessoryLoadout,
   AnimalId,
+  BossId,
+  BossSnapshot,
   FighterSnapshot,
   SkinId,
   TeamId,
@@ -21,6 +25,21 @@ import type { CustomModelLoader } from './CustomModelLoader';
 import { createWeaponModel, disposeHierarchy } from './WeaponMeshFactory';
 
 export type PunchVariant = 'jab' | 'hook' | 'haymaker' | 'throw';
+
+export interface BossRig {
+  id: BossId;
+  root: THREE.Group;
+  bodyPivot: THREE.Group;
+  headPivot: THREE.Group;
+  leftArm: THREE.Group;
+  rightArm: THREE.Group;
+  tailOrRings: THREE.Group;
+  tentacles: THREE.Group[];
+  auraMesh: THREE.Mesh;
+  ringGroup: THREE.Group;
+  curPhase: number;
+  phaseTime: number;
+}
 
 export interface WeaponModelHandle {
   group: THREE.Group;
@@ -81,6 +100,9 @@ export interface AnimalRig {
   rightBrow: THREE.Object3D;
   dizzyRing: THREE.Group;
   powerAura: THREE.Group;
+  ultAuraGroup: THREE.Group;
+  reviveHaloGroup: THREE.Group;
+  lastUltColorHex: string;
   streakFlameGroup: THREE.Group;
   crownMesh: THREE.Group;
   frozenCube: THREE.Group;
@@ -1576,6 +1598,15 @@ export class AnimalMeshFactory {
     powerAura.visible = false;
     root.add(powerAura);
 
+    const ultAuraGroup = this.buildUltAura();
+    ultAuraGroup.visible = false;
+    root.add(ultAuraGroup);
+
+    const reviveHaloGroup = this.buildReviveHalo();
+    reviveHaloGroup.position.set(0, -0.495, 0);
+    reviveHaloGroup.visible = false;
+    root.add(reviveHaloGroup);
+
     const streakFlameGroup = this.buildStreakFlameAura();
     streakFlameGroup.position.set(0, 0.05, 0);
     streakFlameGroup.visible = false;
@@ -1725,6 +1756,9 @@ export class AnimalMeshFactory {
       rightBrow,
       dizzyRing,
       powerAura,
+      ultAuraGroup,
+      reviveHaloGroup,
+      lastUltColorHex: '',
       streakFlameGroup,
       crownMesh,
       frozenCube,
@@ -2089,6 +2123,8 @@ export class AnimalMeshFactory {
       rig.shockMouth,
       rig.weaponMount,
       rig.crownMesh,
+      rig.ultAuraGroup,
+      rig.reviveHaloGroup,
       rig.streakFlameGroup,
       rig.frozenCube,
       rig.shockRing,
@@ -2267,6 +2303,13 @@ export class AnimalMeshFactory {
       } else {
         rig.teamRing.visible = false;
       }
+      if (rig.reviveHaloGroup.visible) {
+        rig.reviveHaloGroup.position.y = -0.492;
+      }
+      const ultFloorFallback = rig.ultAuraGroup.userData.floorGroup as THREE.Group | undefined;
+      if (ultFloorFallback) {
+        ultFloorFallback.position.y = -0.488;
+      }
       return;
     }
 
@@ -2298,6 +2341,15 @@ export class AnimalMeshFactory {
       rig.teamRing.scale.setScalar(tPulse);
     } else {
       rig.teamRing.visible = false;
+    }
+
+    if (rig.reviveHaloGroup.visible) {
+      rig.reviveHaloGroup.position.y = (localSurfaceY + 0.036) * invScale;
+    }
+    const ultFloor = rig.ultAuraGroup.userData.floorGroup as THREE.Group | undefined;
+    if (ultFloor) {
+      ultFloor.position.y =
+        heightAbove < 3.2 ? (localSurfaceY + 0.038) * invScale : -0.488;
     }
   }
 
@@ -2492,14 +2544,26 @@ export class AnimalMeshFactory {
       rig.bellyFlopTimer = Math.max(0, rig.bellyFlopTimer - dt);
     }
 
-    // Normalize bodyRotY after 360° haymaker spin & bodyRotX after 360° dodge roll so we never unwind backward
-    if (snapshot.action !== 'punch' || rig.punchVariant !== 'haymaker') {
+    // Normalize bodyRotY after 360° haymaker / ultimate spin & bodyRotX after 360° dodge / panda bowling roll so we never unwind backward
+    const isUltActiveForWrap =
+      snapshot.alive &&
+      snapshot.action !== 'ko' &&
+      (snapshot.action === 'ultimate' || (snapshot.ultActiveTimer ?? 0) > 0);
+    const isUltSpinY =
+      isUltActiveForWrap &&
+      (snapshot.animal === 'penguin' ||
+        snapshot.animal === 'croc' ||
+        snapshot.animal === 'otter' ||
+        snapshot.animal === 'duck');
+    const isUltRollX = isUltActiveForWrap && snapshot.animal === 'panda';
+
+    if ((snapshot.action !== 'punch' || rig.punchVariant !== 'haymaker') && !isUltSpinY) {
       rig.curBodyRotY = Math.atan2(Math.sin(rig.curBodyRotY), Math.cos(rig.curBodyRotY));
     }
     if (snapshot.action === 'dodge' && rig.prevAction !== 'dodge') {
       const initDodge = snapshot.dodgeTimer ?? snapshot.actionTimer;
       rig.dodgeDuration = Math.max(0.24, initDodge > 0.05 ? initDodge : 0.32);
-    } else if (snapshot.action !== 'dodge') {
+    } else if (snapshot.action !== 'dodge' && !isUltRollX) {
       rig.curBodyRotX = Math.atan2(Math.sin(rig.curBodyRotX), Math.cos(rig.curBodyRotX));
     }
 
@@ -2550,6 +2614,14 @@ export class AnimalMeshFactory {
     const isClimbing = snapshot.action === 'climb' || Boolean(snapshot.climbing);
     const isAnchored = snapshot.action === 'anchored' || Boolean(snapshot.anchoredPropId);
     const isExhausted = snapshot.action === 'exhausted' || Boolean(snapshot.exhausted);
+    const isDowned =
+      snapshot.alive && (snapshot.action === 'downed' || (snapshot.downedTimer ?? 0) > 0);
+    const isReviving = snapshot.alive && snapshot.action === 'reviving';
+    const isUltActive =
+      snapshot.alive &&
+      !isKo &&
+      !isDowned &&
+      (snapshot.action === 'ultimate' || (snapshot.ultActiveTimer ?? 0) > 0);
     const stumbleVal = snapshot.stumbleTimer ?? 0;
 
     const shockEyeFlash = isShocked && Math.sin(time * 54) > 0.15;
@@ -2558,9 +2630,12 @@ export class AnimalMeshFactory {
       !isClimbing &&
       (snapshot.vy < -7.5 || Math.hypot(snapshot.vx, snapshot.vy, snapshot.vz) > 12.5);
     const isColdShiver = isSwimming && (snapshot.chillProgress ?? 0) > 0.2;
+    const isUltRoarMouth =
+      isUltActive && (snapshot.animal === 'dino' || snapshot.animal === 'duck');
     const isOShock =
       !isColdShiver &&
-      (stumbleVal > 0 ||
+      (isUltRoarMouth ||
+        stumbleVal > 0 ||
         isAnchored ||
         isFallingFast ||
         isLedgeGrab ||
@@ -2578,11 +2653,11 @@ export class AnimalMeshFactory {
       this.updateFacialExpressions(
         rig,
         time,
-        snapshot.action,
+        isDowned ? 'downed' : isUltActive ? 'ultimate' : snapshot.action,
         hasActiveEmote ? snapshot.emote : null,
         isOShock,
         rig.candyChompTimer > 0,
-        isExhausted,
+        isExhausted || isDowned,
         isColdShiver
       );
     } else {
@@ -2657,6 +2732,136 @@ export class AnimalMeshFactory {
       rig.loadout.head !== 'crown' &&
       Boolean(options?.isLeader && snapshot.score > 0);
     rig.localRing.visible = Boolean(options?.isLocalPlayer && snapshot.alive);
+
+    // Species-Colored Radiant Ultimate Power Aura (action === 'ultimate' || ultActiveTimer > 0)
+    rig.ultAuraGroup.visible = isUltActive;
+    if (isUltActive) {
+      const ultHex = ULTIMATES[snapshot.animal]?.color ?? '#facc15';
+      if (rig.lastUltColorHex !== ultHex) {
+        rig.lastUltColorHex = ultHex;
+        const primaryCol = new THREE.Color(ultHex);
+        const brightCol = primaryCol.clone().lerp(new THREE.Color(0xffffff), 0.52);
+        const baseRingMat = rig.ultAuraGroup.userData.baseRingMat as THREE.MeshBasicMaterial | undefined;
+        const crestMat = rig.ultAuraGroup.userData.crestMat as THREE.MeshBasicMaterial | undefined;
+        const orbitMat = rig.ultAuraGroup.userData.orbitMat as THREE.MeshBasicMaterial | undefined;
+        const pillarMat = rig.ultAuraGroup.userData.pillarMat as THREE.MeshBasicMaterial | undefined;
+        const sparkMat = rig.ultAuraGroup.userData.sparkMat as THREE.MeshBasicMaterial | undefined;
+        if (baseRingMat) baseRingMat.color.copy(primaryCol);
+        if (crestMat) crestMat.color.copy(brightCol);
+        if (orbitMat) orbitMat.color.copy(brightCol);
+        if (pillarMat) pillarMat.color.copy(primaryCol);
+        if (sparkMat) sparkMat.color.copy(brightCol);
+      }
+
+      const floorGroup = rig.ultAuraGroup.userData.floorGroup as THREE.Group | undefined;
+      const crestRing = rig.ultAuraGroup.userData.crestRing as THREE.Mesh | undefined;
+      const orbitA = rig.ultAuraGroup.userData.orbitA as THREE.Mesh | undefined;
+      const orbitB = rig.ultAuraGroup.userData.orbitB as THREE.Mesh | undefined;
+      const pillars = rig.ultAuraGroup.userData.pillars as THREE.Mesh[] | undefined;
+      const sparks = rig.ultAuraGroup.userData.sparks as THREE.Mesh[] | undefined;
+      const baseRingMat = rig.ultAuraGroup.userData.baseRingMat as THREE.MeshBasicMaterial | undefined;
+
+      const uPulse = 1 + Math.sin(time * 16) * 0.085;
+      if (floorGroup) {
+        floorGroup.scale.set(uPulse, 1, uPulse);
+        floorGroup.rotation.y = time * 3.8;
+      }
+      if (baseRingMat) {
+        baseRingMat.opacity = 0.64 + Math.sin(time * 18) * 0.14;
+      }
+      if (crestRing) {
+        crestRing.rotation.z = -time * 5.6;
+        const cScale = 0.96 + Math.cos(time * 14) * 0.07;
+        crestRing.scale.set(cScale, cScale, 1);
+      }
+      if (orbitA) {
+        orbitA.rotation.y = time * 8.4;
+        orbitA.rotation.x = 0.48 + Math.sin(time * 6) * 0.18;
+      }
+      if (orbitB) {
+        orbitB.rotation.y = -time * 7.6;
+        orbitB.rotation.z = -0.52 + Math.cos(time * 6.5) * 0.18;
+      }
+      if (pillars) {
+        for (let i = 0; i < pillars.length; i++) {
+          const pMesh = pillars[i];
+          const rise = (time * 2.4 + i * (1 / pillars.length)) % 1;
+          const ang = (i / pillars.length) * Math.PI * 2 + time * 3.2;
+          const rad = 0.66 - rise * 0.14;
+          pMesh.position.set(Math.cos(ang) * rad, -0.34 + rise * 1.18, Math.sin(ang) * rad);
+          const s = Math.sin(rise * Math.PI);
+          pMesh.scale.set(0.75 * s + 0.15, 1.35 * s + 0.2, 0.75 * s + 0.15);
+          pMesh.rotation.y = -ang;
+        }
+      }
+      if (sparks) {
+        for (let i = 0; i < sparks.length; i++) {
+          const sp = sparks[i];
+          const rise = (time * 1.85 + i * 0.125) % 1;
+          const ang = (i / sparks.length) * Math.PI * 2 + rise * Math.PI * 3.4 + time * 4.5;
+          const rad = 0.72 - rise * 0.24;
+          sp.position.set(Math.cos(ang) * rad, -0.28 + rise * 1.38, Math.sin(ang) * rad);
+          sp.rotation.set(time * 10 + i, ang, time * 8);
+          sp.scale.setScalar(0.24 + Math.sin(rise * Math.PI) * 0.92);
+        }
+      }
+    }
+
+    // Glowing Emerald Teammate Revive Progress Halo (action === 'downed' || downedTimer > 0)
+    rig.reviveHaloGroup.visible = isDowned;
+    if (isDowned) {
+      const revProg = THREE.MathUtils.clamp(snapshot.reviveProgress ?? 0, 0, 1);
+      const beaconPulse = 1 + Math.sin(time * (7 + revProg * 12)) * 0.045;
+      rig.reviveHaloGroup.scale.set(beaconPulse, 1, beaconPulse);
+
+      const outerRing = rig.reviveHaloGroup.userData.outerRing as THREE.Mesh | undefined;
+      const fillDisc = rig.reviveHaloGroup.userData.fillDisc as THREE.Mesh | undefined;
+      const arcSegs = rig.reviveHaloGroup.userData.arcSegs as THREE.Mesh[] | undefined;
+      const crosses = rig.reviveHaloGroup.userData.crosses as THREE.Group[] | undefined;
+
+      if (outerRing) {
+        outerRing.rotation.z = time * (1.4 + revProg * 3.6);
+        const oMat = outerRing.material as THREE.MeshBasicMaterial;
+        oMat.opacity = 0.58 + revProg * 0.24 + Math.sin(time * 9) * 0.08;
+      }
+      if (fillDisc) {
+        const discScale = THREE.MathUtils.lerp(0.16, 0.98, revProg);
+        fillDisc.scale.set(discScale, discScale, 1);
+        const fMat = fillDisc.material as THREE.MeshBasicMaterial;
+        fMat.opacity = 0.12 + revProg * 0.34;
+      }
+      if (arcSegs) {
+        const total = arcSegs.length;
+        for (let i = 0; i < total; i++) {
+          const seg = arcSegs[i];
+          const segStart = i / total;
+          const segEnd = (i + 1) / total;
+          const localFill =
+            revProg <= segStart
+              ? 0
+              : revProg >= segEnd
+              ? 1
+              : (revProg - segStart) / (segEnd - segStart);
+          seg.visible = localFill > 0.02 || i === 0;
+          const baseScale = revProg > 0.005 ? 0.35 + localFill * 0.65 : 0.45 + Math.sin(time * 8) * 0.15;
+          seg.scale.set(baseScale, 1, baseScale);
+          const sMat = seg.material as THREE.MeshBasicMaterial;
+          sMat.opacity = revProg > 0.005 ? 0.25 + localFill * 0.65 : 0.38;
+        }
+      }
+      if (crosses) {
+        for (let i = 0; i < crosses.length; i++) {
+          const cr = crosses[i];
+          const rise = (time * (0.95 + revProg * 1.45) + i * 0.25) % 1;
+          const ang = (i / crosses.length) * Math.PI * 2 + time * (1.4 + revProg * 2.4);
+          const rad = 0.68 - rise * 0.16;
+          cr.position.set(Math.cos(ang) * rad, 0.08 + rise * (0.62 + revProg * 0.42), Math.sin(ang) * rad);
+          cr.rotation.y = -ang + time * 2.5;
+          const cScale = Math.sin(rise * Math.PI) * (0.72 + revProg * 0.48);
+          cr.scale.setScalar(Math.max(0.05, cScale));
+        }
+      }
+    }
 
     // Prismatic Hex-Faceted Energy Dome Shield (Guard / Parry)
     const isParry = snapshot.action === 'parry';
@@ -2914,12 +3119,18 @@ export class AnimalMeshFactory {
       }
     } else {
       const weapon = snapshot.weaponType;
-      const effectiveAction: FighterSnapshot['action'] = isAnchored
+      const effectiveAction: FighterSnapshot['action'] = isDowned
+        ? 'downed'
+        : isReviving
+        ? 'reviving'
+        : isAnchored
         ? 'anchored'
         : isSwimming && snapshot.action !== 'ko'
         ? 'swim'
         : isClimbing && snapshot.action !== 'ko'
         ? 'climb'
+        : isUltActive && snapshot.action !== 'punch'
+        ? 'ultimate'
         : snapshot.action;
 
       switch (effectiveAction) {
@@ -3661,6 +3872,245 @@ export class AnimalMeshFactory {
           break;
         }
 
+        case 'downed': {
+          // Dramatic slumped kneeling SOS pose waiting for a teammate revive!
+          const revProg = THREE.MathUtils.clamp(snapshot.reviveProgress ?? 0, 0, 1);
+          const breathe = Math.sin(time * 4.6);
+          const sosWave = Math.sin(time * (8.5 + revProg * 6));
+          bodyPosY = -0.22 + revProg * 0.08 + breathe * 0.02;
+          bodyRotX = 0.54 - revProg * 0.2 + breathe * 0.05;
+          bodyRotZ = 0.18 * (1 - revProg * 0.5) + Math.sin(time * 3.4) * 0.05;
+          headRotX = 0.28 - revProg * 0.18 + breathe * 0.07;
+          headRotZ = -0.15 + sosWave * 0.08;
+          // Both knees folded beneath torso
+          lLegX = -1.16;
+          rLegX = -1.04;
+          // Left paw bracing near floor, right paw weakly raised waving SOS for allies
+          lArmX = -0.66;
+          lArmZ = 0.3;
+          rArmX = -1.86 - revProg * 0.22 + Math.cos(time * 8.5) * 0.18;
+          rArmZ = 0.46 + sosWave * 0.28;
+          tailX = -0.32;
+          tailY = Math.sin(time * 3.8) * 0.2;
+          break;
+        }
+
+        case 'reviving': {
+          // Supportive crouched two-hand healing / patting pose toward downed teammate!
+          const pat = Math.sin(time * 15);
+          bodyPosY = -0.16 + Math.abs(pat) * 0.028;
+          bodyRotX = 0.46 + pat * 0.04;
+          headRotX = 0.22;
+          lLegX = -0.72;
+          rLegX = 0.38;
+          lArmPosZ = 0.12;
+          rArmPosZ = 0.12;
+          lArmX = -1.22 + pat * 0.18;
+          rArmX = -1.22 - pat * 0.18;
+          lArmZ = 0.28;
+          rArmZ = -0.28;
+          tailY = Math.sin(time * 11) * 0.45;
+          break;
+        }
+
+        case 'ultimate': {
+          // 12 Species-Tailored Signature Heroic Ultimate Poses!
+          switch (snapshot.animal) {
+            case 'panda': {
+              // Giant Kung-Fu Bowling Ball forward cannonball roll!
+              bodyPosY = -0.08 + Math.abs(Math.sin(time * 14)) * 0.08;
+              bodyRotX += time * 16.5;
+              headRotX = 0.52;
+              lArmX = -1.32;
+              rArmX = -1.32;
+              lArmZ = 0.48;
+              rArmZ = -0.48;
+              lLegX = -1.18;
+              rLegX = -1.18;
+              break;
+            }
+            case 'penguin': {
+              // Antarctic Blizzard belly torpedo helicopter spin-slide!
+              bodyPosY = -0.19;
+              bodyRotX = 1.24;
+              bodyRotY = time * 18.0;
+              headRotX = -0.62;
+              lArmZ = -1.28;
+              rArmZ = 1.28;
+              lArmX = -0.25;
+              rArmX = -0.25;
+              lLegX = 0.35;
+              rLegX = 0.35;
+              break;
+            }
+            case 'croc': {
+              // Death-Roll Tornado Cyclone spin!
+              bodyPosY = -0.06 + Math.sin(time * 16) * 0.05;
+              bodyRotX = 0.34;
+              bodyRotY = time * 19.5;
+              headRotX = -0.22;
+              lArmZ = -1.12;
+              rArmZ = 1.12;
+              lArmX = -0.95;
+              rArmX = -0.95;
+              tailY = Math.sin(time * 24) * 0.85;
+              break;
+            }
+            case 'otter': {
+              // Great Tidal Whirlpool 360° Aqua Surf Spin!
+              bodyPosY = -0.02 + Math.sin(time * 12) * 0.08;
+              bodyRotY = time * 15.5;
+              bodyRotZ = Math.sin(time * 10) * 0.16;
+              lArmZ = -1.08;
+              rArmZ = 1.08;
+              lArmX = -1.15;
+              rArmX = -1.15;
+              lLegX = -0.32;
+              rLegX = 0.34;
+              tailY = Math.sin(time * 18) * 0.72;
+              break;
+            }
+            case 'dino': {
+              // Jurassic Earth-Shaking Primal Roar!
+              const roarVib = Math.sin(time * 42) * 0.055;
+              bodyPosY = -0.05 + Math.abs(Math.sin(time * 10)) * 0.06;
+              bodyRotX = -0.28 + roarVib;
+              headRotX = -0.58 + roarVib * 1.4;
+              headRotZ = Math.cos(time * 36) * 0.06;
+              lArmX = -0.62;
+              rArmX = -0.62;
+              lArmZ = -0.88;
+              rArmZ = 0.88;
+              lLegX = isMoving ? swing * 0.72 : -0.26;
+              rLegX = isMoving ? -swing * 0.72 : 0.26;
+              tailX = 0.42;
+              tailY = Math.sin(time * 18) * 0.65;
+              break;
+            }
+            case 'duck': {
+              // Sonic Quack-Wave / Egg-Bomb Hop Spin!
+              const hop = Math.abs(Math.sin(time * 15));
+              bodyPosY = -0.03 + hop * 0.26;
+              bodyRotY = time * 11.5;
+              headRotX = -0.44;
+              lArmZ = -1.15 - Math.sin(time * 32) * 0.42;
+              rArmZ = 1.15 + Math.sin(time * 32) * 0.42;
+              lArmX = -1.1;
+              rArmX = -1.1;
+              lLegX = Math.sin(time * 18) * 0.55;
+              rLegX = -Math.sin(time * 18) * 0.55;
+              break;
+            }
+            case 'shiba': {
+              // Cheeky 3-Dash Lightning Blitz (anime swept-back dash lean)!
+              const dash = Math.sin(time * 24);
+              bodyPosY = -0.1 + Math.abs(dash) * 0.08;
+              bodyRotX = 0.62;
+              bodyRotZ = dash * 0.14;
+              headRotX = -0.38;
+              lArmX = 0.82;
+              rArmX = 0.82;
+              lArmZ = -0.44;
+              rArmZ = 0.44;
+              lLegX = dash * 0.96;
+              rLegX = -dash * 0.96;
+              tailY = dash * 0.65;
+              break;
+            }
+            case 'cat': {
+              // Multi-Claw Flurry Slash!
+              const slash = Math.sin(time * 28);
+              bodyPosY = -0.07 + Math.abs(slash) * 0.09;
+              bodyRotX = 0.36;
+              bodyRotY = slash * 0.58;
+              headRotY = -slash * 0.35;
+              lArmX = -1.48 + slash * 0.92;
+              rArmX = -1.48 - slash * 0.92;
+              lArmZ = -0.32 + slash * 0.48;
+              rArmZ = 0.32 + slash * 0.48;
+              lLegX = slash * 0.78;
+              rLegX = -slash * 0.78;
+              tailY = Math.cos(time * 22) * 0.78;
+              break;
+            }
+            case 'fox': {
+              // Blazing Fire-Tail Mirage Sprint!
+              const sprint = Math.sin(time * 25);
+              bodyPosY = -0.08 + Math.abs(sprint) * 0.1;
+              bodyRotX = 0.58;
+              headRotX = -0.34;
+              lArmX = -1.15 - sprint * 0.72;
+              rArmX = -1.15 + sprint * 0.72;
+              lArmZ = 0.18;
+              rArmZ = -0.18;
+              lLegX = sprint * 0.95;
+              rLegX = -sprint * 0.95;
+              tailX = -0.15;
+              tailY = Math.sin(time * 26) * 0.82;
+              break;
+            }
+            case 'bunny': {
+              // Sky-High Spring Leap & Meteor Dropkick!
+              if (!snapshot.grounded) {
+                bodyPosY = 0.04;
+                bodyRotX = -0.92;
+                bodyRotZ = 0.22;
+                headRotX = 0.48;
+                lArmX = -1.55;
+                rArmX = -1.55;
+                lArmZ = -0.78;
+                rArmZ = 0.78;
+                rLegX = -1.26;
+                lLegX = 0.52;
+              } else {
+                const spring = Math.abs(Math.sin(time * 16));
+                bodyPosY = -0.12 + spring * 0.28;
+                bodyRotX = 0.28 - spring * 0.36;
+                lArmX = -1.35;
+                rArmX = -1.35;
+                lArmZ = -0.55;
+                rArmZ = 0.55;
+                lLegX = -0.62 + spring * 0.85;
+                rLegX = -0.62 + spring * 0.85;
+              }
+              break;
+            }
+            case 'pig': {
+              // Colossal Bulldozer Juggernaut Charge!
+              const stomp = Math.sin(time * 18);
+              bodyPosY = -0.09 + Math.abs(stomp) * 0.11;
+              bodyRotX = 0.52;
+              bodyRotZ = stomp * 0.16;
+              headRotX = 0.24;
+              lArmX = -0.85 - stomp * 0.55;
+              rArmX = -0.85 + stomp * 0.55;
+              lArmZ = -0.62;
+              rArmZ = 0.62;
+              lLegX = stomp * 0.88;
+              rLegX = -stomp * 0.88;
+              break;
+            }
+            case 'corgi':
+            default: {
+              // Royal Torpedo Charge / Sonic Hip Ram!
+              const bound = Math.sin(time * 22);
+              bodyPosY = -0.07 + Math.abs(bound) * 0.14;
+              bodyRotX = 0.64;
+              bodyRotZ = bound * 0.15;
+              headRotX = -0.28;
+              lArmX = -1.42;
+              rArmX = -1.42;
+              lArmZ = -0.36;
+              rArmZ = 0.36;
+              lLegX = bound * 0.92;
+              rLegX = -bound * 0.92;
+              tailY = Math.sin(time * 28) * 0.75;
+              break;
+            }
+          }
+          break;
+        }
+
         case 'ko': {
           // Realistic mid-air velocity tumble + soft landing bounce
           if (!snapshot.grounded) {
@@ -3755,6 +4205,9 @@ export class AnimalMeshFactory {
         effectiveAction !== 'charge' &&
         effectiveAction !== 'guard' &&
         effectiveAction !== 'parry' &&
+        effectiveAction !== 'ultimate' &&
+        effectiveAction !== 'downed' &&
+        effectiveAction !== 'reviving' &&
         effectiveAction !== 'dragging' &&
         effectiveAction !== 'carrying' &&
         effectiveAction !== 'grabbing';
@@ -3924,6 +4377,9 @@ export class AnimalMeshFactory {
         snapshot.action !== 'dropkick' &&
         snapshot.action !== 'headbutt' &&
         snapshot.action !== 'dodge' &&
+        snapshot.action !== 'ultimate' &&
+        snapshot.action !== 'downed' &&
+        snapshot.action !== 'reviving' &&
         snapshot.action !== 'ko' &&
         snapshot.action !== 'carrying'
       ) {
@@ -4066,6 +4522,7 @@ export class AnimalMeshFactory {
       snapshot.action === 'dropkick' ||
       snapshot.action === 'dodge' ||
       snapshot.action === 'parry' ||
+      isUltActive ||
       isShocked ||
       isFrozen;
     const dampSpeed = snapshot.action === 'dodge' ? 30 : isStrike ? 26 : 14;
@@ -4204,11 +4661,17 @@ export class AnimalMeshFactory {
     rig.nameSprite.visible = showHud && snapshot.alive;
     if (rig.nameSprite.visible) {
       rig.nameSprite.scale.set(2.06 * invSqrtScale, 0.8 * invSqrtScale, 1);
-      const barRatio = isKo
+      const revProg = THREE.MathUtils.clamp(snapshot.reviveProgress ?? 0, 0, 1);
+      const downedRemain = THREE.MathUtils.clamp((snapshot.downedTimer ?? 0) / 12, 0, 1);
+      const barRatio = isDowned
+        ? revProg > 0.01
+          ? revProg
+          : downedRemain
+        : isKo
         ? 1 - Math.max(0, Math.min(1, snapshot.koTimer / Math.max(0.1, snapshot.maxKoTimer)))
         : Math.max(0, Math.min(1, snapshot.stamina / Math.max(1, snapshot.maxStamina)));
       const quantized = Math.round(barRatio * 24);
-      const hudKey = `${snapshot.name}|${snapshot.color}|${rig.activeTeam ?? ''}|${titleId}|${snapshot.onFireStreak ? 1 : 0}|${isKo ? 1 : 0}|${isFrozen ? 1 : 0}|${quantized}`;
+      const hudKey = `${snapshot.name}|${snapshot.color}|${rig.activeTeam ?? ''}|${titleId}|${snapshot.onFireStreak ? 1 : 0}|${isKo ? 1 : 0}|${isFrozen ? 1 : 0}|${isDowned ? (revProg > 0.01 ? 2 : 1) : 0}|${quantized}`;
       if (hudKey !== rig.lastHudKey) {
         rig.lastHudKey = hudKey;
         this.redrawHudSprite(
@@ -4221,7 +4684,9 @@ export class AnimalMeshFactory {
           rig.activeTeam,
           isFrozen,
           titleId,
-          Boolean(snapshot.onFireStreak)
+          Boolean(snapshot.onFireStreak),
+          isDowned,
+          revProg > 0.01
         );
       }
     }
@@ -4259,6 +4724,8 @@ export class AnimalMeshFactory {
   public updateMenuPose(rig: AnimalRig, dt: number, time: number, celebrate: boolean): void {
     rig.dizzyRing.visible = false;
     rig.powerAura.visible = false;
+    rig.ultAuraGroup.visible = false;
+    rig.reviveHaloGroup.visible = false;
     rig.streakFlameGroup.visible = false;
     rig.crownMesh.visible = false;
     rig.frozenCube.visible = false;
@@ -4402,6 +4869,8 @@ export class AnimalMeshFactory {
   public updatePodiumPose(rig: AnimalRig, dt: number, time: number, rank: number): void {
     rig.dizzyRing.visible = false;
     rig.powerAura.visible = false;
+    rig.ultAuraGroup.visible = false;
+    rig.reviveHaloGroup.visible = false;
     rig.streakFlameGroup.visible = false;
     rig.frozenCube.visible = false;
     rig.shockRing.visible = false;
@@ -4616,13 +5085,16 @@ export class AnimalMeshFactory {
       !coldShiver &&
       (chompHappy || action === 'celebrate' || emote === 'wave' || emote === 'dance');
     const isSosShock = oShock || emote === 'help';
-    const isWeary = !isSosShock && !coldShiver && (exhausted || action === 'exhausted');
+    const isWeary =
+      !isSosShock && !coldShiver && (exhausted || action === 'exhausted' || action === 'downed');
     const isFierce =
       !isSosShock &&
       !coldShiver &&
       !isWeary &&
       !isHappySmile &&
       (action === 'punch' ||
+        action === 'ultimate' ||
+        action === 'reviving' ||
         action === 'charge' ||
         action === 'guard' ||
         action === 'parry' ||
@@ -7612,7 +8084,9 @@ export class AnimalMeshFactory {
     team?: TeamId | null,
     isFrozen = false,
     titleId: TitleId = 'none',
-    onFireStreak = false
+    onFireStreak = false,
+    isDowned = false,
+    isBeingRevived = false
   ): void {
     const ctx = rig.nameCtx;
     const w = rig.nameCanvas.width;
@@ -7654,14 +8128,18 @@ export class AnimalMeshFactory {
     ctx.fill();
 
     const teamHex = team === 'red' ? '#ff4757' : team === 'blue' ? '#2e86ff' : null;
-    ctx.strokeStyle = isKo
+    ctx.strokeStyle = isDowned
+      ? isBeingRevived
+        ? '#10b981'
+        : '#fb7185'
+      : isKo
       ? '#ffca3a'
       : isFrozen
       ? '#72efdd'
       : onFireStreak
       ? '#ff9f1c'
       : teamHex ?? 'rgba(255, 255, 255, 0.25)';
-    ctx.lineWidth = teamHex || isKo || isFrozen || onFireStreak ? 3.5 : 3;
+    ctx.lineWidth = teamHex || isKo || isFrozen || onFireStreak || isDowned ? 3.5 : 3;
     this.roundRect(ctx, pillX, pillY, pillW, pillH, 22);
     ctx.stroke();
 
@@ -7674,10 +8152,28 @@ export class AnimalMeshFactory {
     ctx.stroke();
 
     ctx.font = 'bold 22px Nunito, system-ui, sans-serif';
-    ctx.fillStyle = isKo ? '#ffd166' : isFrozen ? '#aef7ff' : '#ffffff';
+    ctx.fillStyle = isDowned
+      ? isBeingRevived
+        ? '#6ee7b7'
+        : '#fda4af'
+      : isKo
+      ? '#ffd166'
+      : isFrozen
+      ? '#aef7ff'
+      : '#ffffff';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    const prefix = isKo ? '💫 ' : isFrozen ? '❄️ ' : onFireStreak ? '🔥 ' : '';
+    const prefix = isDowned
+      ? isBeingRevived
+        ? '💚 '
+        : '🆘 '
+      : isKo
+      ? '💫 '
+      : isFrozen
+      ? '❄️ '
+      : onFireStreak
+      ? '🔥 '
+      : '';
     const label = `${prefix}${name}`;
     ctx.fillText(label, pillX + 41, pillY + 22, pillW - 64);
 
@@ -7691,12 +8187,189 @@ export class AnimalMeshFactory {
 
     const fillW = Math.max(0, barW * barRatio);
     if (fillW > 2) {
-      ctx.fillStyle = isKo ? '#ffbe0b' : '#4cc9f0';
+      ctx.fillStyle = isDowned
+        ? isBeingRevived
+          ? '#10b981'
+          : '#fb7185'
+        : isKo
+        ? '#ffbe0b'
+        : '#4cc9f0';
       this.roundRect(ctx, barX, barY, fillW, barH, 4);
       ctx.fill();
     }
 
     rig.nameTexture.needsUpdate = true;
+  }
+
+  private buildUltAura(): THREE.Group {
+    const group = new THREE.Group();
+
+    const floorGroup = new THREE.Group();
+    floorGroup.position.set(0, -0.488, 0);
+    group.add(floorGroup);
+
+    const baseRingMat = new THREE.MeshBasicMaterial({
+      color: 0xfacc15,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const baseRingGeo = new THREE.RingGeometry(0.66, 0.94, 36);
+    baseRingGeo.rotateX(-Math.PI / 2);
+    const baseRing = new THREE.Mesh(baseRingGeo, baseRingMat);
+    baseRing.renderOrder = 6;
+    floorGroup.add(baseRing);
+
+    const crestMat = new THREE.MeshBasicMaterial({
+      color: 0xfff3b0,
+      transparent: true,
+      opacity: 0.68,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const crestRing = new THREE.Mesh(new THREE.RingGeometry(0.84, 0.98, 6), crestMat);
+    crestRing.rotation.x = -Math.PI / 2;
+    crestRing.position.y = 0.008;
+    crestRing.renderOrder = 7;
+    floorGroup.add(crestRing);
+
+    const orbitMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.56,
+      depthWrite: false,
+    });
+    const orbitGeo = new THREE.TorusGeometry(0.74, 0.022, 8, 32);
+    const orbitA = new THREE.Mesh(orbitGeo, orbitMat);
+    orbitA.position.set(0, 0.16, 0);
+    orbitA.renderOrder = 14;
+    group.add(orbitA);
+
+    const orbitB = new THREE.Mesh(orbitGeo, orbitMat);
+    orbitB.position.set(0, 0.16, 0);
+    orbitB.renderOrder = 14;
+    group.add(orbitB);
+
+    const pillarMat = new THREE.MeshBasicMaterial({
+      color: 0xfacc15,
+      transparent: true,
+      opacity: 0.48,
+      depthWrite: false,
+    });
+    const pillarGeo = new THREE.ConeGeometry(0.068, 0.52, 5);
+    const pillars: THREE.Mesh[] = [];
+    for (let i = 0; i < 6; i++) {
+      const p = new THREE.Mesh(pillarGeo, pillarMat);
+      p.renderOrder = 13;
+      group.add(p);
+      pillars.push(p);
+    }
+
+    const sparkMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+    });
+    const sparkGeo = new THREE.OctahedronGeometry(0.062, 0);
+    const sparks: THREE.Mesh[] = [];
+    for (let i = 0; i < 8; i++) {
+      const sp = new THREE.Mesh(sparkGeo, sparkMat);
+      sp.renderOrder = 15;
+      group.add(sp);
+      sparks.push(sp);
+    }
+
+    group.userData = {
+      floorGroup,
+      crestRing,
+      orbitA,
+      orbitB,
+      pillars,
+      sparks,
+      baseRingMat,
+      crestMat,
+      orbitMat,
+      pillarMat,
+      sparkMat,
+    };
+    return group;
+  }
+
+  private buildReviveHalo(): THREE.Group {
+    const group = new THREE.Group();
+
+    // Outer pulsing emerald rescue zone beacon ring
+    const outerMat = new THREE.MeshBasicMaterial({
+      color: 0x10b981,
+      transparent: true,
+      opacity: 0.68,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const outerRing = new THREE.Mesh(new THREE.RingGeometry(0.92, 1.04, 40), outerMat);
+    outerRing.rotation.x = -Math.PI / 2;
+    outerRing.renderOrder = 5;
+    group.add(outerRing);
+
+    // Expanding inner emerald healing fill disc scaled by reviveProgress (0..1)
+    const fillMat = new THREE.MeshBasicMaterial({
+      color: 0x34d399,
+      transparent: true,
+      opacity: 0.22,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const fillDisc = new THREE.Mesh(new THREE.CircleGeometry(0.9, 36), fillMat);
+    fillDisc.rotation.x = -Math.PI / 2;
+    fillDisc.position.y = -0.003;
+    fillDisc.renderOrder = 4;
+    group.add(fillDisc);
+
+    // 16 zero-GC radial progress arc blocks lighting up clockwise from 0% to 100%
+    const segGeo = new THREE.BoxGeometry(0.24, 0.026, 0.11);
+    const arcSegs: THREE.Mesh[] = [];
+    const segCount = 16;
+    for (let i = 0; i < segCount; i++) {
+      const a = (i / segCount) * Math.PI * 2;
+      const segMat = new THREE.MeshBasicMaterial({
+        color: 0x6ee7b7,
+        transparent: true,
+        opacity: 0.4,
+        depthWrite: false,
+      });
+      const seg = new THREE.Mesh(segGeo, segMat);
+      seg.position.set(Math.sin(a) * 0.78, 0.014, -Math.cos(a) * 0.78);
+      seg.rotation.y = -a;
+      seg.renderOrder = 6;
+      group.add(seg);
+      arcSegs.push(seg);
+    }
+
+    // 4 floating 3D emerald '+' healing crosses rising around the downed teammate
+    const crossMat = new THREE.MeshBasicMaterial({
+      color: 0xa7f3d0,
+      transparent: true,
+      opacity: 0.84,
+      depthWrite: false,
+    });
+    const barHGeo = new THREE.BoxGeometry(0.15, 0.046, 0.042);
+    const barVGeo = new THREE.BoxGeometry(0.046, 0.15, 0.042);
+    const crosses: THREE.Group[] = [];
+    for (let i = 0; i < 4; i++) {
+      const cr = new THREE.Group();
+      const bh = new THREE.Mesh(barHGeo, crossMat);
+      const bv = new THREE.Mesh(barVGeo, crossMat);
+      bh.renderOrder = 14;
+      bv.renderOrder = 14;
+      cr.add(bh, bv);
+      group.add(cr);
+      crosses.push(cr);
+    }
+
+    group.userData = { outerRing, fillDisc, arcSegs, crosses };
+    return group;
   }
 
   private buildExhaustSweat(): THREE.Group {
@@ -7753,5 +8426,1541 @@ export class AnimalMeshFactory {
     ctx.lineTo(x, y + r);
     ctx.quadraticCurveTo(x, y, x + r, y);
     ctx.closePath();
+  }
+
+  // =========================================================================
+  // SEASON 2.0: 3 SCULPTED ~3.5x GIANT BOSS RIGS (MAGMA REX, KRAKEN, MECHA-VOID)
+  // =========================================================================
+
+  public createBossRig(bossId: BossId): BossRig {
+    const validId: BossId =
+      bossId === 'kraken' || bossId === 'mecha_void' ? bossId : 'magma_rex';
+    const metaInfo = BOSSES[validId];
+    const accentBase = new THREE.Color(metaInfo.accentColor);
+
+    const root = new THREE.Group();
+    root.name = `boss_${validId}`;
+
+    // Ground Boss Presence Aura Disc & Counter-Rotating Phase Rings
+    const auraGeo = new THREE.RingGeometry(1.45, 2.38, 48);
+    auraGeo.rotateX(-Math.PI / 2);
+    const auraMat = new THREE.MeshBasicMaterial({
+      color: accentBase,
+      transparent: true,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const auraMesh = new THREE.Mesh(auraGeo, auraMat);
+    auraMesh.position.set(0, 0.04, 0);
+    auraMesh.renderOrder = 3;
+    root.add(auraMesh);
+
+    const ringGroup = new THREE.Group();
+    ringGroup.position.set(0, 0.045, 0);
+    root.add(ringGroup);
+
+    const innerHexMat = new THREE.MeshBasicMaterial({
+      color: accentBase.clone().lerp(new THREE.Color(0xffffff), 0.35),
+      transparent: true,
+      opacity: 0.56,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const innerHexRing = new THREE.Mesh(new THREE.RingGeometry(1.75, 1.9, 6), innerHexMat);
+    innerHexRing.rotation.x = -Math.PI / 2;
+    innerHexRing.renderOrder = 4;
+    ringGroup.add(innerHexRing);
+
+    const outerRuneMat = new THREE.MeshBasicMaterial({
+      color: accentBase,
+      transparent: true,
+      opacity: 0.48,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const outerRuneRing = new THREE.Mesh(new THREE.RingGeometry(2.38, 2.52, 12), outerRuneMat);
+    outerRuneRing.rotation.x = -Math.PI / 2;
+    outerRuneRing.position.y = 0.006;
+    outerRuneRing.renderOrder = 4;
+    ringGroup.add(outerRuneRing);
+
+    const shardMat = new THREE.MeshBasicMaterial({
+      color: accentBase.clone().lerp(new THREE.Color(0xfff5cc), 0.45),
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+    });
+    const shardGeo = new THREE.OctahedronGeometry(0.14, 0);
+    const orbShards: THREE.Mesh[] = [];
+    for (let i = 0; i < 6; i++) {
+      const sh = new THREE.Mesh(shardGeo, shardMat);
+      const a = (i / 6) * Math.PI * 2;
+      sh.position.set(Math.cos(a) * 2.18, 0.22, Math.sin(a) * 2.18);
+      sh.renderOrder = 8;
+      ringGroup.add(sh);
+      orbShards.push(sh);
+    }
+
+    const bodyPivot = new THREE.Group();
+    const headPivot = new THREE.Group();
+    const leftArm = new THREE.Group();
+    const rightArm = new THREE.Group();
+    const tailOrRings = new THREE.Group();
+    const tentacles: THREE.Group[] = [];
+    root.add(bodyPivot);
+
+    const emissiveTracks: Array<{
+      mat: THREE.MeshStandardMaterial;
+      p1Hex: number;
+      p2Hex: number;
+      p3Hex: number;
+      baseIntensity: number;
+    }> = [];
+
+    let baseBodyY = 1.48;
+    let dizzyTopY = 2.65;
+    let lowerJaw: THREE.Group | null = null;
+    let leftLeg: THREE.Group | null = null;
+    let rightLeg: THREE.Group | null = null;
+    let tailMid: THREE.Group | null = null;
+    let tailTip: THREE.Group | null = null;
+    let chestCore: THREE.Object3D | null = null;
+    const gyroRings: THREE.Object3D[] = [];
+    const pauldrons: THREE.Group[] = [];
+    const muzzleCores: THREE.Mesh[] = [];
+    let cyclopsEye: THREE.Mesh | null = null;
+
+    if (validId === 'magma_rex') {
+      baseBodyY = 1.48;
+      dizzyTopY = 1.34;
+      const built = this.buildMagmaRexBoss(
+        bodyPivot,
+        headPivot,
+        leftArm,
+        rightArm,
+        tailOrRings,
+        emissiveTracks
+      );
+      lowerJaw = built.lowerJaw;
+      leftLeg = built.leftLeg;
+      rightLeg = built.rightLeg;
+      tailMid = built.tailMid;
+      tailTip = built.tailTip;
+      chestCore = built.chestCore;
+    } else if (validId === 'kraken') {
+      baseBodyY = 1.15;
+      dizzyTopY = 2.08;
+      const built = this.buildKrakenBoss(
+        root,
+        bodyPivot,
+        headPivot,
+        leftArm,
+        rightArm,
+        tailOrRings,
+        tentacles,
+        emissiveTracks
+      );
+      lowerJaw = built.lowerJaw;
+      chestCore = built.chestCore;
+    } else {
+      baseBodyY = 1.62;
+      dizzyTopY = 1.46;
+      const built = this.buildMechaVoidBoss(
+        bodyPivot,
+        headPivot,
+        leftArm,
+        rightArm,
+        tailOrRings,
+        emissiveTracks,
+        gyroRings,
+        pauldrons,
+        muzzleCores
+      );
+      leftLeg = built.leftLeg;
+      rightLeg = built.rightLeg;
+      chestCore = built.chestCore;
+      cyclopsEye = built.cyclopsEye;
+    }
+
+    bodyPivot.position.y = baseBodyY;
+
+    // Giant Golden Stun Stars above Boss head (visible when boss.action === 'stunned')
+    const dizzyGroup = this.buildBossDizzyCrown();
+    dizzyGroup.position.set(0, dizzyTopY, 0);
+    dizzyGroup.visible = false;
+    headPivot.add(dizzyGroup);
+
+    // Enable crisp shadows on all sculpted opaque boss parts
+    root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj !== auraMesh && obj.parent !== ringGroup) {
+        const m = obj.material;
+        const isUnlit = m instanceof THREE.MeshBasicMaterial;
+        if (!isUnlit) {
+          obj.castShadow = true;
+          obj.receiveShadow = true;
+        }
+      }
+    });
+
+    root.userData.bossMeta = {
+      hasInitTransform: false,
+      curPos: new THREE.Vector3(),
+      curFacing: 0,
+      phaseFlashTimer: 0,
+      emissiveTracks,
+      auraMat,
+      innerHexRing,
+      outerRuneRing,
+      innerHexMat,
+      outerRuneMat,
+      shardMat,
+      orbShards,
+      dizzyGroup,
+      dizzyTopY,
+      lowerJaw,
+      leftLeg,
+      rightLeg,
+      tailMid,
+      tailTip,
+      chestCore,
+      gyroRings,
+      pauldrons,
+      muzzleCores,
+      cyclopsEye,
+      baseBodyY,
+      curBodyY: baseBodyY,
+      curBodyRotX: 0,
+      curBodyRotY: 0,
+      curBodyRotZ: 0,
+      curHeadRotX: 0,
+      curHeadRotY: 0,
+      curHeadRotZ: 0,
+      curJawOpen: 0.08,
+      curLArmX: 0,
+      curLArmZ: 0,
+      curRArmX: 0,
+      curRArmZ: 0,
+      curLLegX: 0,
+      curRLegX: 0,
+    };
+
+    return {
+      id: validId,
+      root,
+      bodyPivot,
+      headPivot,
+      leftArm,
+      rightArm,
+      tailOrRings,
+      tentacles,
+      auraMesh,
+      ringGroup,
+      curPhase: 1,
+      phaseTime: 0,
+    };
+  }
+
+  public updateBossRig(rig: BossRig, boss: BossSnapshot, dt: number): void {
+    const safeDt = Math.min(Math.max(dt, 1 / 240), 0.1);
+    rig.phaseTime += safeDt;
+    const t = rig.phaseTime;
+
+    const meta = rig.root.userData.bossMeta as {
+      hasInitTransform: boolean;
+      curPos: THREE.Vector3;
+      curFacing: number;
+      phaseFlashTimer: number;
+      emissiveTracks: Array<{
+        mat: THREE.MeshStandardMaterial;
+        p1Hex: number;
+        p2Hex: number;
+        p3Hex: number;
+        baseIntensity: number;
+      }>;
+      auraMat: THREE.MeshBasicMaterial;
+      innerHexRing: THREE.Mesh;
+      outerRuneRing: THREE.Mesh;
+      innerHexMat: THREE.MeshBasicMaterial;
+      outerRuneMat: THREE.MeshBasicMaterial;
+      shardMat: THREE.MeshBasicMaterial;
+      orbShards: THREE.Mesh[];
+      dizzyGroup: THREE.Group;
+      dizzyTopY: number;
+      lowerJaw: THREE.Group | null;
+      leftLeg: THREE.Group | null;
+      rightLeg: THREE.Group | null;
+      tailMid: THREE.Group | null;
+      tailTip: THREE.Group | null;
+      chestCore: THREE.Object3D | null;
+      gyroRings: THREE.Object3D[];
+      pauldrons: THREE.Group[];
+      muzzleCores: THREE.Mesh[];
+      cyclopsEye: THREE.Mesh | null;
+      baseBodyY: number;
+      curBodyY: number;
+      curBodyRotX: number;
+      curBodyRotY: number;
+      curBodyRotZ: number;
+      curHeadRotX: number;
+      curHeadRotY: number;
+      curHeadRotZ: number;
+      curJawOpen: number;
+      curLArmX: number;
+      curLArmZ: number;
+      curRArmX: number;
+      curRArmZ: number;
+      curLLegX: number;
+      curRLegX: number;
+    };
+
+    // Smooth transform & shortest-angle facing interpolation
+    if (
+      !meta.hasInitTransform ||
+      Math.hypot(boss.x - meta.curPos.x, boss.y - meta.curPos.y, boss.z - meta.curPos.z) > 6.0
+    ) {
+      meta.hasInitTransform = true;
+      meta.curPos.set(boss.x, boss.y, boss.z);
+      meta.curFacing = boss.facing;
+    } else {
+      const alpha = 1 - Math.exp(-18 * safeDt);
+      meta.curPos.x += (boss.x - meta.curPos.x) * alpha;
+      meta.curPos.y += (boss.y - meta.curPos.y) * alpha;
+      meta.curPos.z += (boss.z - meta.curPos.z) * alpha;
+      let diff = (boss.facing - meta.curFacing) % (Math.PI * 2);
+      if (diff > Math.PI) diff -= Math.PI * 2;
+      if (diff < -Math.PI) diff += Math.PI * 2;
+      meta.curFacing += diff * alpha;
+    }
+
+    rig.root.position.copy(meta.curPos);
+    rig.root.rotation.y = meta.curFacing;
+
+    // Keep ground aura disc & phase rings flush with arena surface
+    const floorLocalY =
+      rig.id === 'magma_rex'
+        ? 0.04
+        : meta.curPos.y > 0.12 && meta.curPos.y < 1.6
+        ? -meta.curPos.y + 0.04
+        : 0.04;
+    rig.auraMesh.position.y = floorLocalY;
+    rig.ringGroup.position.y = floorLocalY + 0.005;
+
+    // Phase escalation detection (1 -> 2 -> 3)
+    if (boss.phase !== rig.curPhase) {
+      rig.curPhase = boss.phase;
+      meta.phaseFlashTimer = 0.65;
+    }
+    if (meta.phaseFlashTimer > 0) {
+      meta.phaseFlashTimer = Math.max(0, meta.phaseFlashTimer - safeDt);
+    }
+
+    const phase = rig.curPhase;
+    const isStunned = boss.action === 'stunned' || boss.stunnedTimer > 0.05;
+    const isDefeated = boss.action === 'defeated' || boss.hp <= 0;
+    const isTelegraph = boss.action === 'telegraph';
+    const isSlam = boss.action === 'slam';
+    const isLaser = boss.action === 'laser';
+    const isRoar = boss.action === 'roar';
+
+    // Update phase-reactive emissives (bloom-safe intensities 0.15..0.92)
+    const phaseBoost = phase === 3 ? 1.38 : phase === 2 ? 1.18 : 1.0;
+    const flashBoost = meta.phaseFlashTimer > 0 ? (meta.phaseFlashTimer / 0.65) * 0.35 : 0;
+    const actionGlow = isDefeated
+      ? 0.16
+      : isStunned
+      ? 0.38 + Math.sin(t * 14) * 0.1
+      : isTelegraph || isLaser
+      ? 1.24 + Math.sin(t * 26) * 0.16
+      : isRoar || isSlam
+      ? 1.2
+      : 0.92 + Math.sin(t * (3.5 + phase)) * 0.12;
+
+    for (const tr of meta.emissiveTracks) {
+      const targetHex = phase === 3 ? tr.p3Hex : phase === 2 ? tr.p2Hex : tr.p1Hex;
+      tr.mat.emissive.setHex(targetHex);
+      tr.mat.emissiveIntensity = Math.min(
+        0.95,
+        tr.baseIntensity * phaseBoost * actionGlow + flashBoost
+      );
+    }
+
+    // Ground Aura & Ring animations
+    const ringSpin = isDefeated ? 0.15 : isStunned ? 0.45 : (1.1 + phase * 0.75) * (isTelegraph ? 2.1 : 1);
+    meta.innerHexRing.rotation.z = t * ringSpin;
+    meta.outerRuneRing.rotation.z = -t * ringSpin * 0.72;
+    const auraPulse = isDefeated ? 0.55 : 1 + Math.sin(t * (4 + phase * 2)) * 0.07;
+    rig.auraMesh.scale.set(auraPulse, auraPulse, 1);
+    const ringExpand = isRoar ? 1.22 + Math.sin(t * 18) * 0.08 : isSlam ? 1.16 : 1.0;
+    rig.ringGroup.scale.set(ringExpand, 1, ringExpand);
+    meta.auraMat.opacity = isDefeated ? 0.12 : 0.34 + phase * 0.07 + Math.sin(t * 6) * 0.06;
+    meta.innerHexMat.opacity = isDefeated ? 0.1 : 0.48 + phase * 0.08;
+    meta.outerRuneMat.opacity = isDefeated ? 0.08 : 0.42 + phase * 0.08;
+
+    for (let i = 0; i < meta.orbShards.length; i++) {
+      const sh = meta.orbShards[i];
+      const a = (i / meta.orbShards.length) * Math.PI * 2 + t * ringSpin * 1.15;
+      const r = 2.18 + Math.sin(t * 5 + i) * 0.12;
+      const lift = isDefeated ? 0.05 : 0.22 + Math.sin(t * 4.5 + i * 1.1) * 0.14 + (phase - 1) * 0.08;
+      sh.position.set(Math.cos(a) * r, lift, Math.sin(a) * r);
+      sh.rotation.set(t * 4 + i, a, t * 3);
+    }
+
+    // Stunned dizzy crown
+    meta.dizzyGroup.visible = isStunned && !isDefeated;
+    if (meta.dizzyGroup.visible) {
+      meta.dizzyGroup.rotation.y = t * 4.8;
+      meta.dizzyGroup.position.y = meta.dizzyTopY + Math.sin(t * 7) * 0.08;
+    }
+
+    // Pose targets per Boss species & action
+    let bodyY = meta.baseBodyY;
+    let bodyRotX = 0;
+    let bodyRotY = 0;
+    let bodyRotZ = 0;
+    let headRotX = 0;
+    let headRotY = 0;
+    let headRotZ = 0;
+    let jawOpen = 0.08;
+    let lArmX = -0.35;
+    let lArmZ = 0.28;
+    let rArmX = -0.35;
+    let rArmZ = -0.28;
+    let lLegX = 0;
+    let rLegX = 0;
+
+    if (isDefeated) {
+      // Dramatic Titan Collapse!
+      bodyY = meta.baseBodyY - 0.74;
+      bodyRotX = 0.78;
+      bodyRotZ = 0.22;
+      headRotX = 0.42;
+      headRotZ = -0.25;
+      jawOpen = 0.45;
+      lArmX = -0.95;
+      rArmX = -0.95;
+      lArmZ = 0.85;
+      rArmZ = -0.85;
+      lLegX = -0.95;
+      rLegX = -0.78;
+    } else if (isStunned) {
+      // Slumped vulnerable figure-8 dizzy wobble!
+      const sway = Math.sin(t * 4.2);
+      const nod = Math.cos(t * 3.4);
+      bodyY = meta.baseBodyY - 0.44 + Math.sin(t * 5) * 0.04;
+      bodyRotX = 0.42 + nod * 0.08;
+      bodyRotZ = sway * 0.14;
+      headRotX = 0.36 + Math.sin(t * 6.5) * 0.12;
+      headRotY = sway * 0.28;
+      headRotZ = nod * 0.2;
+      jawOpen = 0.38 + Math.sin(t * 7) * 0.1;
+      lArmX = 0.18 + Math.sin(t * 5) * 0.12;
+      rArmX = 0.18 - Math.sin(t * 5) * 0.12;
+      lArmZ = 0.42;
+      rArmZ = -0.42;
+      lLegX = -0.56;
+      rLegX = -0.52;
+    } else if (isTelegraph) {
+      // High-tension menacing wind-up!
+      const tremor = Math.sin(t * 38) * 0.032;
+      if (rig.id === 'magma_rex') {
+        bodyY = meta.baseBodyY + 0.24;
+        bodyRotX = -0.34 + tremor;
+        headRotX = -0.36;
+        headRotZ = tremor * 1.4;
+        jawOpen = 0.78 + Math.sin(t * 28) * 0.12;
+        lArmX = -2.05 + tremor;
+        rArmX = -2.05 - tremor;
+        lArmZ = 0.56;
+        rArmZ = -0.56;
+        lLegX = -0.22;
+        rLegX = 0.22;
+      } else if (rig.id === 'kraken') {
+        bodyY = meta.baseBodyY + 0.32 + Math.sin(t * 16) * 0.05;
+        bodyRotX = -0.18 + tremor;
+        headRotX = -0.22;
+        jawOpen = 0.72;
+        lArmX = -2.2 + tremor;
+        rArmX = -2.2 - tremor;
+        lArmZ = 0.72;
+        rArmZ = -0.72;
+      } else {
+        // Mecha-Void charging orbital black-hole / twin plasma cannons
+        bodyY = meta.baseBodyY + 0.28 + Math.sin(t * 14) * 0.04;
+        bodyRotX = -0.12 + tremor * 0.6;
+        headRotX = 0.06;
+        lArmX = -1.48 + tremor;
+        rArmX = -1.48 - tremor;
+        lArmZ = 0.14;
+        rArmZ = -0.14;
+      }
+    } else if (isSlam) {
+      // Colossal earth-shattering ground smash!
+      const recoil = Math.sin(t * 22) * 0.04;
+      bodyY = meta.baseBodyY - 0.3 + Math.abs(recoil);
+      bodyRotX = 0.52;
+      headRotX = -0.18;
+      jawOpen = 0.85;
+      lArmX = -0.45;
+      rArmX = -0.45;
+      lArmZ = 0.18;
+      rArmZ = -0.18;
+      lLegX = -0.42;
+      rLegX = -0.42;
+    } else if (isLaser) {
+      // Twin-cannon locked plasma beam / molten breath barrage!
+      const recoil = Math.sin(t * 46) * 0.025;
+      if (rig.id === 'mecha_void') {
+        bodyY = meta.baseBodyY + 0.08;
+        bodyRotX = 0.1 + recoil;
+        headRotX = -0.05;
+        lArmX = -1.56 + recoil * 1.4;
+        rArmX = -1.56 - recoil * 1.4;
+        lArmZ = 0.08;
+        rArmZ = -0.08;
+        lLegX = -0.18;
+        rLegX = 0.22;
+      } else {
+        bodyY = meta.baseBodyY - 0.06;
+        bodyRotX = 0.34 + recoil;
+        headRotX = -0.26;
+        jawOpen = 0.96;
+        lArmX = -0.65;
+        rArmX = -0.65;
+        lArmZ = 0.68;
+        rArmZ = -0.68;
+      }
+    } else if (isRoar) {
+      // Arena-shaking phase bellow!
+      const vib = Math.sin(t * 44) * 0.045;
+      bodyY = meta.baseBodyY + 0.14;
+      bodyRotX = -0.28 + vib;
+      headRotX = -0.54 + vib * 1.2;
+      headRotZ = Math.cos(t * 36) * 0.06;
+      jawOpen = 1.0;
+      lArmX = -0.82;
+      rArmX = -0.82;
+      lArmZ = 0.96;
+      rArmZ = -0.96;
+      lLegX = -0.16;
+      rLegX = 0.16;
+    } else {
+      // Menacing Titan Idle Breathing & Predator Stalk
+      const speedMult = 1 + (phase - 1) * 0.25;
+      const breathe = Math.sin(t * 2.4 * speedMult);
+      const scan = Math.sin(t * 1.35 * speedMult);
+      bodyY = meta.baseBodyY + breathe * (rig.id === 'mecha_void' ? 0.11 : 0.07);
+      bodyRotX = breathe * 0.04;
+      bodyRotY = scan * 0.08;
+      headRotX = -breathe * 0.05;
+      headRotY = scan * 0.18;
+      headRotZ = Math.cos(t * 1.8) * 0.04;
+      jawOpen = 0.12 + Math.max(0, breathe) * 0.12;
+      lArmX = -0.44 + breathe * 0.12;
+      rArmX = -0.44 - breathe * 0.12;
+      lArmZ = 0.32 + Math.abs(breathe) * 0.06;
+      rArmZ = -0.32 - Math.abs(breathe) * 0.06;
+      lLegX = Math.sin(t * 2.4) * 0.06;
+      rLegX = -Math.sin(t * 2.4) * 0.06;
+    }
+
+    const poseSpeed = isSlam || isLaser ? 22 : isTelegraph || isRoar ? 15 : 10;
+    meta.curBodyY = dampVal(meta.curBodyY, bodyY, poseSpeed, safeDt);
+    meta.curBodyRotX = dampVal(meta.curBodyRotX, bodyRotX, poseSpeed, safeDt);
+    meta.curBodyRotY = dampVal(meta.curBodyRotY, bodyRotY, poseSpeed, safeDt);
+    meta.curBodyRotZ = dampVal(meta.curBodyRotZ, bodyRotZ, poseSpeed, safeDt);
+    meta.curHeadRotX = dampVal(meta.curHeadRotX, headRotX, poseSpeed, safeDt);
+    meta.curHeadRotY = dampVal(meta.curHeadRotY, headRotY, poseSpeed, safeDt);
+    meta.curHeadRotZ = dampVal(meta.curHeadRotZ, headRotZ, poseSpeed, safeDt);
+    meta.curJawOpen = dampVal(meta.curJawOpen, jawOpen, 18, safeDt);
+    meta.curLArmX = dampVal(meta.curLArmX, lArmX, poseSpeed, safeDt);
+    meta.curLArmZ = dampVal(meta.curLArmZ, lArmZ, poseSpeed, safeDt);
+    meta.curRArmX = dampVal(meta.curRArmX, rArmX, poseSpeed, safeDt);
+    meta.curRArmZ = dampVal(meta.curRArmZ, rArmZ, poseSpeed, safeDt);
+    meta.curLLegX = dampVal(meta.curLLegX, lLegX, poseSpeed, safeDt);
+    meta.curRLegX = dampVal(meta.curRLegX, rLegX, poseSpeed, safeDt);
+
+    rig.bodyPivot.position.y = meta.curBodyY;
+    rig.bodyPivot.rotation.set(meta.curBodyRotX, meta.curBodyRotY, meta.curBodyRotZ);
+    rig.headPivot.rotation.set(meta.curHeadRotX, meta.curHeadRotY, meta.curHeadRotZ);
+    rig.leftArm.rotation.set(meta.curLArmX, 0, meta.curLArmZ);
+    rig.rightArm.rotation.set(meta.curRArmX, 0, meta.curRArmZ);
+
+    if (meta.leftLeg && meta.rightLeg) {
+      meta.leftLeg.rotation.x = meta.curLLegX;
+      meta.rightLeg.rotation.x = meta.curRLegX;
+    }
+    if (meta.lowerJaw) {
+      meta.lowerJaw.rotation.x = meta.curJawOpen * 0.68;
+    }
+    if (meta.chestCore) {
+      const corePulse =
+        isDefeated
+          ? 0.82
+          : 1 + Math.sin(t * (5 + phase * 3 + (isTelegraph || isLaser ? 12 : 0))) * 0.09;
+      meta.chestCore.scale.setScalar(corePulse);
+    }
+
+    // Species-specific secondary articulation:
+    if (rig.id === 'magma_rex') {
+      // S-curve wagging armored volcanic tail
+      const wagRate = isDefeated ? 0.5 : isStunned ? 1.8 : 3.4 + phase * 0.9;
+      const wagAmp = isDefeated ? 0.05 : isRoar || isTelegraph ? 0.48 : 0.32;
+      const w0 = Math.sin(t * wagRate) * wagAmp;
+      const w1 = Math.sin(t * wagRate - 0.65) * wagAmp * 1.15;
+      const w2 = Math.sin(t * wagRate - 1.3) * wagAmp * 1.25;
+      rig.tailOrRings.rotation.set(isSlam ? 0.28 : -0.14, w0, 0);
+      if (meta.tailMid) meta.tailMid.rotation.set(0.08, w1, 0);
+      if (meta.tailTip) meta.tailTip.rotation.set(0.06, w2, 0);
+    } else if (rig.id === 'kraken') {
+      // Mantle stabilizer fin undulation + 6 articulated 3-segment tentacles!
+      rig.tailOrRings.rotation.y = Math.sin(t * 2.2) * 0.16;
+      rig.tailOrRings.rotation.z = Math.cos(t * 2.8) * 0.08;
+
+      for (let i = 0; i < rig.tentacles.length; i++) {
+        const tent = rig.tentacles[i];
+        const tData = tent.userData as {
+          baseAngle: number;
+          midPivot: THREE.Group;
+          tipPivot: THREE.Group;
+        };
+        const ph = t * (2.8 + phase * 0.55) + i * 1.05;
+
+        let targetBaseX = 0.25 + Math.sin(ph) * 0.22;
+        let targetMidX = -0.35 + Math.sin(ph - 0.8) * 0.34;
+        let targetTipX = -0.42 + Math.sin(ph - 1.6) * 0.44;
+        let targetSwayY = Math.cos(ph * 0.75) * 0.24;
+
+        if (isDefeated) {
+          targetBaseX = 0.96;
+          targetMidX = 0.12;
+          targetTipX = 0.08;
+          targetSwayY = 0;
+        } else if (isStunned) {
+          targetBaseX = 0.84 + Math.sin(t * 6 + i) * 0.06;
+          targetMidX = 0.08 + Math.cos(t * 7 + i) * 0.08;
+          targetTipX = 0.1 + Math.sin(t * 8 + i) * 0.1;
+          targetSwayY = Math.sin(t * 3 + i) * 0.08;
+        } else if (isTelegraph) {
+          // All 6 tentacles rear HIGH UP into the sky curling menacingly!
+          const vib = Math.sin(t * 30 + i) * 0.06;
+          targetBaseX = -1.05 + vib;
+          targetMidX = -0.58 + vib;
+          targetTipX = 0.65;
+          targetSwayY = Math.sin(t * 8 + i) * 0.12;
+        } else if (isSlam) {
+          // Whip downward onto the ship decks!
+          targetBaseX = 0.92;
+          targetMidX = 0.22;
+          targetTipX = -0.18;
+          targetSwayY = 0;
+        } else if (isRoar) {
+          targetBaseX = -0.52 + Math.sin(t * 18 + i) * 0.18;
+          targetMidX = -0.36;
+          targetTipX = -0.45;
+          targetSwayY = Math.cos(t * 12 + i) * 0.26;
+        }
+
+        const tSpeed = isSlam ? 24 : isTelegraph ? 14 : 9;
+        tent.rotation.y = tData.baseAngle + dampVal(tent.rotation.y - tData.baseAngle, targetSwayY, tSpeed, safeDt);
+        tent.rotation.x = dampVal(tent.rotation.x, targetBaseX, tSpeed, safeDt);
+        tData.midPivot.rotation.x = dampVal(tData.midPivot.rotation.x, targetMidX, tSpeed, safeDt);
+        tData.tipPivot.rotation.x = dampVal(tData.tipPivot.rotation.x, targetTipX, tSpeed, safeDt);
+      }
+    } else {
+      // Mecha-Void: rotating black-hole singularity gyro rings, floating pauldrons, cyclops optic & cannon muzzles!
+      const coreRpm = isDefeated
+        ? 0.2
+        : isStunned
+        ? 0.7
+        : (2.4 + phase * 1.4) * (isLaser || isTelegraph ? 2.4 : 1);
+      if (meta.gyroRings.length >= 3) {
+        meta.gyroRings[0].rotation.z += safeDt * coreRpm * 2.2;
+        meta.gyroRings[0].rotation.x = Math.sin(t * 2.5) * 0.45;
+        meta.gyroRings[1].rotation.y += safeDt * coreRpm * 2.8;
+        meta.gyroRings[1].rotation.z = Math.cos(t * 2.1) * 0.52;
+        meta.gyroRings[2].rotation.z -= safeDt * coreRpm * 1.4;
+      }
+      for (let i = 0; i < meta.pauldrons.length; i++) {
+        const p = meta.pauldrons[i];
+        const side = i === 0 ? -1 : 1;
+        const flare = isTelegraph || isLaser || isRoar ? 0.24 : 0;
+        p.position.y = 0.92 + flare * 0.55 + Math.sin(t * 3.8 + i * Math.PI) * 0.08;
+        p.rotation.z = side * (-0.28 - flare - Math.sin(t * 3.2) * 0.06);
+      }
+      if (meta.cyclopsEye) {
+        const scanX =
+          isLaser || isTelegraph
+            ? 0
+            : isStunned
+            ? Math.sin(t * 14) * 0.22
+            : Math.sin(t * 2.1) * 0.18;
+        meta.cyclopsEye.position.x = scanX;
+        const eyeMat = meta.cyclopsEye.material as THREE.MeshStandardMaterial;
+        const hotAlert = isTelegraph || isLaser || isRoar || phase === 3;
+        eyeMat.color.setHex(hotAlert ? 0xff2a5f : 0x00f0ff);
+        eyeMat.emissive.setHex(hotAlert ? 0xff0044 : 0x00b4d8);
+        eyeMat.emissiveIntensity = isDefeated ? 0.1 : hotAlert ? 0.88 : 0.65;
+      }
+      for (const muz of meta.muzzleCores) {
+        const chargeScale =
+          isLaser
+            ? 1.42 + Math.sin(t * 42) * 0.2
+            : isTelegraph
+            ? 1.15 + Math.sin(t * 28) * 0.22
+            : 0.78 + Math.sin(t * 5) * 0.08;
+        muz.scale.setScalar(isDefeated ? 0.3 : chargeScale);
+      }
+    }
+  }
+
+  public disposeBossRig(rig: BossRig): void {
+    disposeHierarchy(rig.root);
+    rig.tentacles.length = 0;
+  }
+
+  private buildBossDizzyCrown(): THREE.Group {
+    const group = new THREE.Group();
+    const starMat = new THREE.MeshStandardMaterial({
+      color: 0xffe066,
+      emissive: 0xd97706,
+      emissiveIntensity: 0.52,
+      roughness: 0.24,
+      metalness: 0.45,
+    });
+    const halo = new THREE.Mesh(
+      new THREE.TorusGeometry(0.92, 0.036, 8, 32),
+      new THREE.MeshBasicMaterial({
+        color: 0xfff3b0,
+        transparent: true,
+        opacity: 0.62,
+        depthWrite: false,
+      })
+    );
+    halo.rotation.x = Math.PI / 2;
+    group.add(halo);
+
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2;
+      const star = new THREE.Mesh(new THREE.OctahedronGeometry(0.18, 0), starMat);
+      star.position.set(Math.cos(a) * 0.92, (i % 2) * 0.08, Math.sin(a) * 0.92);
+      group.add(star);
+    }
+    return group;
+  }
+
+  private buildMagmaRexBoss(
+    bodyPivot: THREE.Group,
+    headPivot: THREE.Group,
+    leftArm: THREE.Group,
+    rightArm: THREE.Group,
+    tailOrRings: THREE.Group,
+    emissiveTracks: Array<{
+      mat: THREE.MeshStandardMaterial;
+      p1Hex: number;
+      p2Hex: number;
+      p3Hex: number;
+      baseIntensity: number;
+    }>
+  ): {
+    lowerJaw: THREE.Group;
+    leftLeg: THREE.Group;
+    rightLeg: THREE.Group;
+    tailMid: THREE.Group;
+    tailTip: THREE.Group;
+    chestCore: THREE.Object3D;
+  } {
+    const hideMat = plushMat('#221c26', 0.82);
+    const bellyMat = plushMat('#4d1c22', 0.78);
+    const armorMat = new THREE.MeshStandardMaterial({
+      color: 0x161219,
+      roughness: 0.42,
+      metalness: 0.35,
+    });
+    const hornMat = new THREE.MeshStandardMaterial({
+      color: 0xdfd3c3,
+      roughness: 0.34,
+      metalness: 0.12,
+    });
+    const magmaMat = new THREE.MeshStandardMaterial({
+      color: 0xff6d24,
+      emissive: 0xff3d00,
+      emissiveIntensity: 0.62,
+      roughness: 0.28,
+      metalness: 0.08,
+    });
+    emissiveTracks.push({
+      mat: magmaMat,
+      p1Hex: 0xff3d00,
+      p2Hex: 0xff6d00,
+      p3Hex: 0xffab00,
+      baseIntensity: 0.62,
+    });
+
+    const spineGlowMat = new THREE.MeshStandardMaterial({
+      color: 0xff5722,
+      emissive: 0xe63900,
+      emissiveIntensity: 0.56,
+      roughness: 0.3,
+      metalness: 0.1,
+    });
+    emissiveTracks.push({
+      mat: spineGlowMat,
+      p1Hex: 0xe63900,
+      p2Hex: 0xff5400,
+      p3Hex: 0xff9e00,
+      baseIntensity: 0.56,
+    });
+
+    // Colossal plush-titan volcanic torso
+    const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.88, 0.85, 14, 24), hideMat);
+    torso.rotation.x = 0.16;
+    bodyPivot.add(torso);
+
+    const chestPlate = new THREE.Mesh(new THREE.SphereGeometry(0.76, 20, 16), bellyMat);
+    chestPlate.scale.set(0.86, 1.08, 0.56);
+    chestPlate.position.set(0, 0.04, 0.56);
+    chestPlate.rotation.x = 0.14;
+    bodyPivot.add(chestPlate);
+
+    // Pulsing Lava Chest Reactor & Magma Rib Fissures
+    const chestCore = new THREE.Group();
+    chestCore.position.set(0, 0.18, 0.84);
+    const bezel = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.075, 10, 20), armorMat);
+    const heart = new THREE.Mesh(new THREE.IcosahedronGeometry(0.28, 1), magmaMat);
+    heart.scale.set(1.0, 1.15, 0.65);
+    chestCore.add(bezel, heart);
+    bodyPivot.add(chestCore);
+
+    for (const side of [-1, 1]) {
+      for (let r = 0; r < 2; r++) {
+        const vein = new THREE.Mesh(new THREE.CapsuleGeometry(0.042, 0.34, 6, 10), magmaMat);
+        vein.position.set(side * (0.44 + r * 0.06), 0.34 - r * 0.32, 0.72 - r * 0.06);
+        vein.rotation.z = side * (0.65 + r * 0.2);
+        vein.rotation.x = 0.25;
+        bodyPivot.add(vein);
+      }
+    }
+
+    // 5 Glowing Molten Dorsal Spine Plates along back
+    for (let i = 0; i < 5; i++) {
+      const u = i / 4;
+      const plate = new THREE.Mesh(new THREE.ConeGeometry(0.19 - u * 0.04, 0.52 - u * 0.1, 5), spineGlowMat);
+      plate.scale.set(0.55, 1, 1.25);
+      plate.position.set(0, 0.86 - u * 1.18, -0.58 - Math.sin(u * Math.PI) * 0.28);
+      plate.rotation.x = -1.18 - u * 0.28;
+      bodyPivot.add(plate);
+    }
+
+    // Heavy Stomping Volcanic Legs reaching local y = 0
+    const buildLeg = (side: number): THREE.Group => {
+      const leg = new THREE.Group();
+      leg.position.set(side * 0.64, -0.44, 0.04);
+
+      const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.36, 0.42, 10, 16), hideMat);
+      thigh.position.set(0, -0.28, 0.04);
+      thigh.rotation.x = -0.18;
+      leg.add(thigh);
+
+      const kneeBand = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.055, 8, 16), magmaMat);
+      kneeBand.rotation.x = Math.PI / 2;
+      kneeBand.position.set(0, -0.56, 0.08);
+      leg.add(kneeBand);
+
+      const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.35, 0.48, 14), armorMat);
+      shin.position.set(0, -0.78, 0.04);
+      leg.add(shin);
+
+      const foot = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.22, 0.78), armorMat);
+      foot.position.set(0, -0.95, 0.16);
+      leg.add(foot);
+
+      for (let c = -1; c <= 1; c++) {
+        const claw = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.28, 8), hornMat);
+        claw.rotation.x = Math.PI * 0.48;
+        claw.position.set(c * 0.18, -0.96, 0.62);
+        leg.add(claw);
+      }
+
+      bodyPivot.add(leg);
+      return leg;
+    };
+    const leftLeg = buildLeg(-1);
+    const rightLeg = buildLeg(1);
+
+    // Muscular Clawed Brawler Arms
+    const buildArm = (armGroup: THREE.Group, side: number): void => {
+      armGroup.position.set(side * 0.92, 0.46, 0.32);
+
+      const pauldron = new THREE.Mesh(new THREE.SphereGeometry(0.38, 14, 12), armorMat);
+      pauldron.scale.set(1.1, 0.85, 1.05);
+      armGroup.add(pauldron);
+
+      const shoulderSpike = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.38, 6), spineGlowMat);
+      shoulderSpike.position.set(side * 0.26, 0.24, 0);
+      shoulderSpike.rotation.z = -side * 0.65;
+      armGroup.add(shoulderSpike);
+
+      const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 0.56, 10, 14), hideMat);
+      forearm.position.set(side * 0.12, -0.44, 0.24);
+      forearm.rotation.x = 0.55;
+      armGroup.add(forearm);
+
+      const wristGlow = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.045, 8, 14), magmaMat);
+      wristGlow.position.set(side * 0.12, -0.62, 0.36);
+      wristGlow.rotation.x = Math.PI * 0.35;
+      armGroup.add(wristGlow);
+
+      for (let c = -1; c <= 1; c++) {
+        const claw = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.28, 7), hornMat);
+        claw.position.set(side * 0.12 + c * 0.11, -0.78, 0.54);
+        claw.rotation.x = 0.88;
+        armGroup.add(claw);
+      }
+
+      bodyPivot.add(armGroup);
+    };
+    buildArm(leftArm, -1);
+    buildArm(rightArm, 1);
+
+    // 3-Segment Articulated Armored Volcanic Tail + Magma Mace
+    tailOrRings.position.set(0, -0.36, -0.68);
+    bodyPivot.add(tailOrRings);
+
+    const seg1 = new THREE.Mesh(new THREE.CapsuleGeometry(0.46, 0.65, 10, 14), hideMat);
+    seg1.rotation.x = -Math.PI * 0.44;
+    seg1.position.set(0, -0.06, -0.48);
+    tailOrRings.add(seg1);
+
+    const tailSpike1 = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.36, 5), spineGlowMat);
+    tailSpike1.position.set(0, 0.34, -0.48);
+    tailSpike1.rotation.x = -0.35;
+    tailOrRings.add(tailSpike1);
+
+    const tailMid = new THREE.Group();
+    tailMid.position.set(0, -0.12, -0.96);
+    tailOrRings.add(tailMid);
+
+    const seg2 = new THREE.Mesh(new THREE.CapsuleGeometry(0.32, 0.62, 10, 14), hideMat);
+    seg2.rotation.x = -Math.PI * 0.47;
+    seg2.position.set(0, -0.02, -0.42);
+    tailMid.add(seg2);
+
+    const tailSpike2 = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.3, 5), spineGlowMat);
+    tailSpike2.position.set(0, 0.25, -0.42);
+    tailSpike2.rotation.x = -0.35;
+    tailMid.add(tailSpike2);
+
+    const tailTip = new THREE.Group();
+    tailTip.position.set(0, -0.04, -0.86);
+    tailMid.add(tailTip);
+
+    const seg3 = new THREE.Mesh(new THREE.CapsuleGeometry(0.2, 0.48, 8, 12), armorMat);
+    seg3.rotation.x = -Math.PI * 0.5;
+    seg3.position.set(0, 0, -0.32);
+    tailTip.add(seg3);
+
+    const maceClub = new THREE.Mesh(new THREE.DodecahedronGeometry(0.34, 0), magmaMat);
+    maceClub.position.set(0, 0.02, -0.68);
+    tailTip.add(maceClub);
+
+    // Towering Horned Volcanic T-Rex Head + Hinged Snapping Jaw
+    headPivot.position.set(0, 1.18, 0.38);
+    bodyPivot.add(headPivot);
+
+    const cranium = new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.88, 1.12), hideMat);
+    cranium.position.set(0, 0.36, 0.08);
+    headPivot.add(cranium);
+
+    const upperSnout = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.58, 1.05), hideMat);
+    upperSnout.position.set(0, 0.26, 0.92);
+    headPivot.add(upperSnout);
+
+    const nasalHorn = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.36, 7), spineGlowMat);
+    nasalHorn.position.set(0, 0.64, 1.18);
+    nasalHorn.rotation.x = 0.22;
+    headPivot.add(nasalHorn);
+
+    // Fierce Molten Hunter Eyes + Swept Bull Horns
+    const eyeLensMat = acrylicMat('#ffb703', 0.02);
+    const pupilMat = acrylicMat('#140c14', 0.02);
+    const glintMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+
+    for (const side of [-1, 1]) {
+      const brow = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.16, 0.58), armorMat);
+      brow.position.set(side * 0.54, 0.64, 0.38);
+      brow.rotation.z = -side * 0.28;
+      brow.rotation.y = side * 0.15;
+      headPivot.add(brow);
+
+      const hornBase = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.76, 9), hornMat);
+      hornBase.position.set(side * 0.58, 0.92, -0.08);
+      hornBase.rotation.z = -side * 0.46;
+      hornBase.rotation.x = -0.32;
+      headPivot.add(hornBase);
+
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.15, 14, 12), eyeLensMat);
+      eye.position.set(side * 0.56, 0.46, 0.42);
+      headPivot.add(eye);
+
+      const pupil = new THREE.Mesh(new THREE.CapsuleGeometry(0.032, 0.12, 4, 8), pupilMat);
+      pupil.position.set(side * 0.68, 0.46, 0.45);
+      headPivot.add(pupil);
+
+      const glint = new THREE.Mesh(new THREE.SphereGeometry(0.034, 8, 8), glintMat);
+      glint.position.set(side * 0.69, 0.51, 0.5);
+      headPivot.add(glint);
+
+      // Upper fangs (4 per side)
+      for (let t = 0; t < 4; t++) {
+        const fang = new THREE.Mesh(new THREE.ConeGeometry(0.058, 0.22, 7), hornMat);
+        fang.rotation.x = Math.PI;
+        fang.position.set(side * 0.4, -0.08, 0.56 + t * 0.24);
+        headPivot.add(fang);
+      }
+    }
+
+    // Hinged Lower Jaw + Molten Throat Furnace + Lower Fangs
+    const lowerJaw = new THREE.Group();
+    lowerJaw.position.set(0, -0.04, 0.18);
+    headPivot.add(lowerJaw);
+
+    const mandible = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.34, 1.18), bellyMat);
+    mandible.position.set(0, -0.16, 0.56);
+    lowerJaw.add(mandible);
+
+    const moltenMaw = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.14, 0.96), magmaMat);
+    moltenMaw.position.set(0, 0.02, 0.54);
+    lowerJaw.add(moltenMaw);
+
+    for (const side of [-1, 1]) {
+      for (let t = 0; t < 3; t++) {
+        const fang = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.19, 7), hornMat);
+        fang.position.set(side * 0.34, 0.08, 0.46 + t * 0.26);
+        lowerJaw.add(fang);
+      }
+    }
+
+    return { lowerJaw, leftLeg, rightLeg, tailMid, tailTip, chestCore };
+  }
+
+  private buildKrakenBoss(
+    root: THREE.Group,
+    bodyPivot: THREE.Group,
+    headPivot: THREE.Group,
+    leftArm: THREE.Group,
+    rightArm: THREE.Group,
+    tailOrRings: THREE.Group,
+    tentacles: THREE.Group[],
+    emissiveTracks: Array<{
+      mat: THREE.MeshStandardMaterial;
+      p1Hex: number;
+      p2Hex: number;
+      p3Hex: number;
+      baseIntensity: number;
+    }>
+  ): { lowerJaw: THREE.Group; chestCore: THREE.Object3D } {
+    const mantleMat = plushMat('#3f1d6b', 0.76);
+    const deepMat = plushMat('#241042', 0.8);
+    const suckerBaseMat = plushMat('#7b2cbf', 0.72);
+    const beakMat = acrylicMat('#140f1d', 0.12);
+
+    const bioCyanMat = new THREE.MeshStandardMaterial({
+      color: 0x00e5ff,
+      emissive: 0x0096c7,
+      emissiveIntensity: 0.58,
+      roughness: 0.24,
+      metalness: 0.08,
+    });
+    emissiveTracks.push({
+      mat: bioCyanMat,
+      p1Hex: 0x0096c7,
+      p2Hex: 0x00e5ff,
+      p3Hex: 0x72efdd,
+      baseIntensity: 0.58,
+    });
+
+    const crownAmberMat = new THREE.MeshStandardMaterial({
+      color: 0xffb703,
+      emissive: 0xfb8500,
+      emissiveIntensity: 0.55,
+      roughness: 0.25,
+      metalness: 0.35,
+    });
+    emissiveTracks.push({
+      mat: crownAmberMat,
+      p1Hex: 0xfb8500,
+      p2Hex: 0xffb703,
+      p3Hex: 0xff006e,
+      baseIntensity: 0.55,
+    });
+
+    // Lower Sea-Skirt Column extending into ocean channel + Upper Mantle Body
+    const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.48, 1.85, 20), deepMat);
+    skirt.position.set(0, -0.92, 0);
+    bodyPivot.add(skirt);
+
+    const torso = new THREE.Mesh(new THREE.SphereGeometry(1.06, 24, 20), mantleMat);
+    torso.scale.set(1.02, 1.15, 0.98);
+    torso.position.set(0, 0.1, 0);
+    bodyPivot.add(torso);
+
+    // Bioluminescent Abyssal Mantle Heart Core
+    const chestCore = new THREE.Mesh(new THREE.OctahedronGeometry(0.32, 1), bioCyanMat);
+    chestCore.position.set(0, 0.12, 0.92);
+    chestCore.scale.set(1.0, 1.25, 0.55);
+    bodyPivot.add(chestCore);
+
+    // tailOrRings: Lateral Cephalopod Mantle Fins + Glowing Abyssal Waist Halo
+    tailOrRings.position.set(0, 0.16, 0);
+    bodyPivot.add(tailOrRings);
+
+    const waistRing = new THREE.Mesh(new THREE.TorusGeometry(1.12, 0.06, 10, 28), bioCyanMat);
+    waistRing.rotation.x = Math.PI / 2;
+    waistRing.position.y = -0.32;
+    tailOrRings.add(waistRing);
+
+    for (const side of [-1, 1]) {
+      const fin = new THREE.Mesh(new THREE.ConeGeometry(0.48, 1.18, 6), suckerBaseMat);
+      fin.scale.set(0.32, 1, 0.95);
+      fin.position.set(side * 1.18, 0.24, -0.25);
+      fin.rotation.z = -side * 1.08;
+      fin.rotation.y = -side * 0.25;
+      tailOrRings.add(fin);
+    }
+
+    // Colossal Kraken Head Dome + Crown Crest + Hunter Eyes + Snapping Beak
+    headPivot.position.set(0, 0.86, 0);
+    bodyPivot.add(headPivot);
+
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(1.14, 28, 24), mantleMat);
+    dome.scale.set(1.05, 1.22, 1.1);
+    dome.position.set(0, 0.56, -0.14);
+    dome.rotation.x = -0.24;
+    headPivot.add(dome);
+
+    // Glowing Bioluminescent Dome Spots
+    for (let s = 0; s < 8; s++) {
+      const a = (s / 8) * Math.PI * 2;
+      const spot = new THREE.Mesh(new THREE.SphereGeometry(0.13 + (s % 2) * 0.04, 10, 8), bioCyanMat);
+      spot.scale.set(1, 1, 0.45);
+      spot.position.set(Math.cos(a) * 1.06, 0.72 + (s % 3) * 0.24, Math.sin(a) * 1.02 - 0.14);
+      spot.lookAt(0, 0.72, -0.14);
+      headPivot.add(spot);
+    }
+
+    // 5-Spire Sea-Emperor Crown Crest jutting proudly above the Kraken brow
+    for (let c = -2; c <= 2; c++) {
+      const h = 0.68 - Math.abs(c) * 0.09;
+      const spire = new THREE.Mesh(new THREE.ConeGeometry(0.13, h, 6), crownAmberMat);
+      spire.position.set(c * 0.3, 1.72 - Math.abs(c) * 0.1, 0.48 - Math.abs(c) * 0.08);
+      spire.rotation.z = -c * 0.24;
+      spire.rotation.x = 0.26;
+      headPivot.add(spire);
+    }
+
+    // 4 Glowing Amber-Cyan Hunter Eyes + Specular Catchlights
+    const eyeAmberLens = acrylicMat('#ffb703', 0.02);
+    const pupilDark = acrylicMat('#070b19', 0.02);
+    const glintMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+
+    for (const side of [-1, 1]) {
+      const brow = new THREE.Mesh(new THREE.CapsuleGeometry(0.14, 0.46, 8, 12), deepMat);
+      brow.position.set(side * 0.66, 0.68, 0.88);
+      brow.rotation.z = side * 1.24;
+      brow.rotation.y = -side * 0.35;
+      headPivot.add(brow);
+
+      const mainEye = new THREE.Mesh(new THREE.SphereGeometry(0.24, 16, 14), eyeAmberLens);
+      mainEye.position.set(side * 0.64, 0.46, 0.94);
+      headPivot.add(mainEye);
+
+      const eyeRing = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.032, 8, 18), bioCyanMat);
+      eyeRing.position.set(side * 0.64, 0.46, 0.98);
+      eyeRing.rotation.y = side * 0.42;
+      headPivot.add(eyeRing);
+
+      const slit = new THREE.Mesh(new THREE.CapsuleGeometry(0.045, 0.2, 4, 8), pupilDark);
+      slit.position.set(side * 0.72, 0.46, 1.12);
+      headPivot.add(slit);
+
+      const glint = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 8), glintMat);
+      glint.position.set(side * 0.66, 0.55, 1.16);
+      headPivot.add(glint);
+
+      // Secondary lateral bioluminescent hunter eye
+      const sideEye = new THREE.Mesh(new THREE.SphereGeometry(0.12, 12, 10), bioCyanMat);
+      sideEye.position.set(side * 1.04, 0.56, 0.54);
+      headPivot.add(sideEye);
+    }
+
+    // Upper & Hinged Lower Chitin Kraken Beak + Oral Feelers
+    const upperBeak = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.56, 8), beakMat);
+    upperBeak.rotation.x = Math.PI * 0.68;
+    upperBeak.position.set(0, 0.08, 1.08);
+    headPivot.add(upperBeak);
+
+    const lowerJaw = new THREE.Group();
+    lowerJaw.position.set(0, -0.1, 0.88);
+    headPivot.add(lowerJaw);
+
+    const lowerBeak = new THREE.Mesh(new THREE.ConeGeometry(0.23, 0.46, 8), beakMat);
+    lowerBeak.rotation.x = Math.PI * 0.42;
+    lowerBeak.position.set(0, -0.06, 0.22);
+    lowerJaw.add(lowerBeak);
+
+    for (const side of [-1, 1]) {
+      const feeler = new THREE.Mesh(new THREE.CapsuleGeometry(0.1, 0.44, 6, 10), suckerBaseMat);
+      feeler.position.set(side * 0.42, -0.08, 0.96);
+      feeler.rotation.z = side * 0.38;
+      feeler.rotation.x = 0.42;
+      headPivot.add(feeler);
+    }
+
+    // Twin Front Smasher Club-Tentacles (leftArm / rightArm)
+    const buildClubArm = (armGroup: THREE.Group, side: number): void => {
+      armGroup.position.set(side * 1.05, 0.28, 0.42);
+      const stalk = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 0.88, 10, 14), mantleMat);
+      stalk.position.set(side * 0.16, -0.45, 0.38);
+      stalk.rotation.x = 0.68;
+      armGroup.add(stalk);
+
+      const paddle = new THREE.Mesh(new THREE.OctahedronGeometry(0.36, 1), suckerBaseMat);
+      paddle.scale.set(0.85, 1.45, 0.52);
+      paddle.position.set(side * 0.22, -0.88, 0.78);
+      paddle.rotation.x = 0.75;
+      armGroup.add(paddle);
+
+      const clubGem = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 8), bioCyanMat);
+      clubGem.position.set(side * 0.22, -0.92, 0.92);
+      armGroup.add(clubGem);
+
+      bodyPivot.add(armGroup);
+    };
+    buildClubArm(leftArm, -1);
+    buildClubArm(rightArm, 1);
+
+    // 6 Articulated 3-Segment 3D Waving & Slamming Tentacles!
+    const tentAngles = [
+      -Math.PI * 0.24,
+      Math.PI * 0.24,
+      -Math.PI * 0.52,
+      Math.PI * 0.52,
+      -Math.PI * 0.8,
+      Math.PI * 0.8,
+    ];
+    for (let i = 0; i < 6; i++) {
+      const baseAngle = tentAngles[i];
+      const baseGroup = new THREE.Group();
+      baseGroup.position.set(Math.sin(baseAngle) * 1.15, 0.18, Math.cos(baseAngle) * 1.15);
+      baseGroup.rotation.y = baseAngle;
+      root.add(baseGroup);
+
+      // Segment 1 (Base)
+      const s1 = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.34, 1.32, 12), mantleMat);
+      s1.rotation.x = Math.PI * 0.5;
+      s1.position.set(0, 0, 0.66);
+      baseGroup.add(s1);
+
+      for (let k = 0; k < 2; k++) {
+        const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.08, 0.08, 10), bioCyanMat);
+        cup.position.set(0, -0.24, 0.42 + k * 0.46);
+        baseGroup.add(cup);
+      }
+
+      // Segment 2 (Mid Pivot)
+      const midPivot = new THREE.Group();
+      midPivot.position.set(0, 0, 1.28);
+      baseGroup.add(midPivot);
+
+      const s2 = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.24, 1.22, 12), suckerBaseMat);
+      s2.rotation.x = Math.PI * 0.5;
+      s2.position.set(0, 0, 0.61);
+      midPivot.add(s2);
+
+      for (let k = 0; k < 2; k++) {
+        const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.065, 0.07, 10), bioCyanMat);
+        cup.position.set(0, -0.17, 0.38 + k * 0.44);
+        midPivot.add(cup);
+      }
+
+      // Segment 3 (Tip Pivot)
+      const tipPivot = new THREE.Group();
+      tipPivot.position.set(0, 0, 1.18);
+      midPivot.add(tipPivot);
+
+      const s3 = new THREE.Mesh(new THREE.ConeGeometry(0.15, 1.05, 10), suckerBaseMat);
+      s3.rotation.x = Math.PI * 0.5;
+      s3.position.set(0, 0, 0.52);
+      tipPivot.add(s3);
+
+      const spearBulb = new THREE.Mesh(new THREE.OctahedronGeometry(0.13, 0), crownAmberMat);
+      spearBulb.position.set(0, 0, 1.04);
+      tipPivot.add(spearBulb);
+
+      baseGroup.userData = { baseAngle, midPivot, tipPivot, index: i };
+      tentacles.push(baseGroup);
+    }
+
+    return { lowerJaw, chestCore };
+  }
+
+  private buildMechaVoidBoss(
+    bodyPivot: THREE.Group,
+    headPivot: THREE.Group,
+    leftArm: THREE.Group,
+    rightArm: THREE.Group,
+    tailOrRings: THREE.Group,
+    emissiveTracks: Array<{
+      mat: THREE.MeshStandardMaterial;
+      p1Hex: number;
+      p2Hex: number;
+      p3Hex: number;
+      baseIntensity: number;
+    }>,
+    gyroRings: THREE.Object3D[],
+    pauldrons: THREE.Group[],
+    muzzleCores: THREE.Mesh[]
+  ): {
+    leftLeg: THREE.Group;
+    rightLeg: THREE.Group;
+    chestCore: THREE.Object3D;
+    cyclopsEye: THREE.Mesh;
+  } {
+    const obsidianArmorMat = new THREE.MeshPhysicalMaterial({
+      color: 0x111528,
+      roughness: 0.25,
+      metalness: 0.72,
+      clearcoat: 0.6,
+      clearcoatRoughness: 0.18,
+    });
+    const titaniumFrameMat = new THREE.MeshStandardMaterial({
+      color: 0x2b334e,
+      roughness: 0.36,
+      metalness: 0.64,
+    });
+    const darkGlassMat = acrylicMat('#070913', 0.02);
+    const singularityMat = acrylicMat('#030108', 0.02);
+
+    const neonCyanMat = new THREE.MeshStandardMaterial({
+      color: 0x00f0ff,
+      emissive: 0x00b4d8,
+      emissiveIntensity: 0.62,
+      roughness: 0.2,
+      metalness: 0.15,
+    });
+    emissiveTracks.push({
+      mat: neonCyanMat,
+      p1Hex: 0x00b4d8,
+      p2Hex: 0x38e8ff,
+      p3Hex: 0xff2a5f,
+      baseIntensity: 0.62,
+    });
+
+    const voidPurpleMat = new THREE.MeshStandardMaterial({
+      color: 0xc77dff,
+      emissive: 0x9333ea,
+      emissiveIntensity: 0.64,
+      roughness: 0.22,
+      metalness: 0.18,
+    });
+    emissiveTracks.push({
+      mat: voidPurpleMat,
+      p1Hex: 0x9333ea,
+      p2Hex: 0xc026d3,
+      p3Hex: 0xff006e,
+      baseIntensity: 0.64,
+    });
+
+    const accretionAmberMat = new THREE.MeshStandardMaterial({
+      color: 0xfbbf24,
+      emissive: 0xd97706,
+      emissiveIntensity: 0.58,
+      roughness: 0.24,
+      metalness: 0.25,
+    });
+    emissiveTracks.push({
+      mat: accretionAmberMat,
+      p1Hex: 0xd97706,
+      p2Hex: 0xf59e0b,
+      p3Hex: 0xff5400,
+      baseIntensity: 0.58,
+    });
+
+    // Sleek Angular Mecha-Titan Upper Chassis & Waist Core Frame
+    const upperHull = new THREE.Mesh(new THREE.BoxGeometry(1.88, 1.18, 1.16), obsidianArmorMat);
+    upperHull.position.set(0, 0.42, 0);
+    bodyPivot.add(upperHull);
+
+    const waistCore = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.52, 0.64, 8), titaniumFrameMat);
+    waistCore.position.set(0, -0.34, 0);
+    bodyPivot.add(waistCore);
+
+    const pelvisArmor = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.44, 0.88), obsidianArmorMat);
+    pelvisArmor.position.set(0, -0.68, 0.04);
+    bodyPivot.add(pelvisArmor);
+
+    // Neon-cyan chest intake chevrons
+    for (const side of [-1, 1]) {
+      const trim = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.1, 0.08), neonCyanMat);
+      trim.position.set(side * 0.64, 0.68, 0.6);
+      trim.rotation.z = side * 0.28;
+      bodyPivot.add(trim);
+    }
+
+    // tailOrRings: Rotating Central Black-Hole Singularity Chest Reactor + Dorsal Void Halo!
+    tailOrRings.position.set(0, 0.34, 0.56);
+    bodyPivot.add(tailOrRings);
+
+    const chestBezel = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.075, 10, 24), titaniumFrameMat);
+    tailOrRings.add(chestBezel);
+
+    const chestCore = new THREE.Mesh(new THREE.SphereGeometry(0.28, 20, 16), singularityMat);
+    tailOrRings.add(chestCore);
+
+    const gyro1 = new THREE.Mesh(new THREE.TorusGeometry(0.37, 0.034, 8, 28), voidPurpleMat);
+    tailOrRings.add(gyro1);
+    gyroRings.push(gyro1);
+
+    const gyro2 = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.028, 8, 28), accretionAmberMat);
+    tailOrRings.add(gyro2);
+    gyroRings.push(gyro2);
+
+    // Colossal Floating Dorsal Void Halo Ring behind shoulders
+    const backHalo = new THREE.Group();
+    backHalo.position.set(0, 0.38, -1.24);
+    const haloRing = new THREE.Mesh(new THREE.TorusGeometry(1.24, 0.055, 10, 32), voidPurpleMat);
+    backHalo.add(haloRing);
+    for (let k = 0; k < 6; k++) {
+      const a = (k / 6) * Math.PI * 2;
+      const fin = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.42, 4), neonCyanMat);
+      fin.position.set(Math.cos(a) * 1.42, Math.sin(a) * 1.42, 0);
+      fin.rotation.z = a - Math.PI / 2;
+      backHalo.add(fin);
+    }
+    tailOrRings.add(backHalo);
+    gyroRings.push(backHalo);
+
+    // Floating Geometric Shoulder Pauldrons
+    for (const side of [-1, 1]) {
+      const pauldron = new THREE.Group();
+      pauldron.position.set(side * 1.32, 0.92, 0.04);
+      pauldron.rotation.z = -side * 0.28;
+
+      const shield = new THREE.Mesh(new THREE.OctahedronGeometry(0.48, 0), obsidianArmorMat);
+      shield.scale.set(1.25, 0.62, 0.95);
+      pauldron.add(shield);
+
+      const blade = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.08, 0.42), neonCyanMat);
+      blade.position.set(side * 0.14, 0.14, 0);
+      pauldron.add(blade);
+
+      bodyPivot.add(pauldron);
+      pauldrons.push(pauldron);
+    }
+
+    // Anti-Grav Hover Mecha Legs
+    const buildMechaLeg = (side: number): THREE.Group => {
+      const leg = new THREE.Group();
+      leg.position.set(side * 0.56, -0.78, 0);
+
+      const thigh = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.54, 0.5), titaniumFrameMat);
+      thigh.position.set(0, -0.26, 0);
+      leg.add(thigh);
+
+      const greave = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.34, 0.58, 6), obsidianArmorMat);
+      greave.position.set(0, -0.72, 0.04);
+      leg.add(greave);
+
+      const thrusterGlow = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 0.12, 12), neonCyanMat);
+      thrusterGlow.position.set(0, -1.02, 0.04);
+      leg.add(thrusterGlow);
+
+      bodyPivot.add(leg);
+      return leg;
+    };
+    const leftLeg = buildMechaLeg(-1);
+    const rightLeg = buildMechaLeg(1);
+
+    // Twin Heavy Arm Void-Plasma Rail-Cannons
+    const buildCannonArm = (armGroup: THREE.Group, side: number): void => {
+      armGroup.position.set(side * 1.16, 0.56, 0.08);
+
+      const shoulderJoint = new THREE.Mesh(new THREE.SphereGeometry(0.32, 14, 12), titaniumFrameMat);
+      armGroup.add(shoulderJoint);
+
+      const upperArm = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.56, 0.4), obsidianArmorMat);
+      upperArm.position.set(side * 0.06, -0.34, 0.04);
+      armGroup.add(upperArm);
+
+      // Heavy Forearm Plasma Rail-Cannon Housing (points downward along -Y at rest, aims +Z when armRotX = -PI/2)
+      const cannonHousing = new THREE.Mesh(new THREE.BoxGeometry(0.54, 1.18, 0.58), obsidianArmorMat);
+      cannonHousing.position.set(side * 0.08, -0.96, 0.1);
+      armGroup.add(cannonHousing);
+
+      for (let c = 0; c < 3; c++) {
+        const coil = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.036, 8, 16), voidPurpleMat);
+        coil.rotation.x = Math.PI / 2;
+        coil.position.set(side * 0.08, -0.68 - c * 0.28, 0.1);
+        armGroup.add(coil);
+      }
+
+      const muzzleRing = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.26, 0.18, 12), titaniumFrameMat);
+      muzzleRing.position.set(side * 0.08, -1.58, 0.1);
+      armGroup.add(muzzleRing);
+
+      const muzzleCore = new THREE.Mesh(new THREE.SphereGeometry(0.18, 14, 12), neonCyanMat);
+      muzzleCore.position.set(side * 0.08, -1.66, 0.1);
+      armGroup.add(muzzleCore);
+      muzzleCores.push(muzzleCore);
+
+      bodyPivot.add(armGroup);
+    };
+    buildCannonArm(leftArm, -1);
+    buildCannonArm(rightArm, 1);
+
+    // Armored Mecha Head + Commander V-Fin Crest + Cyclops Visor
+    headPivot.position.set(0, 1.12, 0.06);
+    bodyPivot.add(headPivot);
+
+    const helmet = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.78, 0.92), obsidianArmorMat);
+    helmet.position.set(0, 0.38, 0);
+    headPivot.add(helmet);
+
+    const visorGlass = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.26, 0.24), darkGlassMat);
+    visorGlass.position.set(0, 0.4, 0.39);
+    headPivot.add(visorGlass);
+
+    const cyclopsEyeMat = new THREE.MeshStandardMaterial({
+      color: 0x00f0ff,
+      emissive: 0x00b4d8,
+      emissiveIntensity: 0.72,
+      roughness: 0.15,
+      metalness: 0.1,
+    });
+    const cyclopsEye = new THREE.Mesh(new THREE.SphereGeometry(0.11, 14, 12), cyclopsEyeMat);
+    cyclopsEye.scale.set(1.35, 0.85, 0.6);
+    cyclopsEye.position.set(0, 0.4, 0.51);
+    headPivot.add(cyclopsEye);
+
+    // Swept Commander V-Fin Crest Antennas
+    const crestCenter = new THREE.Mesh(new THREE.OctahedronGeometry(0.14, 0), accretionAmberMat);
+    crestCenter.position.set(0, 0.74, 0.46);
+    headPivot.add(crestCenter);
+
+    for (const side of [-1, 1]) {
+      const vFin = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.86, 4), accretionAmberMat);
+      vFin.position.set(side * 0.38, 1.02, 0.32);
+      vFin.rotation.z = -side * 0.58;
+      vFin.rotation.x = -0.18;
+      headPivot.add(vFin);
+
+      const earPod = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.14, 8), neonCyanMat);
+      earPod.rotation.z = Math.PI / 2;
+      earPod.position.set(side * 0.52, 0.38, 0);
+      headPivot.add(earPod);
+    }
+
+    return { leftLeg, rightLeg, chestCore, cyclopsEye };
   }
 }

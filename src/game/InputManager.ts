@@ -9,7 +9,8 @@ export type ActionKey =
   | 'dropkick'
   | 'headbutt'
   | 'dodge'
-  | 'guard';
+  | 'guard'
+  | 'ult';
 
 const MIN_PULSE_MS = 34;
 
@@ -22,6 +23,7 @@ function makeActionFlags(): Record<ActionKey, boolean> {
     headbutt: false,
     dodge: false,
     guard: false,
+    ult: false,
   };
 }
 
@@ -34,6 +36,7 @@ function makeActionPulses(): Record<ActionKey, number> {
     headbutt: 0,
     dodge: 0,
     guard: 0,
+    ult: 0,
   };
 }
 
@@ -283,6 +286,11 @@ export class InputManager {
       this.isP1ActionHeld('guard') || gp.guard || this.touchActions.guard,
       now
     );
+    const ult = this.consumeAction(
+      'ult',
+      this.isP1ActionHeld('ult') || gp.ult || this.touchActions.ult,
+      now
+    );
 
     const emote = this.pendingEmote;
     this.pendingEmote = null;
@@ -300,6 +308,7 @@ export class InputManager {
       headbutt,
       dodge,
       guard,
+      ult,
       emote,
       spectatorItem: this.spectatorItem,
       seq: this.seq,
@@ -320,6 +329,7 @@ export class InputManager {
         headbutt: false,
         dodge: false,
         guard: false,
+        ult: false,
         emote: null,
         seq: this.seqP2,
       };
@@ -381,6 +391,11 @@ export class InputManager {
       this.heldKeys.has('Numpad6') || this.heldKeys.has('BracketRight') || gp2.guard,
       now
     );
+    const ult = this.consumeP2Action(
+      'ult',
+      this.heldKeys.has('Numpad7') || this.heldKeys.has('Backslash') || gp2.ult,
+      now
+    );
 
     this.seqP2 += 1;
     return {
@@ -394,6 +409,7 @@ export class InputManager {
       headbutt,
       dodge,
       guard,
+      ult,
       emote: null,
       seq: this.seqP2,
     };
@@ -437,6 +453,12 @@ export class InputManager {
   }
 
   private isP1ActionHeld(action: ActionKey): boolean {
+    if (action === 'ult') {
+      return (
+        (!this.boundKeySet.has('KeyX') && this.heldKeys.has('KeyX')) ||
+        (!this.boundKeySet.has('KeyU') && this.heldKeys.has('KeyU'))
+      );
+    }
     if (this.heldKeys.has(this.keybinds[action])) return true;
     if (action === 'dropkick' && this.isSecondaryP1Alias('KeyQ', 'dropkick') && this.heldKeys.has('KeyQ')) {
       return true;
@@ -454,7 +476,21 @@ export class InputManager {
   }
 
   private matchP1PressedAction(code: string): ActionKey | null {
-    const actions: ActionKey[] = ['jump', 'punch', 'grab', 'dropkick', 'headbutt', 'dodge', 'guard'];
+    if (
+      (!this.boundKeySet.has('KeyX') && code === 'KeyX') ||
+      (!this.boundKeySet.has('KeyU') && code === 'KeyU')
+    ) {
+      return 'ult';
+    }
+    const actions: Array<Exclude<ActionKey, 'ult'>> = [
+      'jump',
+      'punch',
+      'grab',
+      'dropkick',
+      'headbutt',
+      'dodge',
+      'guard',
+    ];
     for (const act of actions) {
       if (code === this.keybinds[act] || this.isSecondaryP1Alias(code, act)) {
         return act;
@@ -471,6 +507,7 @@ export class InputManager {
     if (code === 'Numpad4' || code === 'Semicolon') return 'headbutt';
     if (code === 'Numpad5' || code === 'Quote') return 'dodge';
     if (code === 'Numpad6' || code === 'BracketRight') return 'guard';
+    if (code === 'Numpad7' || code === 'Backslash') return 'ult';
     return null;
   }
 
@@ -540,6 +577,7 @@ export class InputManager {
     headbutt: boolean;
     dodge: boolean;
     guard: boolean;
+    ult: boolean;
   } {
     const empty = {
       moveX: 0,
@@ -552,6 +590,7 @@ export class InputManager {
       headbutt: false,
       dodge: false,
       guard: false,
+      ult: false,
     };
 
     if (!this.inMatch || typeof navigator.getGamepads !== 'function') {
@@ -588,7 +627,8 @@ export class InputManager {
     const jump = btn(0);
     const headbutt = btn(1);
     const dropkick = btn(2);
-    const punch = btn(3) || btn(7);
+    const ult = btn(3);
+    const punch = btn(7);
     const grab = btn(5);
     const dodge = btn(8) || btn(10);
     const guard = btn(9) || btn(11);
@@ -612,7 +652,8 @@ export class InputManager {
     checkEdge('grab', grab);
     checkEdge('dodge', dodge);
     checkEdge('guard', guard);
+    checkEdge('ult', ult);
 
-    return { moveX, moveZ, sprint, jump, punch, grab, dropkick, headbutt, dodge, guard };
+    return { moveX, moveZ, sprint, jump, punch, grab, dropkick, headbutt, dodge, guard, ult };
   }
 }

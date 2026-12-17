@@ -37,6 +37,7 @@ export class SoundManager {
   private lastBoomMs = 0;
   private lastFireworkMs = 0;
   private lastLightningMs = 0;
+  private lastBossHitMs = 0;
 
   public unlock(): void {
     if (this.disposed) return;
@@ -563,6 +564,46 @@ export class SoundManager {
         }
         case 'mapVoteWin': {
           this.playMapVoteWin(ctx);
+          break;
+        }
+        case 'ultimate': {
+          this.playUltimate(ctx);
+          break;
+        }
+        case 'bossHit': {
+          this.playBossHit(ctx, intensity);
+          break;
+        }
+        case 'bossPhase': {
+          this.playBossPhase(ctx);
+          break;
+        }
+        case 'bossDefeat': {
+          this.playBossDefeat(ctx);
+          break;
+        }
+        case 'revive': {
+          this.playRevive(ctx);
+          break;
+        }
+        case 'tileBreak': {
+          this.playTileBreak(ctx);
+          break;
+        }
+        case 'glassBreak': {
+          this.playGlassBreak(ctx);
+          break;
+        }
+        case 'raceCheckpoint': {
+          this.playRaceCheckpoint(ctx);
+          break;
+        }
+        case 'raceFinish': {
+          this.playRaceFinish(ctx);
+          break;
+        }
+        case 'plazaGacha': {
+          this.playPlazaGacha(ctx);
           break;
         }
       }
@@ -1328,6 +1369,85 @@ export class SoundManager {
     });
   }
 
+  private playUltimate(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    this.tone(ctx, t, 'sine', 110, 42, 0.42, 0.36);
+    this.tone(ctx, t + 0.02, 'sawtooth', 240, 880, 0.32, 0.16);
+    this.noiseBurst(ctx, t, 0.28, 320, 'bandpass', 0.26, 2400);
+    this.tone(ctx, t + 0.1, 'triangle', 523.25, 1046.5, 0.34, 0.18);
+  }
+
+  private playBossHit(ctx: AudioContext, intensity: number): void {
+    const now = performance.now();
+    if (now - this.lastBossHitMs < 85) return;
+    this.lastBossHitMs = now;
+    const t = ctx.currentTime;
+    this.tone(ctx, t, 'triangle', 145, 52, 0.16, 0.26 * intensity);
+    this.noiseBurst(ctx, t, 0.08, 760, 'lowpass', 0.22 * intensity, 180);
+  }
+
+  private playBossPhase(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    this.formantNote(ctx, t, 'sawtooth', 96, 62, 160, 520, 0.65, 0.32);
+    this.noiseBurst(ctx, t + 0.03, 0.55, 640, 'bandpass', 0.26, 140);
+    this.playTrailerBoom();
+  }
+
+  private playBossDefeat(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    const notes = [392.0, 523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((f, idx) => {
+      this.tone(ctx, t + idx * 0.08, 'triangle', f, f * 1.01, 0.42, 0.22);
+    });
+    this.playFirework();
+  }
+
+  private playRevive(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    const chord = [440, 554.37, 659.25, 880];
+    chord.forEach((f, idx) => {
+      this.tone(ctx, t + idx * 0.055, 'sine', f, f * 1.02, 0.28, 0.16);
+    });
+  }
+
+  private playTileBreak(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    this.noiseBurst(ctx, t, 0.22, 520, 'lowpass', 0.3, 120);
+    this.tone(ctx, t, 'triangle', 140, 48, 0.18, 0.24);
+    this.noiseBurst(ctx, t + 0.06, 0.14, 1400, 'bandpass', 0.14, 380);
+  }
+
+  private playGlassBreak(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    this.noiseBurst(ctx, t, 0.18, 4800, 'highpass', 0.32, 1800);
+    this.tone(ctx, t, 'triangle', 1950, 1120, 0.09, 0.16);
+    this.tone(ctx, t + 0.03, 'sine', 2740, 1680, 0.08, 0.12);
+    this.tone(ctx, t + 0.06, 'triangle', 3220, 2100, 0.07, 0.1);
+  }
+
+  private playRaceCheckpoint(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    this.tone(ctx, t, 'triangle', 659.25, 659.25, 0.11, 0.18);
+    this.tone(ctx, t + 0.065, 'triangle', 987.77, 987.77, 0.18, 0.2);
+  }
+
+  private playRaceFinish(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    const fanfare = [523.25, 659.25, 783.99, 1046.5, 1318.5];
+    fanfare.forEach((f, idx) => {
+      this.tone(ctx, t + idx * 0.07, 'triangle', f, f, 0.34, 0.22);
+    });
+    this.playFirework();
+  }
+
+  private playPlazaGacha(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    const sparkles = [784, 988, 1175, 1568];
+    sparkles.forEach((f, idx) => {
+      this.tone(ctx, t + idx * 0.055, 'sine', f, f * 1.03, 0.2, 0.17);
+    });
+  }
+
   private syncAmbient(): void {
     const shouldPlay =
       !this.disposed &&
@@ -1506,6 +1626,26 @@ export class SoundManager {
       case 'ice_rink': {
         addNoiseLoop('bandpass', 420, 1.6, 0.026, 0.18, 90);
         addDrone('sine', 1180, 0.003);
+        break;
+      }
+      case 'gauntlet': {
+        addNoiseLoop('bandpass', 560, 1.1, 0.036, 0.26, 150);
+        addDrone('triangle', 92, 0.012, 190);
+        break;
+      }
+      case 'sky_tower': {
+        addNoiseLoop('bandpass', 720, 2.0, 0.038, 0.22, 220);
+        addDrone('sine', 1240, 0.003);
+        break;
+      }
+      case 'plaza': {
+        addNoiseLoop('lowpass', 480, 0.9, 0.028, 0.18, 110);
+        addDrone('triangle', 130.8, 0.007, 260);
+        break;
+      }
+      case 'custom': {
+        addNoiseLoop('bandpass', 510, 1.2, 0.028, 0.2, 120);
+        addDrone('sine', 82, 0.009);
         break;
       }
     }

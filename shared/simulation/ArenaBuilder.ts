@@ -1,6 +1,15 @@
 import * as CANNON from 'cannon-es';
-import type { HazardSnapshot, IceTileState, MapId, MapPropSnapshot, TeamId } from '../types';
-import { MAPS } from '../constants';
+import type {
+  CustomMapDefinition,
+  CustomMapTheme,
+  DestructibleTileSnapshot,
+  HazardSnapshot,
+  IceTileState,
+  MapId,
+  MapPropSnapshot,
+  TeamId,
+} from '../types';
+import { MAP_IDS, MAPS } from '../constants';
 
 export const COL_ARENA = 1;
 export const COL_FIGHTER = 2;
@@ -33,7 +42,7 @@ export interface ArenaHazardForce {
 }
 
 export interface ArenaHazardEvent {
-  type: 'hit' | 'explosion';
+  type: 'hit' | 'explosion' | 'glassBreak' | 'tileBreak';
   x: number;
   y: number;
   z: number;
@@ -67,12 +76,38 @@ export interface ArenaHandle {
   getWindForce(): { fx: number; fz: number };
   getWaterSurfaceY?(): number | null;
   getClimbableWalls?(): ClimbableWall[];
-  getConveyorForce?(): { beltDir: number; beltSpeed: number; minX: number; maxX: number; maxAbsZ: number } | null;
+  getConveyorForce?(): {
+    beltDir: number;
+    beltSpeed: number;
+    minX: number;
+    maxX: number;
+    maxAbsZ: number;
+    axis?: 'x' | 'z';
+    minZ?: number;
+    maxZ?: number;
+  } | null;
   getBlackholeState?(): { phase: 'calm' | 'warning' | 'sucking'; pullStrength: number } | null;
   getFighterHazardForces?(fighters: ArenaHazardFighterInput[]): ArenaHazardForce[];
   consumeHazardEvents?(): ArenaHazardEvent[];
   triggerGoalFlash?(team: TeamId): void;
   triggerHazardSurge?(): void;
+  getDestructibleTiles?(): DestructibleTileSnapshot[];
+  stepDestructibleFloor?(
+    fighters: ArenaHazardFighterInput[],
+    dt: number,
+  ): Array<{ type: 'tileBreak' | 'glassBreak'; x: number; y: number; z: number; text: string }>;
+  damageTileAt?(
+    x: number,
+    y: number,
+    z: number,
+    radius: number,
+    dmg: number,
+  ): Array<{ type: 'tileBreak' | 'glassBreak'; x: number; y: number; z: number; text: string }>;
+  getCustomSpawnPoints?(): Array<[number, number, number]>;
+  getPlazaPads?(): Array<{ map: MapId; x: number; z: number; radius: number }>;
+  setPlazaVoteCounts?(countsByMap: Record<string, number>): void;
+  setPlazaGachaUser?(name: string | null): void;
+  getPlazaGachaPos?(): { x: number; z: number; radius: number };
   dispose(): void;
 }
 
@@ -202,7 +237,11 @@ export function buildArena(
   mapId: MapId,
   fighterMaterial: CANNON.Material,
   weaponMaterial: CANNON.Material,
-  options?: { isSoccerMode?: boolean },
+  options?: {
+    isSoccerMode?: boolean;
+    customMap?: CustomMapDefinition | null;
+    plazaVoteOptions?: MapId[];
+  },
 ): ArenaHandle {
   const arenaMaterial = new CANNON.Material(`arena_${mapId}`);
   const groundFriction = mapId === 'iceberg' ? 0.04 : MAPS[mapId].friction;
@@ -224,6 +263,647 @@ export function buildArena(
   world.addContactMaterial(weaponGroundContact);
 
   const arenaBodies: CANNON.Body[] = [];
+
+  if (mapId === 'gauntlet') {
+    arenaBodies.push(
+      createStaticBox(world, arenaMaterial, 12, 1.4, 10, 0, -0.7, 32), // Start Deck
+      createStaticBox(world, arenaMaterial, 12, 1.4, 14, 0, -0.7, 18), // Sweeper Deck
+      createStaticBox(world, arenaMaterial, 9, 1.4, 14, 0, -0.7, 2), // Hammer + Reverse Conveyor
+      createStaticBox(world, arenaMaterial, 10, 1.4, 8, 0, -0.7, -26), // Jump-Pad Deck
+      createStaticBox(world, arenaMaterial, 14, 1.4, 8, 0, -0.7, -35), // Finish Arch Deck
+    );
+
+    const glassRows = [-8.2, -10.9, -13.6, -16.3, -19.0, -21.7];
+    interface GlassTileInternal extends DestructibleTileSnapshot {
+      body: CANNON.Body;
+    }
+    const glassTiles: GlassTileInternal[] = [];
+    glassRows.forEach((gz, rowIdx) => {
+      const fragileSide = Math.random() < 0.5 ? -1 : 1;
+      for (const side of [-1, 1] as const) {
+        const gx = side * 2.2;
+        const isFragile = side === fragileSide;
+        const body = createStaticBox(world, arenaMaterial, 3.6, 0.36, 2.2, gx, -0.18, gz);
+        arenaBodies.push(body);
+        glassTiles.push({
+          id: `glass_${rowIdx}_${side < 0 ? 'l' : 'r'}`,
+          floor: 1,
+          x: gx,
+          y: 0,
+          z: gz,
+          wx: 3.6,
+          wz: 2.2,
+          hp: isFragile ? 1 : 999,
+          maxHp: isFragile ? 1 : 999,
+          broken: false,
+          glass: true,
+          body,
+        });
+      }
+    });
+
+    let time = 0;
+    let sweeperAngle1 = 0;
+    let sweeperAngle2 = Math.PI * 0.5;
+    let hammerAngle1 = 0;
+    let hammerAngle2 = 0;
+    let beltOffset = 0;
+    const hitCooldowns = new Map<string, number>();
+    const pendingHazardEvents: ArenaHazardEvent[] = [];
+
+    const solidDecks = [
+      { cx: 0, cz: 32, hw: 6, hd: 5 },
+      { cx: 0, cz: 18, hw: 6, hd: 7 },
+      { cx: 0, cz: 2, hw: 4.5, hd: 7 },
+      { cx: 0, cz: -26, hw: 5, hd: 4 },
+      { cx: 0, cz: -35, hw: 7, hd: 4 },
+    ];
+
+    const getSurfaceY = (x: number, z: number): number | null => {
+      for (const d of solidDecks) {
+        if (isPointInBox2D(x, z, d.cx, d.cz, d.hw, d.hd, 0)) return 0;
+      }
+      for (const g of glassTiles) {
+        if (!g.broken && isPointInBox2D(x, z, g.x, g.z, g.wx * 0.5, g.wz * 0.5, 0)) return 0;
+      }
+      return null;
+    };
+
+    const isOverSafeGround = (x: number, z: number, margin = 0): boolean => {
+      for (const d of solidDecks) {
+        if (isPointInBox2D(x, z, d.cx, d.cz, d.hw, d.hd, margin)) return true;
+      }
+      for (const g of glassTiles) {
+        if (!g.broken && isPointInBox2D(x, z, g.x, g.z, g.wx * 0.5, g.wz * 0.5, margin)) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    return {
+      map: mapId,
+      arenaMaterial,
+      arenaBodies,
+      isOverSafeGround,
+      getSafeDropPoint(rng: () => number = Math.random) {
+        const pick = rng();
+        if (pick < 0.3) return { x: (rng() * 2 - 1) * 4.5, y: 0, z: 18 + (rng() * 2 - 1) * 5 };
+        if (pick < 0.6) return { x: (rng() * 2 - 1) * 3.5, y: 0, z: 2 + (rng() * 2 - 1) * 5 };
+        if (pick < 0.8) return { x: (rng() * 2 - 1) * 3.8, y: 0, z: -26 + (rng() * 2 - 1) * 2.5 };
+        return { x: (rng() * 2 - 1) * 4.8, y: 0, z: 32 + (rng() * 2 - 1) * 3.5 };
+      },
+      getSurfaceY,
+      getKothCenter: () => ({ x: 0, y: 0, z: 2 }),
+      getInitialMapProps: (): MapPropSnapshot[] => [
+        { id: 'pad_gauntlet_l', kind: 'jump_pad', x: -2.6, y: 0, z: -26, rotY: 0, cooldown: 0, activeTimer: 0 },
+        { id: 'pad_gauntlet_r', kind: 'jump_pad', x: 2.6, y: 0, z: -26, rotY: 0, cooldown: 0, activeTimer: 0 },
+      ],
+      updateHazard(dt: number) {
+        time += dt;
+        sweeperAngle1 += dt * 1.9;
+        sweeperAngle2 -= dt * 2.2;
+        hammerAngle1 = Math.sin(time * 2.1) * 1.05;
+        hammerAngle2 = Math.sin(time * 2.1 + Math.PI) * 1.05;
+        beltOffset = (beltOffset + dt * 3.4) % 4;
+        for (const [k, rem] of hitCooldowns.entries()) {
+          if (rem <= dt) hitCooldowns.delete(k);
+          else hitCooldowns.set(k, rem - dt);
+        }
+      },
+      getHazardSnapshot(): HazardSnapshot {
+        return {
+          map: 'gauntlet',
+          time,
+          sweeperAngle1,
+          sweeperAngle2,
+          hammerAngle1,
+          hammerAngle2,
+          beltOffset,
+          warning: null,
+        };
+      },
+      getEliminationType(y: number) {
+        return y < MAPS.gauntlet.killY ? 'fallout' : null;
+      },
+      getWindForce() {
+        return { fx: 0, fz: 0 };
+      },
+      getConveyorForce() {
+        return {
+          beltDir: 1,
+          beltSpeed: 3.4,
+          minX: -4.5,
+          maxX: 4.5,
+          maxAbsZ: 9.0,
+          axis: 'z',
+          minZ: -5.0,
+          maxZ: 9.0,
+        };
+      },
+      getDestructibleTiles(): DestructibleTileSnapshot[] {
+        return glassTiles.map(({ body: _b, ...snap }) => ({ ...snap }));
+      },
+      stepDestructibleFloor(fighters) {
+        const events: Array<{ type: 'tileBreak' | 'glassBreak'; x: number; y: number; z: number; text: string }> = [];
+        for (const g of glassTiles) {
+          if (g.broken || g.hp > 500) continue;
+          for (const f of fighters) {
+            if (!f.alive) continue;
+            if (
+              Math.abs(f.x - g.x) <= g.wx * 0.5 &&
+              Math.abs(f.z - g.z) <= g.wz * 0.5 &&
+              Math.abs(f.y - 0.55 - g.y) <= 0.55
+            ) {
+              g.hp = 0;
+              g.broken = true;
+              if (g.body.world) world.removeBody(g.body);
+              events.push({
+                type: 'glassBreak',
+                x: g.x,
+                y: g.y,
+                z: g.z,
+                text: '💎 KÍNH VỠ!',
+              });
+              break;
+            }
+          }
+        }
+        return events;
+      },
+      damageTileAt(x, _y, z, radius, dmg) {
+        const events: Array<{ type: 'tileBreak' | 'glassBreak'; x: number; y: number; z: number; text: string }> = [];
+        if (dmg < 10) return events;
+        for (const g of glassTiles) {
+          if (g.broken || g.hp > 500) continue;
+          if (Math.hypot(g.x - x, g.z - z) <= radius + 1.5) {
+            g.hp = 0;
+            g.broken = true;
+            if (g.body.world) world.removeBody(g.body);
+            events.push({ type: 'glassBreak', x: g.x, y: g.y, z: g.z, text: '💎 KÍNH VỠ!' });
+          }
+        }
+        return events;
+      },
+      getFighterHazardForces(fighters) {
+        const forces: ArenaHazardForce[] = [];
+        const sweepers = [
+          { key: 'sw1', bz: 21.0, ang: sweeperAngle1, omega: 1.9 },
+          { key: 'sw2', bz: 15.0, ang: sweeperAngle2, omega: -2.2 },
+        ];
+        const hammers = [
+          { key: 'hm1', bz: 5.2, ang: hammerAngle1, phase: time * 2.1 },
+          { key: 'hm2', bz: -1.2, ang: hammerAngle2, phase: time * 2.1 + Math.PI },
+        ];
+
+        for (const f of fighters) {
+          if (!f.alive) continue;
+          if (f.y < 1.15 && f.y > -0.8) {
+            for (const sw of sweepers) {
+              const cdKey = `${sw.key}_${f.id}`;
+              if (hitCooldowns.has(cdKey)) continue;
+              const ux = Math.cos(sw.ang);
+              const uz = Math.sin(sw.ang);
+              const dx = f.x;
+              const dz = f.z - sw.bz;
+              const along = dx * ux + dz * uz;
+              const perp = -dx * uz + dz * ux;
+              if (Math.abs(along) <= 4.8 && Math.abs(perp) <= 0.78) {
+                hitCooldowns.set(cdKey, 0.45);
+                const sign = (along >= 0 ? 1 : -1) * Math.sign(sw.omega);
+                const tx = -uz * sign;
+                const tz = ux * sign;
+                forces.push({
+                  id: f.id,
+                  impulseX: tx * 12.5,
+                  impulseY: 5.0,
+                  impulseZ: tz * 12.5,
+                  damage: 10,
+                  hitText: '🌀 QUÉT SẠCH!',
+                });
+                pendingHazardEvents.push({
+                  type: 'hit',
+                  x: f.x,
+                  y: f.y + 0.5,
+                  z: f.z,
+                  text: '🌀 QUÉT SẠCH!',
+                  intensity: 1.1,
+                });
+              }
+            }
+          }
+
+          for (const hm of hammers) {
+            const cdKey = `${hm.key}_${f.id}`;
+            if (hitCooldowns.has(cdKey)) continue;
+            const hx = Math.sin(hm.ang) * 4.6;
+            const hy = 5.2 - Math.cos(hm.ang) * 4.6;
+            if (Math.hypot(f.x - hx, f.y - hy, f.z - hm.bz) <= 1.35) {
+              hitCooldowns.set(cdKey, 0.55);
+              const swingSign = Math.cos(hm.phase) >= 0 ? 1 : -1;
+              forces.push({
+                id: f.id,
+                impulseX: swingSign * 15.5,
+                impulseY: 6.2,
+                impulseZ: -1.5,
+                damage: 16,
+                hitText: '🔨 BÚA ĐẬP!',
+              });
+              pendingHazardEvents.push({
+                type: 'hit',
+                x: f.x,
+                y: f.y + 0.5,
+                z: f.z,
+                text: '🔨 BÚA ĐẬP!',
+                intensity: 1.25,
+              });
+            }
+          }
+        }
+        return forces;
+      },
+      consumeHazardEvents() {
+        if (pendingHazardEvents.length === 0) return [];
+        return pendingHazardEvents.splice(0, pendingHazardEvents.length);
+      },
+      dispose() {
+        for (const body of arenaBodies) {
+          if (body.world) world.removeBody(body);
+        }
+        world.removeContactMaterial(fighterGroundContact);
+        world.removeContactMaterial(weaponGroundContact);
+      },
+    };
+  }
+
+  if (mapId === 'sky_tower') {
+    interface TowerTileInternal extends DestructibleTileSnapshot {
+      body: CANNON.Body;
+    }
+    const tiles: TowerTileInternal[] = [];
+    const floors = [
+      { floor: 3, topY: 8.4 },
+      { floor: 2, topY: 4.2 },
+      { floor: 1, topY: 0.0 },
+    ];
+    const coords = [-4.2, 0, 4.2];
+    for (const fl of floors) {
+      for (const gx of coords) {
+        for (const gz of coords) {
+          const isOuterCorner = fl.floor === 1 && Math.abs(gx) > 2 && Math.abs(gz) > 2;
+          const hp = isOuterCorner ? 130 : 60;
+          const body = createStaticBox(world, arenaMaterial, 4.0, 0.55, 4.0, gx, fl.topY - 0.275, gz);
+          arenaBodies.push(body);
+          tiles.push({
+            id: `tower_f${fl.floor}_${gx}_${gz}`,
+            floor: fl.floor,
+            x: gx,
+            y: fl.topY,
+            z: gz,
+            wx: 4.0,
+            wz: 4.0,
+            hp,
+            maxHp: hp,
+            broken: false,
+            body,
+          });
+        }
+      }
+    }
+
+    let time = 0;
+
+    const getSurfaceY = (x: number, z: number): number | null => {
+      let highest: number | null = null;
+      for (const t of tiles) {
+        if (t.broken) continue;
+        if (isPointInBox2D(x, z, t.x, t.z, 2.0, 2.0, 0)) {
+          if (highest === null || t.y > highest) highest = t.y;
+        }
+      }
+      return highest;
+    };
+
+    const isOverSafeGround = (x: number, z: number, margin = 0): boolean => {
+      for (const t of tiles) {
+        if (!t.broken && isPointInBox2D(x, z, t.x, t.z, 2.0, 2.0, margin)) return true;
+      }
+      return false;
+    };
+
+    return {
+      map: mapId,
+      arenaMaterial,
+      arenaBodies,
+      isOverSafeGround,
+      getSafeDropPoint(rng: () => number = Math.random) {
+        const solid = tiles.filter((t) => !t.broken);
+        const pool = solid.length > 0 ? solid : tiles;
+        const t = pool[Math.floor(rng() * pool.length)];
+        return { x: t.x + (rng() * 2 - 1) * 1.1, y: t.y, z: t.z + (rng() * 2 - 1) * 1.1 };
+      },
+      getSurfaceY,
+      getKothCenter: () => ({ x: 0, y: 0, z: 0 }),
+      getInitialMapProps: (): MapPropSnapshot[] => [],
+      updateHazard(dt: number) {
+        time += dt;
+      },
+      getHazardSnapshot(): HazardSnapshot {
+        return {
+          map: 'sky_tower',
+          time,
+          remainingFloor3: tiles.filter((t) => t.floor === 3 && !t.broken).length,
+          remainingFloor2: tiles.filter((t) => t.floor === 2 && !t.broken).length,
+          remainingFloor1: tiles.filter((t) => t.floor === 1 && !t.broken).length,
+          warning: null,
+        };
+      },
+      getEliminationType(y: number) {
+        return y < MAPS.sky_tower.killY ? 'fallout' : null;
+      },
+      getWindForce() {
+        return { fx: 0, fz: 0 };
+      },
+      getDestructibleTiles(): DestructibleTileSnapshot[] {
+        return tiles.map(({ body: _b, ...snap }) => ({ ...snap }));
+      },
+      stepDestructibleFloor(fighters, dt) {
+        const events: Array<{ type: 'tileBreak' | 'glassBreak'; x: number; y: number; z: number; text: string }> = [];
+        for (const t of tiles) {
+          if (t.broken) continue;
+          let standing = 0;
+          for (const f of fighters) {
+            if (!f.alive) continue;
+            if (
+              Math.abs(f.x - t.x) <= 2.05 &&
+              Math.abs(f.z - t.z) <= 2.05 &&
+              Math.abs(f.y - 0.55 - t.y) <= 0.58
+            ) {
+              standing += 1;
+            }
+          }
+          if (standing > 0) {
+            t.hp = Math.max(0, t.hp - 24 * standing * dt);
+            if (t.hp <= 0) {
+              t.broken = true;
+              if (t.body.world) world.removeBody(t.body);
+              events.push({ type: 'tileBreak', x: t.x, y: t.y, z: t.z, text: '🧱 SẬP SÀN!' });
+            }
+          }
+        }
+        return events;
+      },
+      damageTileAt(x, y, z, radius, dmg) {
+        const events: Array<{ type: 'tileBreak' | 'glassBreak'; x: number; y: number; z: number; text: string }> = [];
+        for (const t of tiles) {
+          if (t.broken) continue;
+          if (Math.hypot(t.x - x, t.z - z) <= radius + 1.4 && Math.abs(t.y - y) <= 2.5) {
+            t.hp = Math.max(0, t.hp - dmg);
+            if (t.hp <= 0) {
+              t.broken = true;
+              if (t.body.world) world.removeBody(t.body);
+              events.push({ type: 'tileBreak', x: t.x, y: t.y, z: t.z, text: '🧱 VỠ SÀN!' });
+            }
+          }
+        }
+        return events;
+      },
+      dispose() {
+        for (const body of arenaBodies) {
+          if (body.world) world.removeBody(body);
+        }
+        world.removeContactMaterial(fighterGroundContact);
+        world.removeContactMaterial(weaponGroundContact);
+      },
+    };
+  }
+
+  if (mapId === 'plaza') {
+    arenaBodies.push(createStaticBox(world, arenaMaterial, 22, 1.4, 18, 0, -0.7, 0));
+
+    const padMaps: MapId[] =
+      options?.plazaVoteOptions && options.plazaVoteOptions.length >= 3
+        ? options.plazaVoteOptions.slice(0, 3)
+        : ['submarine', 'volcano', 'gauntlet'];
+    const padCoords = [-6, 0, 6];
+    const padVotes = padMaps.map((m, i) => ({
+      map: m,
+      count: 0,
+      x: padCoords[i] ?? 0,
+      z: -5,
+    }));
+
+    let time = 0;
+    let gachaTriggeredBy: string | null = null;
+    let gachaLabelTimer = 0;
+
+    return {
+      map: mapId,
+      arenaMaterial,
+      arenaBodies,
+      isOverSafeGround: (x, z, margin = 0) => isPointInBox2D(x, z, 0, 0, 11, 9, margin),
+      getSafeDropPoint: (rng = Math.random) => ({
+        x: (rng() * 2 - 1) * 7.5,
+        y: 0,
+        z: (rng() * 2 - 1) * 5.5,
+      }),
+      getSurfaceY: (x, z) => (isPointInBox2D(x, z, 0, 0, 11, 9, 0) ? 0 : null),
+      getKothCenter: () => ({ x: 0, y: 0, z: 0 }),
+      getInitialMapProps: (): MapPropSnapshot[] => [
+        { id: 'pad_plaza_l', kind: 'jump_pad', x: -7.5, y: 0, z: 2.5, rotY: 0, cooldown: 0, activeTimer: 0 },
+        { id: 'pad_plaza_r', kind: 'jump_pad', x: 7.5, y: 0, z: 2.5, rotY: 0, cooldown: 0, activeTimer: 0 },
+      ],
+      updateHazard(dt: number) {
+        time += dt;
+        if (gachaLabelTimer > 0) {
+          gachaLabelTimer = Math.max(0, gachaLabelTimer - dt);
+          if (gachaLabelTimer <= 0) gachaTriggeredBy = null;
+        }
+      },
+      getHazardSnapshot(): HazardSnapshot {
+        return {
+          map: 'plaza',
+          time,
+          padVotes: padVotes.map((pv) => ({ ...pv })),
+          gachaTriggeredBy,
+          warning: null,
+        };
+      },
+      getEliminationType: (y) => (y < MAPS.plaza.killY ? 'fallout' : null),
+      getWindForce: () => ({ fx: 0, fz: 0 }),
+      getPlazaPads: () => padVotes.map((pv) => ({ map: pv.map, x: pv.x, z: pv.z, radius: 1.85 })),
+      setPlazaVoteCounts(countsByMap: Record<string, number>) {
+        for (const pv of padVotes) {
+          pv.count = countsByMap[pv.map] ?? 0;
+        }
+      },
+      setPlazaGachaUser(name: string | null) {
+        gachaTriggeredBy = name;
+        gachaLabelTimer = name ? 3.0 : 0;
+      },
+      getPlazaGachaPos: () => ({ x: 0, z: 5.5, radius: 2.5 }),
+      dispose() {
+        for (const body of arenaBodies) {
+          if (body.world) world.removeBody(body);
+        }
+        world.removeContactMaterial(fighterGroundContact);
+        world.removeContactMaterial(weaponGroundContact);
+      },
+    };
+  }
+
+  if (mapId === 'custom') {
+    const def = options?.customMap;
+    const theme: CustomMapTheme =
+      def?.theme === 'lava' ||
+      def?.theme === 'space' ||
+      def?.theme === 'candy' ||
+      def?.theme === 'ice'
+        ? def.theme
+        : 'ocean';
+    const customName = def?.name?.trim() || 'Đấu Trường Tự Tạo';
+
+    const iceMaterial = new CANNON.Material('arena_custom_ice');
+    const fighterIceContact = new CANNON.ContactMaterial(fighterMaterial, iceMaterial, {
+      friction: 0.08,
+      restitution: 0.06,
+      contactEquationStiffness: 1e7,
+      contactEquationRelaxation: 3,
+    });
+    const weaponIceContact = new CANNON.ContactMaterial(weaponMaterial, iceMaterial, {
+      friction: 0.05,
+      restitution: 0.25,
+      contactEquationStiffness: 1e7,
+      contactEquationRelaxation: 3,
+    });
+    world.addContactMaterial(fighterIceContact);
+    world.addContactMaterial(weaponIceContact);
+
+    interface CustomWalkableBox {
+      cx: number;
+      cz: number;
+      halfW: number;
+      halfD: number;
+      rotY: number;
+      topY: number;
+    }
+    const walkableBoxes: CustomWalkableBox[] = [];
+    const customProps: MapPropSnapshot[] = [];
+    const climbWalls: ClimbableWall[] = [];
+    const customSpawns: Array<[number, number, number]> = [];
+    let propSeq = 0;
+
+    const pieces = def?.pieces ?? [];
+    for (const piece of pieces.slice(0, 48)) {
+      const px = Number.isFinite(piece.x) ? Math.max(-16, Math.min(16, piece.x)) : 0;
+      const py = Number.isFinite(piece.y) ? Math.max(0, Math.min(10, piece.y)) : 0;
+      const pz = Number.isFinite(piece.z) ? Math.max(-16, Math.min(16, piece.z)) : 0;
+      const rotY = Number.isFinite(piece.rotY) ? (piece.rotY as number) : 0;
+
+      if (piece.kind === 'island' || piece.kind === 'ice') {
+        const mat = piece.kind === 'ice' ? iceMaterial : arenaMaterial;
+        arenaBodies.push(createStaticBox(world, mat, 4.0, 1.2, 4.0, px, py - 0.6, pz, rotY));
+        walkableBoxes.push({ cx: px, cz: pz, halfW: 2.0, halfD: 2.0, rotY, topY: py });
+      } else if (piece.kind === 'bridge') {
+        arenaBodies.push(createStaticBox(world, arenaMaterial, 4.0, 0.45, 2.4, px, py - 0.225, pz, rotY));
+        walkableBoxes.push({ cx: px, cz: pz, halfW: 2.0, halfD: 1.2, rotY, topY: py });
+      } else if (piece.kind === 'wall') {
+        arenaBodies.push(createStaticBox(world, arenaMaterial, 4.0, 2.6, 1.0, px, py + 1.3, pz, rotY));
+        climbWalls.push({ kind: 'box', x: px, z: pz, halfW: 2.0, halfD: 0.5, radius: 0, minY: py, maxY: py + 2.6 });
+      } else if (piece.kind === 'jump_pad' || piece.kind === 'cannon' || piece.kind === 'hazard_button') {
+        customProps.push({
+          id: `cprop_${++propSeq}`,
+          kind: piece.kind,
+          x: px,
+          y: py,
+          z: pz,
+          rotY,
+          cooldown: 0,
+          activeTimer: 0,
+        });
+      } else if (piece.kind === 'anchor_pillar') {
+        arenaBodies.push(createStaticCylinder(world, arenaMaterial, px, py + 1.0, pz, 0.42, 2.0, 10));
+        customProps.push({
+          id: `cprop_${++propSeq}`,
+          kind: 'anchor_pillar',
+          x: px,
+          y: py,
+          z: pz,
+          rotY,
+          cooldown: 0,
+          activeTimer: 0,
+        });
+        climbWalls.push({ kind: 'cylinder', x: px, z: pz, halfW: 0, halfD: 0, radius: 0.42, minY: py, maxY: py + 2.0 });
+      } else if (piece.kind === 'spawn') {
+        customSpawns.push([px, py + 1.2, pz]);
+      }
+    }
+
+    if (walkableBoxes.length === 0) {
+      arenaBodies.push(createStaticBox(world, arenaMaterial, 14, 1.2, 14, 0, -0.6, 0));
+      walkableBoxes.push({ cx: 0, cz: 0, halfW: 7, halfD: 7, rotY: 0, topY: 0 });
+    }
+
+    let time = 0;
+
+    return {
+      map: mapId,
+      arenaMaterial,
+      arenaBodies,
+      isOverSafeGround(x, z, margin = 0) {
+        return walkableBoxes.some((b) =>
+          isPointInRotatedBox2D(x, z, b.cx, b.cz, b.rotY, b.halfW, b.halfD, margin),
+        );
+      },
+      getSafeDropPoint(rng = Math.random) {
+        const b = walkableBoxes[Math.floor(rng() * walkableBoxes.length)];
+        return {
+          x: b.cx + (rng() * 2 - 1) * Math.max(0.4, b.halfW - 0.6),
+          y: b.topY,
+          z: b.cz + (rng() * 2 - 1) * Math.max(0.4, b.halfD - 0.6),
+        };
+      },
+      getSurfaceY(x, z) {
+        let best: number | null = null;
+        for (const b of walkableBoxes) {
+          if (isPointInRotatedBox2D(x, z, b.cx, b.cz, b.rotY, b.halfW, b.halfD, 0)) {
+            if (best === null || b.topY > best) best = b.topY;
+          }
+        }
+        return best;
+      },
+      getKothCenter: () => ({ x: walkableBoxes[0].cx, y: walkableBoxes[0].topY, z: walkableBoxes[0].cz }),
+      getInitialMapProps: () => customProps.map((p) => ({ ...p })),
+      getClimbableWalls: () => climbWalls,
+      getCustomSpawnPoints: () =>
+        customSpawns.length > 0
+          ? customSpawns
+          : walkableBoxes.slice(0, 6).map((b) => [b.cx, b.topY + 1.2, b.cz] as [number, number, number]),
+      updateHazard(dt: number) {
+        time += dt;
+      },
+      getHazardSnapshot(): HazardSnapshot {
+        return {
+          map: 'custom',
+          time,
+          theme,
+          name: customName,
+          warning: null,
+        };
+      },
+      getEliminationType: (y) => (y < MAPS.custom.killY ? 'fallout' : null),
+      getWindForce: () => ({ fx: 0, fz: 0 }),
+      dispose() {
+        for (const body of arenaBodies) {
+          if (body.world) world.removeBody(body);
+        }
+        world.removeContactMaterial(fighterGroundContact);
+        world.removeContactMaterial(weaponGroundContact);
+        world.removeContactMaterial(fighterIceContact);
+        world.removeContactMaterial(weaponIceContact);
+      },
+    };
+  }
 
   if (mapId === 'submarine') {
     arenaBodies.push(

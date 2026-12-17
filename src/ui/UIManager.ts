@@ -5,6 +5,8 @@ import {
   ACHIEVEMENTS,
   ANIMAL_IDS,
   ANIMALS,
+  BOSS_IDS,
+  BOSSES,
   BOT_DIFFICULTIES,
   BOT_DIFFICULTY_IDS,
   BOT_PERSONALITIES,
@@ -29,6 +31,7 @@ import {
   TITLES,
   TRAIL_IDS,
   TRAILS,
+  ULTIMATES,
   WEAPON_TYPES,
   WEAPONS,
 } from '../../shared/constants';
@@ -36,7 +39,12 @@ import type {
   AccessoryId,
   AccessoryLoadout,
   AnimalId,
+  BossId,
   BotDifficulty,
+  CustomMapDefinition,
+  CustomMapPiece,
+  CustomMapPieceKind,
+  CustomMapTheme,
   CustomMatchRules,
   EmoteType,
   FighterSnapshot,
@@ -68,6 +76,13 @@ import {
   deletePolaroidPhoto,
   loadPolaroidAlbum,
 } from '../utils/photoAlbum';
+import {
+  decodeCustomMapCode,
+  encodeCustomMapCode,
+  loadSavedCustomMaps,
+  sanitizeCustomMap,
+  STARTER_CUSTOM_MAPS,
+} from '../utils/customMaps';
 import {
   CAPSULE_COST,
   DEFAULT_KEYBINDS,
@@ -150,6 +165,8 @@ export interface UIManagerCallbacks {
     targetScore: number;
     localCoop: boolean;
     customRules: CustomMatchRules;
+    bossId?: BossId;
+    customMap?: CustomMapDefinition | null;
   }) => void;
   onCreateRoom: (options: {
     name: string;
@@ -201,6 +218,14 @@ export interface UIManagerCallbacks {
   onRestartSolo: () => void;
   onPlayAgain: () => void;
   onLeaveMatch: () => void;
+  onOpenEditor?: (initialMap?: CustomMapDefinition | null) => void;
+  onEditorUpdateMap?: (def: CustomMapDefinition) => void;
+  onEditorSaveMap?: (def: CustomMapDefinition) => CustomMapDefinition[];
+  onEditorDeleteMap?: (id: string) => CustomMapDefinition[];
+  onEditorPlayMap?: (def: CustomMapDefinition) => void;
+  onEditorSendToRoom?: (def: CustomMapDefinition) => void;
+  onEditorExit?: () => void;
+  onLobbyTogglePlazaWalk?: () => void;
 }
 
 const WEAPON_ICONS: Record<WeaponType, string> = {
@@ -231,6 +256,10 @@ const MAP_EMOJI: Record<MapId, string> = {
   blackhole: '🕳️',
   candy_factory: '🍬',
   ice_rink: '🏒',
+  gauntlet: '🏃',
+  sky_tower: '🗼',
+  plaza: '🎡',
+  custom: '🛠️',
 };
 
 const SPECTATOR_LABELS: Record<SpectatorItemType, string> = {
@@ -266,6 +295,8 @@ export class UIManager {
   private customModelActive = new Set<AnimalId>();
   private playerName = 'Người Chơi';
   private soloMode: SoloMode = 'classic';
+  private soloBossId: BossId = 'magma_rex';
+  private soloCustomMap: CustomMapDefinition | null = null;
   private botDifficulty: BotDifficulty = 'normal';
   private soloMap: MapChoice = 'random';
   private soloBotCount = 3;
@@ -278,9 +309,10 @@ export class UIManager {
   private touchManualOverride: boolean | null = null;
   private touchEnabled = this.detectTouchDefault();
   private soloPaused = false;
+  private lobbyPlazaWalkActive = false;
 
   // Active screen references
-  private screenMode: 'menu' | 'lobby' | 'match' = 'menu';
+  private screenMode: 'menu' | 'lobby' | 'match' | 'editor' = 'menu';
   private screenEl: HTMLElement;
 
   // Menu & Lobby DOM refs
@@ -294,11 +326,17 @@ export class UIManager {
   private menuGlbStatusEl: HTMLElement | null = null;
   private soloBotCountPillsEl: HTMLElement | null = null;
   private soloBossBadgeEl: HTMLElement | null = null;
+  private soloBossRowEl: HTMLElement | null = null;
+  private soloCrownWrapEl: HTMLElement | null = null;
   private soloMapSelectEl: HTMLSelectElement | null = null;
   private soloCoopBtn: HTMLButtonElement | null = null;
   private soloRulesBtn: HTMLButtonElement | null = null;
   private lobbyChatMessages: LobbyChatMessage[] = [];
   private lobbyChatFeedEl: HTMLElement | null = null;
+  private plazaHudEl: HTMLElement | null = null;
+  private plazaVotesEl: HTMLElement | null = null;
+  private plazaPromptEl: HTMLElement | null = null;
+  private lastPlazaKey = '';
 
   // Match HUD refs (updated incrementally without breaking event handlers)
   private localPlayerId: string | null = null;
@@ -313,6 +351,9 @@ export class UIManager {
   private matchPointBadgeEl: HTMLElement | null = null;
   private broadcastCardEl: HTMLElement | null = null;
   private broadcastTimerId: number | null = null;
+  private bossBarEl: HTMLElement | null = null;
+  private raceBarEl: HTMLElement | null = null;
+  private reviveBannerEl: HTMLElement | null = null;
   private chaosBannerEl: HTMLElement | null = null;
   private kothBarEl: HTMLElement | null = null;
   private spectatorBannerEl: HTMLElement | null = null;
@@ -332,6 +373,9 @@ export class UIManager {
   private exhaustFillEl: HTMLElement | null = null;
   private chillMeterEl: HTMLElement | null = null;
   private chillFillEl: HTMLElement | null = null;
+  private ultMeterEl: HTMLElement | null = null;
+  private ultLblEl: HTMLElement | null = null;
+  private ultFillEl: HTMLElement | null = null;
   private lastHazardWarning: string | null = null;
   private lastRoundText = '';
   private lastTimerText = '';
@@ -340,6 +384,9 @@ export class UIManager {
   private lastPhotoFinishActive = false;
   private lastMatchPointActive = false;
   private lastBroadcastRoundKey = '';
+  private lastBossKey = '';
+  private lastRaceKey = '';
+  private lastReviveKey = '';
   private lastChaosKey = '';
   private lastCombatKey = '';
   private lastKothKey = '';
@@ -371,6 +418,8 @@ export class UIManager {
   private controlsToggleBtn: HTMLButtonElement | null = null;
   private touchOverlayEl: HTMLElement | null = null;
   private touchPunchBtn: HTMLButtonElement | null = null;
+  private touchUltBtn: HTMLButtonElement | null = null;
+  private lastUltTouchReady = false;
   private feedStackEl: HTMLElement | null = null;
   private roundEndEl: HTMLElement | null = null;
   private matchEndEl: HTMLElement | null = null;
@@ -400,6 +449,18 @@ export class UIManager {
     this.root.appendChild(this.globalToastsEl);
   }
 
+  getSoloTargetScore(): number {
+    return this.soloTargetScore;
+  }
+
+  isModalOpen(): boolean {
+    return !this.modalHostEl.classList.contains('ap-hidden');
+  }
+
+  openRewardsModalFromPlaza(onClose?: () => void): void {
+    this.openRewardsModal(onClose);
+  }
+
   showMenu(opts: {
     name: string;
     animal: AnimalId;
@@ -408,6 +469,7 @@ export class UIManager {
     skin?: SkinId;
     profile?: PlayerProfileSummary;
     soloMode?: SoloMode;
+    bossId?: BossId;
     botDifficulty?: BotDifficulty;
     localCoop?: boolean;
     customRules?: CustomMatchRules;
@@ -420,6 +482,7 @@ export class UIManager {
     quality?: GraphicsQuality;
   }): void {
     this.screenMode = 'menu';
+    this.lobbyPlazaWalkActive = false;
     this.closeModal();
     this.playerName = opts.name || 'Người Chơi';
     this.selectedAnimal = opts.animal;
@@ -438,6 +501,9 @@ export class UIManager {
     }
     if (opts.soloMode !== undefined) {
       this.soloMode = opts.soloMode;
+    }
+    if (opts.bossId !== undefined) {
+      this.soloBossId = opts.bossId;
     }
     if (opts.botDifficulty !== undefined) {
       this.botDifficulty = opts.botDifficulty;
@@ -511,6 +577,11 @@ export class UIManager {
     });
     this.menuRewardsBtn = rewardsBtn;
 
+    const editorBtn = this.makeIconBtn('🛠️', 'Trình Tạo Đấu Trường 3D', () =>
+      this.callbacks.onOpenEditor?.(this.soloCustomMap)
+    );
+    editorBtn.className = 'ap-btn ap-btn-xs ap-btn-purple';
+
     const albumBtn = this.makeIconBtn('🖼️', 'Album ảnh Polaroid', () => this.openAlbumModal());
     albumBtn.className = 'ap-btn ap-btn-xs';
 
@@ -531,6 +602,7 @@ export class UIManager {
     );
     this.menuBgmBtn.className = 'ap-btn ap-btn-xs';
     headerActions.append(
+      editorBtn,
       rewardsBtn,
       albumBtn,
       keysBtn,
@@ -737,7 +809,10 @@ export class UIManager {
       this.soloMode,
       (val) => {
         this.soloMode = val;
-        const sigMap = this.getSignatureMapForMode(val);
+        const sigMap =
+          val === 'boss_raid'
+            ? BOSSES[this.soloBossId].arenaMap
+            : this.getSignatureMapForMode(val);
         if (sigMap) {
           this.soloMap = sigMap;
           if (this.soloMapSelectEl) {
@@ -749,17 +824,42 @@ export class UIManager {
     );
     modeCol.append(modeLabel, modeSelect);
 
+    const savedCustomMaps = loadSavedCustomMaps();
     const mapCol = document.createElement('div');
     const mapLabel = document.createElement('label');
     mapLabel.className = 'ap-label';
     mapLabel.textContent = 'Đấu trường';
-    const initialSoloMap = this.getSignatureMapForMode(this.soloMode) ?? this.soloMap;
+    const initialSoloMap =
+      this.soloMode === 'boss_raid'
+        ? BOSSES[this.soloBossId].arenaMap
+        : this.getSignatureMapForMode(this.soloMode) ?? this.soloMap;
     this.soloMap = initialSoloMap;
-    const mapSelect = this.makeSelectControl<MapChoice>(
-      MAP_OPTIONS,
-      initialSoloMap,
+    const menuMapOptions: Array<{ value: string; label: string }> = [
+      ...MAP_OPTIONS,
+      ...savedCustomMaps.map((cm) => ({
+        value: `custom:${cm.id}`,
+        label: `🛠️ ${cm.name}`,
+      })),
+    ];
+    const currentMapSelectVal =
+      this.soloMap === 'custom' && this.soloCustomMap
+        ? `custom:${this.soloCustomMap.id}`
+        : this.soloMap === 'custom' && savedCustomMaps[0]
+          ? `custom:${savedCustomMaps[0].id}`
+          : this.soloMap;
+    const mapSelect = this.makeSelectControl<string>(
+      menuMapOptions,
+      currentMapSelectVal,
       (val) => {
-        this.soloMap = val;
+        if (val.startsWith('custom:')) {
+          const cid = val.slice(7);
+          const found = savedCustomMaps.find((m) => m.id === cid) ?? null;
+          this.soloMap = 'custom';
+          this.soloCustomMap = found;
+        } else {
+          this.soloMap = val as MapChoice;
+          this.soloCustomMap = null;
+        }
       }
     );
     this.soloMapSelectEl = mapSelect;
@@ -767,6 +867,31 @@ export class UIManager {
 
     selectGrid.append(modeCol, mapCol);
     soloCard.appendChild(selectGrid);
+
+    const bossPickerRow = document.createElement('div');
+    bossPickerRow.className = `ap-boss-picker-row${this.soloMode === 'boss_raid' ? '' : ' ap-hidden'}`;
+    const bossPickLbl = document.createElement('span');
+    bossPickLbl.className = 'ap-label';
+    bossPickLbl.textContent = 'Siêu Trùm';
+    const bossPills = this.makePillSelector<BossId>(
+      BOSS_IDS.map((id) => ({
+        value: id,
+        label: `${BOSSES[id].emoji} ${BOSSES[id].name.split(' ')[0]}`,
+      })),
+      this.soloBossId,
+      (val) => {
+        this.soloBossId = val;
+        if (this.soloMode === 'boss_raid') {
+          this.soloMap = BOSSES[val].arenaMap;
+          if (this.soloMapSelectEl) {
+            this.soloMapSelectEl.value = this.soloMap;
+          }
+        }
+      }
+    );
+    bossPickerRow.append(bossPickLbl, bossPills);
+    this.soloBossRowEl = bossPickerRow;
+    soloCard.appendChild(bossPickerRow);
 
     const diffRow = document.createElement('div');
     diffRow.className = 'ap-inline-row';
@@ -815,7 +940,6 @@ export class UIManager {
     this.soloBossBadgeEl = bossBadge;
 
     botWrap.append(botLabel, botPills, bossBadge);
-    this.syncSoloBotCountUI();
 
     const crownWrap = document.createElement('div');
     const crownLabel = document.createElement('span');
@@ -833,6 +957,8 @@ export class UIManager {
       }
     );
     crownWrap.append(crownLabel, crownPills);
+    this.soloCrownWrapEl = crownWrap;
+    this.syncSoloBotCountUI();
     soloGrid.append(botWrap, crownWrap);
     soloCard.appendChild(soloGrid);
 
@@ -841,6 +967,10 @@ export class UIManager {
     playBtn.className = 'ap-btn ap-btn-green ap-btn-lg';
     playBtn.textContent = 'VÀO TRẬN!';
     playBtn.addEventListener('click', () => {
+      const chosenMap =
+        this.soloMode === 'boss_raid'
+          ? BOSSES[this.soloBossId].arenaMap
+          : this.getSignatureMapForMode(this.soloMode) ?? this.soloMap;
       this.callbacks.onStartSolo({
         name: this.getCleanName(),
         animal: this.selectedAnimal,
@@ -849,11 +979,13 @@ export class UIManager {
         skin: this.selectedSkin,
         soloMode: this.soloMode,
         botDifficulty: this.botDifficulty,
-        map: this.getSignatureMapForMode(this.soloMode) ?? this.soloMap,
+        map: chosenMap,
         botCount: this.soloMode === 'duel' ? 1 : this.soloMode === 'dojo' ? 2 : this.soloBotCount,
         targetScore: this.soloTargetScore,
         localCoop: this.localCoop,
         customRules: { ...this.customRules },
+        bossId: this.soloMode === 'boss_raid' ? this.soloBossId : undefined,
+        customMap: chosenMap === 'custom' ? this.soloCustomMap : null,
       });
     });
     soloCard.appendChild(playBtn);
@@ -974,11 +1106,15 @@ export class UIManager {
     lobby: LobbyState,
     localPlayerId: string,
     lanInfo: LanInfo | null,
-    chatMessages?: LobbyChatMessage[]
+    chatMessages?: LobbyChatMessage[],
+    plazaWalkActive?: boolean
   ): void {
     this.screenMode = 'lobby';
     if (chatMessages) {
       this.lobbyChatMessages = [...chatMessages];
+    }
+    if (plazaWalkActive !== undefined) {
+      this.lobbyPlazaWalkActive = plazaWalkActive;
     }
     this.clearMatchRefs();
     this.renderLobby(lobby, localPlayerId, lanInfo);
@@ -988,16 +1124,516 @@ export class UIManager {
     lobby: LobbyState,
     localPlayerId: string,
     lanInfo: LanInfo | null,
-    chatMessages?: LobbyChatMessage[]
+    chatMessages?: LobbyChatMessage[],
+    plazaWalkActive?: boolean
   ): void {
     if (chatMessages) {
       this.lobbyChatMessages = [...chatMessages];
     }
+    if (plazaWalkActive !== undefined) {
+      this.lobbyPlazaWalkActive = plazaWalkActive;
+    }
     if (this.screenMode !== 'lobby') {
-      this.showLobby(lobby, localPlayerId, lanInfo, chatMessages);
+      this.showLobby(lobby, localPlayerId, lanInfo, chatMessages, plazaWalkActive);
       return;
     }
     this.renderLobby(lobby, localPlayerId, lanInfo);
+  }
+
+  showEditor(opts: {
+    map: CustomMapDefinition;
+    savedMaps: CustomMapDefinition[];
+    hasLobby: boolean;
+    muted: boolean;
+    bgmEnabled: boolean;
+    quality: GraphicsQuality;
+  }): void {
+    this.screenMode = 'editor';
+    this.lobbyPlazaWalkActive = false;
+    this.closeModal();
+    this.clearMatchRefs();
+    this.muted = opts.muted;
+    this.bgmEnabled = opts.bgmEnabled;
+    this.quality = opts.quality;
+
+    let draft: CustomMapDefinition = sanitizeCustomMap({
+      ...opts.map,
+      pieces: opts.map.pieces.map((p) => ({ ...p })),
+    });
+    let savedList = [...opts.savedMaps];
+    let selectedTool: CustomMapPieceKind | 'delete' = 'island';
+    let currentY = 0;
+    let currentRotY = 0;
+    let hoverCoord: { x: number; z: number } | null = null;
+
+    this.screenEl.innerHTML = '';
+    const wrapper = document.createElement('div');
+    wrapper.className = 'ap-editor-screen';
+
+    const dock = document.createElement('div');
+    dock.className = 'ap-card ap-editor-dock';
+
+    // Head
+    const head = document.createElement('div');
+    head.className = 'ap-editor-head';
+    const titleEl = document.createElement('div');
+    titleEl.className = 'ap-editor-title';
+    titleEl.textContent = '🛠️ Tạo Đấu Trường 3D';
+    const headBtns = document.createElement('div');
+    headBtns.className = 'ap-editor-head-btns';
+    const backBtn = document.createElement('button');
+    backBtn.type = 'button';
+    backBtn.className = 'ap-btn ap-btn-red ap-btn-xs';
+    backBtn.textContent = '⬅️ Thoát';
+    backBtn.addEventListener('click', () => this.callbacks.onEditorExit?.());
+    headBtns.appendChild(backBtn);
+    head.append(titleEl, headBtns);
+    dock.appendChild(head);
+
+    // Name input + Theme selector
+    const nameInput = document.createElement('input');
+    nameInput.type = 'text';
+    nameInput.maxLength = 36;
+    nameInput.className = 'ap-input';
+    nameInput.placeholder = 'Tên đấu trường của bạn...';
+    nameInput.value = draft.name;
+    nameInput.addEventListener('input', () => {
+      draft = sanitizeCustomMap({ ...draft, name: nameInput.value || 'Đấu Trường Tự Tạo' });
+      syncCodeField();
+      this.callbacks.onEditorUpdateMap?.(draft);
+    });
+    dock.appendChild(nameInput);
+
+    const themeList: Array<{ id: CustomMapTheme; label: string }> = [
+      { id: 'ocean', label: '🌊 Biển' },
+      { id: 'lava', label: '🌋 Nham' },
+      { id: 'space', label: '🚀 Vũ trụ' },
+      { id: 'candy', label: '🍬 Kẹo' },
+      { id: 'ice', label: '❄️ Băng' },
+    ];
+    const themeGroup = document.createElement('div');
+    themeGroup.className = 'ap-pill-group';
+    const themeButtons: HTMLButtonElement[] = [];
+    for (const th of themeList) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `ap-pill-choice${draft.theme === th.id ? ' is-active' : ''}`;
+      btn.textContent = th.label;
+      btn.addEventListener('click', () => {
+        draft = { ...draft, theme: th.id };
+        themeButtons.forEach((b, i) => b.classList.toggle('is-active', themeList[i].id === th.id));
+        syncCodeField();
+        redrawGrid();
+        this.callbacks.onEditorUpdateMap?.(draft);
+      });
+      themeButtons.push(btn);
+      themeGroup.appendChild(btn);
+    }
+    dock.appendChild(themeGroup);
+
+    // Piece Palette
+    const toolDefs: Array<{ kind: CustomMapPieceKind | 'delete'; label: string; color: string }> = [
+      { kind: 'island', label: '🏝️ Đảo', color: '#22c55e' },
+      { kind: 'ice', label: '🧊 Băng', color: '#38bdf8' },
+      { kind: 'bridge', label: '🌉 Cầu', color: '#f59e0b' },
+      { kind: 'wall', label: '🧱 Tường', color: '#64748b' },
+      { kind: 'jump_pad', label: '🚀 Lò Xo', color: '#a855f7' },
+      { kind: 'cannon', label: '💣 Pháo', color: '#ef4444' },
+      { kind: 'anchor_pillar', label: '⚓ Cột', color: '#6366f1' },
+      { kind: 'hazard_button', label: '🔘 Bẫy', color: '#ec4899' },
+      { kind: 'spawn', label: '📍 Spawn', color: '#10b981' },
+      { kind: 'delete', label: '🗑️ Xóa', color: '#e11d48' },
+    ];
+    const palette = document.createElement('div');
+    palette.className = 'ap-editor-palette';
+    const toolButtons: HTMLButtonElement[] = [];
+    for (const td of toolDefs) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `ap-pill-choice ap-editor-tool${selectedTool === td.kind ? ' is-active' : ''}`;
+      btn.textContent = td.label;
+      btn.addEventListener('click', () => {
+        selectedTool = td.kind;
+        toolButtons.forEach((b, i) =>
+          b.classList.toggle('is-active', toolDefs[i].kind === selectedTool)
+        );
+      });
+      toolButtons.push(btn);
+      palette.appendChild(btn);
+    }
+    dock.appendChild(palette);
+
+    // Layer & Rotation controls
+    const layerRow = document.createElement('div');
+    layerRow.className = 'ap-editor-row';
+    const yGroup = this.makePillSelector<number>(
+      [
+        { value: 0, label: 'Tầng Y=0' },
+        { value: 1.5, label: 'Y=1.5' },
+        { value: 3, label: 'Y=3' },
+      ],
+      currentY,
+      (yVal) => {
+        currentY = yVal;
+      }
+    );
+    const rotBtn = document.createElement('button');
+    rotBtn.type = 'button';
+    rotBtn.className = 'ap-pill-choice';
+    rotBtn.textContent = '↻ Xoay 0°';
+    rotBtn.addEventListener('click', () => {
+      currentRotY = (currentRotY + Math.PI / 2) % (Math.PI * 2);
+      const deg = Math.round((currentRotY * 180) / Math.PI) % 360;
+      rotBtn.textContent = `↻ Xoay ${deg}°`;
+    });
+    const undoBtn = document.createElement('button');
+    undoBtn.type = 'button';
+    undoBtn.className = 'ap-pill-choice';
+    undoBtn.textContent = '↩️ Hoàn tác';
+    undoBtn.addEventListener('click', () => {
+      if (draft.pieces.length === 0) return;
+      draft = { ...draft, pieces: draft.pieces.slice(0, -1) };
+      syncAll();
+    });
+    layerRow.append(yGroup, rotBtn, undoBtn);
+    dock.appendChild(layerRow);
+
+    // Interactive 2D Grid Canvas (-14..14)
+    const gridWrap = document.createElement('div');
+    gridWrap.className = 'ap-editor-grid-wrap';
+    const gridCanvas = document.createElement('canvas');
+    gridCanvas.className = 'ap-editor-grid-canvas';
+    gridCanvas.width = 248;
+    gridCanvas.height = 248;
+    const metaLine = document.createElement('div');
+    metaLine.className = 'ap-editor-meta-line';
+    const countSpan = document.createElement('span');
+    const coordSpan = document.createElement('span');
+    coordSpan.textContent = 'Chuột trái: Đặt · Phải: Xóa';
+    metaLine.append(countSpan, coordSpan);
+    gridWrap.append(gridCanvas, metaLine);
+    dock.appendChild(gridWrap);
+
+    const gridColorMap: Record<CustomMapPieceKind, string> = {
+      island: '#22c55e',
+      ice: '#38bdf8',
+      bridge: '#f59e0b',
+      wall: '#64748b',
+      jump_pad: '#a855f7',
+      cannon: '#ef4444',
+      anchor_pillar: '#6366f1',
+      hazard_button: '#ec4899',
+      spawn: '#10b981',
+    };
+    const gridGlyphMap: Record<CustomMapPieceKind, string> = {
+      island: '■',
+      ice: '❄',
+      bridge: '═',
+      wall: '▬',
+      jump_pad: '▲',
+      cannon: '●',
+      anchor_pillar: '┼',
+      hazard_button: '◎',
+      spawn: '★',
+    };
+
+    const redrawGrid = (): void => {
+      const ctx = gridCanvas.getContext('2d');
+      if (!ctx) return;
+      const w = gridCanvas.width;
+      const h = gridCanvas.height;
+      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = '#1e1b2e';
+      ctx.fillRect(0, 0, w, h);
+
+      // 2m grid lines across -14..+14
+      const toPx = (coord: number): number => ((coord + 14) / 28) * w;
+      ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+      ctx.lineWidth = 1;
+      for (let g = -14; g <= 14; g += 2) {
+        const p = Math.round(toPx(g)) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(p, 0);
+        ctx.lineTo(p, h);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(0, p);
+        ctx.lineTo(w, p);
+        ctx.stroke();
+      }
+      // Center cross
+      ctx.strokeStyle = 'rgba(255,212,38,0.28)';
+      ctx.beginPath();
+      ctx.moveTo(w / 2, 0);
+      ctx.lineTo(w / 2, h);
+      ctx.moveTo(0, h / 2);
+      ctx.lineTo(w, h / 2);
+      ctx.stroke();
+
+      for (const pc of draft.pieces) {
+        const px = toPx(pc.x);
+        const pz = toPx(pc.z);
+        const size = pc.kind === 'island' || pc.kind === 'ice' ? 28 : 18;
+        ctx.fillStyle = gridColorMap[pc.kind];
+        ctx.globalAlpha = pc.kind === 'island' || pc.kind === 'ice' ? 0.65 : 0.92;
+        ctx.fillRect(px - size / 2, pz - size / 2, size, size);
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(px - size / 2, pz - size / 2, size, size);
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold 11px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(gridGlyphMap[pc.kind], px, pz);
+      }
+
+      if (hoverCoord) {
+        const hx = toPx(hoverCoord.x);
+        const hz = toPx(hoverCoord.z);
+        ctx.strokeStyle = selectedTool === 'delete' ? '#ff4757' : '#ffd426';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(hx - 12, hz - 12, 24, 24);
+      }
+
+      const spawns = draft.pieces.filter((p) => p.kind === 'spawn').length;
+      countSpan.textContent = `Khối: ${draft.pieces.length}/48 · Spawn: ${spawns}`;
+    };
+
+    const clientToWorld = (clientX: number, clientY: number): { x: number; z: number } => {
+      const rect = gridCanvas.getBoundingClientRect();
+      const nx = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+      const nz = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)));
+      const rawX = nx * 28 - 14;
+      const rawZ = nz * 28 - 14;
+      const snap = (v: number): number => Math.max(-14, Math.min(14, Math.round(v * 2) / 2));
+      return { x: snap(rawX), z: snap(rawZ) };
+    };
+
+    const removePieceNear = (x: number, z: number): void => {
+      let bestIdx = -1;
+      let bestDist = 2.1;
+      for (let i = draft.pieces.length - 1; i >= 0; i -= 1) {
+        const p = draft.pieces[i];
+        const d = Math.hypot(p.x - x, p.z - z);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx >= 0) {
+        const nextPieces = draft.pieces.filter((_, idx) => idx !== bestIdx);
+        draft = { ...draft, pieces: nextPieces };
+        syncAll();
+      }
+    };
+
+    gridCanvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    gridCanvas.addEventListener('pointermove', (e) => {
+      hoverCoord = clientToWorld(e.clientX, e.clientY);
+      coordSpan.textContent = `(${hoverCoord.x}, Y=${currentY}, ${hoverCoord.z})`;
+      redrawGrid();
+    });
+    gridCanvas.addEventListener('pointerleave', () => {
+      hoverCoord = null;
+      coordSpan.textContent = 'Chuột trái: Đặt · Phải: Xóa';
+      redrawGrid();
+    });
+    gridCanvas.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      const { x, z } = clientToWorld(e.clientX, e.clientY);
+      if (e.button === 2 || selectedTool === 'delete') {
+        removePieceNear(x, z);
+        return;
+      }
+      if (draft.pieces.length >= 48) {
+        this.showErrorToast('Đã đạt tối đa 48 khối cho 1 đấu trường!');
+        return;
+      }
+      const nextPiece: CustomMapPiece = {
+        id: `pc-${Date.now().toString(36)}-${Math.floor(Math.random() * 999)}`,
+        kind: selectedTool,
+        x,
+        y: currentY,
+        z,
+        ...(currentRotY ? { rotY: Math.round(currentRotY * 100) / 100 } : {}),
+      };
+      draft = sanitizeCustomMap({ ...draft, pieces: [...draft.pieces, nextPiece] });
+      syncAll();
+    });
+
+    // Templates & Saved list
+    const presetRow = document.createElement('div');
+    presetRow.className = 'ap-editor-row';
+    const presetSelect = document.createElement('select');
+    presetSelect.className = 'ap-select';
+    const populatePresets = (): void => {
+      presetSelect.innerHTML = '';
+      const grpStarter = document.createElement('optgroup');
+      grpStarter.label = '✨ Mẫu Có Sẵn';
+      for (const st of STARTER_CUSTOM_MAPS) {
+        const opt = document.createElement('option');
+        opt.value = `starter:${st.id}`;
+        opt.textContent = `⭐ ${st.name}`;
+        grpStarter.appendChild(opt);
+      }
+      presetSelect.appendChild(grpStarter);
+      if (savedList.length > 0) {
+        const grpSaved = document.createElement('optgroup');
+        grpSaved.label = '💾 Bản Đồ Đã Lưu';
+        for (const sv of savedList) {
+          const opt = document.createElement('option');
+          opt.value = `saved:${sv.id}`;
+          opt.textContent = `🛠️ ${sv.name}`;
+          grpSaved.appendChild(opt);
+        }
+        presetSelect.appendChild(grpSaved);
+      }
+    };
+    populatePresets();
+    presetSelect.addEventListener('change', () => {
+      const val = presetSelect.value;
+      const src = val.startsWith('starter:')
+        ? STARTER_CUSTOM_MAPS.find((m) => m.id === val.slice(8))
+        : savedList.find((m) => m.id === val.slice(6));
+      if (src) {
+        draft = sanitizeCustomMap({
+          ...src,
+          id: val.startsWith('starter:') ? `custom-${Date.now().toString(36)}` : src.id,
+          pieces: src.pieces.map((p) => ({ ...p })),
+        });
+        nameInput.value = draft.name;
+        themeButtons.forEach((b, i) => b.classList.toggle('is-active', themeList[i].id === draft.theme));
+        syncAll();
+      }
+    });
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'ap-btn ap-btn-yellow ap-btn-xs';
+    saveBtn.textContent = '💾 Lưu';
+    saveBtn.addEventListener('click', () => {
+      if (this.callbacks.onEditorSaveMap) {
+        savedList = this.callbacks.onEditorSaveMap(draft);
+        populatePresets();
+      }
+    });
+
+    const delSavedBtn = document.createElement('button');
+    delSavedBtn.type = 'button';
+    delSavedBtn.className = 'ap-btn ap-btn-red ap-btn-xs';
+    delSavedBtn.textContent = '🗑️';
+    delSavedBtn.title = 'Xóa map đang lưu';
+    delSavedBtn.addEventListener('click', () => {
+      if (this.callbacks.onEditorDeleteMap) {
+        savedList = this.callbacks.onEditorDeleteMap(draft.id);
+        populatePresets();
+      }
+    });
+    presetRow.append(presetSelect, saveBtn, delSavedBtn);
+    dock.appendChild(presetRow);
+
+    // AP2 Share Code row
+    const codeRow = document.createElement('div');
+    codeRow.className = 'ap-editor-code-row';
+    const codeInput = document.createElement('input');
+    codeInput.type = 'text';
+    codeInput.className = 'ap-input ap-editor-code-input';
+    codeInput.placeholder = 'Mã chia sẻ AP2-...';
+    const copyCodeBtn = document.createElement('button');
+    copyCodeBtn.type = 'button';
+    copyCodeBtn.className = 'ap-btn ap-btn-blue ap-btn-xs';
+    copyCodeBtn.textContent = '📋 Chép';
+    copyCodeBtn.addEventListener('click', () => {
+      void this.copyToClipboard(encodeCustomMapCode(draft), copyCodeBtn, '✅ Đã chép!');
+    });
+    const importBtn = document.createElement('button');
+    importBtn.type = 'button';
+    importBtn.className = 'ap-btn ap-btn-purple ap-btn-xs';
+    importBtn.textContent = '📥 Nhập';
+    importBtn.addEventListener('click', () => {
+      const parsed = decodeCustomMapCode(codeInput.value);
+      if (!parsed) {
+        this.showErrorToast('Mã AP2-... không hợp lệ!');
+        return;
+      }
+      draft = parsed;
+      nameInput.value = draft.name;
+      themeButtons.forEach((b, i) => b.classList.toggle('is-active', themeList[i].id === draft.theme));
+      syncAll();
+      this.showInfoToast(`📥 Đã nhập đấu trường "${draft.name}"!`);
+    });
+    codeRow.append(codeInput, copyCodeBtn, importBtn);
+    dock.appendChild(codeRow);
+
+    // Play / Room actions
+    const actRow = document.createElement('div');
+    actRow.className = 'ap-editor-actions';
+    const playCustomBtn = document.createElement('button');
+    playCustomBtn.type = 'button';
+    playCustomBtn.className = 'ap-btn ap-btn-green ap-btn-sm';
+    playCustomBtn.textContent = '▶️ Chơi Thử Ngay';
+    playCustomBtn.addEventListener('click', () => this.callbacks.onEditorPlayMap?.(draft));
+
+    const sendRoomBtn = document.createElement('button');
+    sendRoomBtn.type = 'button';
+    sendRoomBtn.className = 'ap-btn ap-btn-blue ap-btn-sm';
+    sendRoomBtn.textContent = '🌐 Nạp Vào Phòng';
+    sendRoomBtn.disabled = !opts.hasLobby;
+    sendRoomBtn.title = opts.hasLobby
+      ? 'Nạp đấu trường này vào phòng chơi mạng'
+      : 'Tạo hoặc làm Chủ Phòng trước để nạp vào phòng!';
+    sendRoomBtn.addEventListener('click', () => this.callbacks.onEditorSendToRoom?.(draft));
+    actRow.append(playCustomBtn, sendRoomBtn);
+    dock.appendChild(actRow);
+
+    const syncCodeField = (): void => {
+      codeInput.value = encodeCustomMapCode(draft);
+    };
+    const syncAll = (): void => {
+      syncCodeField();
+      redrawGrid();
+      this.callbacks.onEditorUpdateMap?.(draft);
+    };
+    syncCodeField();
+    redrawGrid();
+
+    const hint = document.createElement('div');
+    hint.className = 'ap-editor-hint';
+    hint.textContent = '🛠️ Xem trước 3D trực tiếp · Nhấp vào lưới bên trái để xây & chia sẻ mã AP2-!';
+
+    wrapper.append(dock, hint);
+    this.screenEl.appendChild(wrapper);
+  }
+
+  updatePlazaHUD(snapshot: GameSnapshot): void {
+    if (!this.plazaHudEl || !this.plazaVotesEl || !this.plazaPromptEl) return;
+    if (snapshot.hazard.map !== 'plaza') return;
+    const pads = snapshot.hazard.padVotes;
+    let maxCount = 0;
+    for (const p of pads) {
+      if (p.count > maxCount) maxCount = p.count;
+    }
+    const me = this.localPlayerId
+      ? snapshot.fighters.find((f) => f.id === this.localPlayerId)
+      : undefined;
+    const nearGacha = Boolean(me && me.alive && Math.hypot(me.x, me.z - 5.5) <= 2.9);
+    const plazaKey = `${pads.map((p) => `${p.map}:${p.count}`).join('|')}|${nearGacha ? 1 : 0}`;
+    if (plazaKey === this.lastPlazaKey) return;
+    this.lastPlazaKey = plazaKey;
+
+    this.plazaVotesEl.innerHTML = '';
+    for (const pad of pads) {
+      const chip = document.createElement('span');
+      chip.className = `ap-plaza-pad-chip${maxCount > 0 && pad.count === maxCount ? ' is-leading' : ''}`;
+      chip.textContent = `${MAP_EMOJI[pad.map]} ${MAPS[pad.map].name}: ${pad.count}`;
+      this.plazaVotesEl.appendChild(chip);
+    }
+
+    this.plazaPromptEl.classList.toggle('is-gacha-near', nearGacha);
+    this.plazaPromptEl.textContent = nearGacha
+      ? '🎰 Bấm E / F / J ngay để mở Máy Quà Gacha!'
+      : '🏃 Đi dạo Quảng Trường 3D · Đứng lên ô sáng để chọn Map · Gần Máy Gacha (Z=5.5) bấm E/F/J!';
   }
 
   appendLobbyChat(message: LobbyChatMessage): void {
@@ -1049,6 +1685,9 @@ export class UIManager {
     this.lastPhotoFinishActive = false;
     this.lastMatchPointActive = false;
     this.lastBroadcastRoundKey = '';
+    this.lastBossKey = '';
+    this.lastRaceKey = '';
+    this.lastReviveKey = '';
     this.lastChaosKey = '';
     this.lastCombatKey = '';
     this.lastKothKey = '';
@@ -1150,12 +1789,27 @@ export class UIManager {
     matchPointBadge.textContent = '🔥 HIỆP QUYẾT ĐỊNH!';
     this.matchPointBadgeEl = matchPointBadge;
 
+    const bossBar = document.createElement('div');
+    bossBar.className = 'ap-boss-bar ap-hidden';
+    this.bossBarEl = bossBar;
+
+    const raceBar = document.createElement('div');
+    raceBar.className = 'ap-race-bar ap-hidden';
+    this.raceBarEl = raceBar;
+
+    const reviveBanner = document.createElement('div');
+    reviveBanner.className = 'ap-revive-banner ap-hidden';
+    this.reviveBannerEl = reviveBanner;
+
     const hazardBanner = document.createElement('div');
     hazardBanner.className = 'ap-hazard-banner ap-hidden';
     this.hazardBannerEl = hazardBanner;
     centerTop.append(
       timerRow,
       matchPointBadge,
+      bossBar,
+      raceBar,
+      reviveBanner,
       chaosBanner,
       kothBar,
       spectatorBanner,
@@ -1269,9 +1923,23 @@ export class UIManager {
     chillTrack.appendChild(chillFill);
     chillMeter.append(chillLbl, chillTrack);
 
-    combatHud.append(comboPill, chargeMeter, guardMeter, exhaustMeter, chillMeter);
+    const ultMeter = document.createElement('div');
+    ultMeter.className = 'ap-combat-meter is-ult ap-hidden';
+    const ultLbl = document.createElement('span');
+    ultLbl.textContent = '⚡ ULT [X]';
+    const ultTrack = document.createElement('div');
+    ultTrack.className = 'ap-combat-track';
+    const ultFill = document.createElement('div');
+    ultFill.className = 'ap-combat-fill';
+    ultTrack.appendChild(ultFill);
+    ultMeter.append(ultLbl, ultTrack);
+
+    combatHud.append(comboPill, ultMeter, chargeMeter, guardMeter, exhaustMeter, chillMeter);
     this.combatHudEl = combatHud;
     this.comboPillEl = comboPill;
+    this.ultMeterEl = ultMeter;
+    this.ultLblEl = ultLbl;
+    this.ultFillEl = ultFill;
     this.chargeMeterEl = chargeMeter;
     this.chargeFillEl = chargeFill;
     this.guardMeterEl = guardMeter;
@@ -1314,7 +1982,7 @@ export class UIManager {
 
     const controlsText = document.createElement('span');
     controlsText.textContent =
-      'WASD Chạy · Space Nhảy · J/Chuột trái Đấm(Giữ tụ) · K/Chuột phải Túm/Bám · R/G Khiên · C Né · L/Q Đá · F/E Húc';
+      'WASD Chạy · Space Nhảy · J/Chuột trái Đấm(Giữ tụ) · K/Chuột phải Túm/Cứu · R/G Khiên · C Né · X Tuyệt chiêu · L/Q Đá · F/E Húc';
     if (this.controlsCollapsed) {
       controlsText.classList.add('ap-hidden');
     }
@@ -1378,12 +2046,16 @@ export class UIManager {
     this.dojoPaletteEl = dojoPalette;
     this.dojoVisibleForMode = false;
 
+    const plazaHud = this.buildPlazaHud();
+    plazaHud.classList.add('ap-hidden');
+
     wrapper.append(
       hudTop,
       bottomLeft,
       feedStack,
       touchOverlay,
       dojoPalette,
+      plazaHud,
       replayBanner,
       broadcastCard,
       roundEnd,
@@ -1540,6 +2212,119 @@ export class UIManager {
         }
         this.broadcastCardEl.classList.add('ap-hidden');
         this.broadcastCardEl.classList.remove('is-active');
+      }
+    }
+
+    if (this.bossBarEl) {
+      const boss = snapshot.boss ?? null;
+      if (boss && snapshot.phase === 'playing') {
+        const hp = Math.max(0, Math.round(boss.hp));
+        const maxHp = Math.max(1, Math.round(boss.maxHp));
+        const pct = Math.min(100, Math.max(0, Math.round((hp / maxHp) * 100)));
+        const meta = BOSSES[boss.id];
+        const stunned = boss.action === 'stunned' || boss.stunnedTimer > 0;
+        const bossKey = `${boss.id}|${hp}|${maxHp}|${boss.phase}|${stunned ? 1 : 0}`;
+        if (bossKey !== this.lastBossKey) {
+          this.lastBossKey = bossKey;
+          this.bossBarEl.classList.toggle('is-stunned', stunned);
+          this.bossBarEl.innerHTML = `
+            <div class="ap-boss-head">
+              <span>${meta?.emoji ?? '🦖'} ${this.escapeHtml(boss.name)}</span>
+              <span class="ap-boss-meta">
+                <span class="ap-boss-phase-pip${boss.phase >= 1 ? ' is-active' : ''}">P1</span>
+                <span class="ap-boss-phase-pip${boss.phase >= 2 ? ' is-active' : ''}">P2</span>
+                <span class="ap-boss-phase-pip${boss.phase >= 3 ? ' is-active' : ''}">P3</span>
+                <span>${stunned ? '⚡ CHOÁNG!' : `${hp}/${maxHp}`}</span>
+              </span>
+            </div>
+            <div class="ap-boss-track"><div class="ap-boss-fill" style="width:${pct}%"></div></div>
+          `;
+          this.bossBarEl.classList.remove('ap-hidden');
+        }
+      } else if (this.lastBossKey !== '') {
+        this.lastBossKey = '';
+        this.bossBarEl.classList.add('ap-hidden');
+      }
+    }
+
+    if (this.raceBarEl) {
+      if (activeMode === 'obstacle_race' && snapshot.phase === 'playing') {
+        const localRacer = this.localPlayerId
+          ? snapshot.fighters.find((f) => f.id === this.localPlayerId)
+          : snapshot.fighters[0];
+        const pct = Math.min(100, Math.max(0, Math.round(localRacer?.raceProgress ?? 0)));
+        let lead = snapshot.fighters[0];
+        for (const f of snapshot.fighters) {
+          if ((f.raceProgress ?? 0) > (lead?.raceProgress ?? 0)) lead = f;
+        }
+        const leadPct = Math.min(100, Math.max(0, Math.round(lead?.raceProgress ?? 0)));
+        const raceKey = `${pct}|${lead?.id ?? ''}|${leadPct}`;
+        if (raceKey !== this.lastRaceKey) {
+          this.lastRaceKey = raceKey;
+          this.raceBarEl.innerHTML = `
+            <div class="ap-race-head">
+              <span>🏃 Về đích: ${pct}%</span>
+              <span>${lead ? `👑 ${this.escapeHtml(lead.name)} ${leadPct}%` : ''}</span>
+            </div>
+            <div class="ap-race-track"><div class="ap-race-fill" style="width:${pct}%"></div></div>
+          `;
+          this.raceBarEl.classList.remove('ap-hidden');
+        }
+      } else if (this.lastRaceKey !== '') {
+        this.lastRaceKey = '';
+        this.raceBarEl.classList.add('ap-hidden');
+      }
+    }
+
+    const localFighterForRevive = this.localPlayerId
+      ? snapshot.fighters.find((f) => f.id === this.localPlayerId)
+      : undefined;
+    if (this.reviveBannerEl) {
+      if (snapshot.phase === 'playing') {
+        const downedList = snapshot.fighters.filter(
+          (f) => f.alive && (f.action === 'downed' || (f.downedTimer ?? 0) > 0)
+        );
+        const selfDowned = downedList.find((f) => f.id === this.localPlayerId);
+        const allyDowned = downedList.find((f) => f.id !== this.localPlayerId);
+        if (selfDowned) {
+          const secs = Math.max(1, Math.ceil(selfDowned.downedTimer ?? 0));
+          const revPct = Math.round((selfDowned.reviveProgress ?? 0) * 100);
+          const rk = `self|${secs}|${revPct}`;
+          if (rk !== this.lastReviveKey) {
+            this.lastReviveKey = rk;
+            this.reviveBannerEl.textContent =
+              revPct > 0
+                ? `💚 Đang được đồng đội cứu (${revPct}%)!`
+                : `🆘 BẠN ĐANG GỤC NGÃ — Chờ đồng đội giữ K cứu (${secs}s)!`;
+            this.reviveBannerEl.classList.remove('ap-hidden');
+          }
+        } else if (allyDowned && localFighterForRevive?.alive) {
+          const secs = Math.max(1, Math.ceil(allyDowned.downedTimer ?? 0));
+          const revPct = Math.round((allyDowned.reviveProgress ?? 0) * 100);
+          const rk = `ally|${allyDowned.id}|${secs}|${revPct}`;
+          if (rk !== this.lastReviveKey) {
+            this.lastReviveKey = rk;
+            this.reviveBannerEl.textContent =
+              revPct > 0
+                ? `💚 Đang hồi sinh ${allyDowned.name} (${revPct}%)!`
+                : `💚 Giữ K / Chuột phải cứu ${allyDowned.name}! (${secs}s)`;
+            this.reviveBannerEl.classList.remove('ap-hidden');
+          }
+        } else if (this.lastReviveKey !== '') {
+          this.lastReviveKey = '';
+          this.reviveBannerEl.classList.add('ap-hidden');
+        }
+      } else if (this.lastReviveKey !== '') {
+        this.lastReviveKey = '';
+        this.reviveBannerEl.classList.add('ap-hidden');
+      }
+    }
+
+    if (this.plazaHudEl) {
+      const showPlaza = snapshot.map === 'plaza' || Boolean(snapshot.isPlaza);
+      this.plazaHudEl.classList.toggle('ap-hidden', !showPlaza);
+      if (showPlaza) {
+        this.updatePlazaHUD(snapshot);
       }
     }
 
@@ -1711,10 +2496,26 @@ export class UIManager {
         Boolean(localFighter?.alive) &&
         snapshot.phase === 'playing' &&
         (Boolean(localFighter?.swimming) || chillPct >= 2);
+      const ultsEnabled = snapshot.customRules?.enableUltimates !== false;
+      const ultCharge = Math.min(100, Math.max(0, Math.round(localFighter?.ultCharge ?? 0)));
+      const ultActive =
+        Boolean(localFighter?.alive) &&
+        (localFighter?.action === 'ultimate' || (localFighter?.ultActiveTimer ?? 0) > 0);
+      const showUlt =
+        Boolean(localFighter?.alive) &&
+        snapshot.phase === 'playing' &&
+        !snapshot.isPlaza &&
+        snapshot.map !== 'plaza' &&
+        ultsEnabled;
+      const ultReady = showUlt && (ultCharge >= 100 || ultActive);
+      if (this.touchUltBtn && ultReady !== this.lastUltTouchReady) {
+        this.lastUltTouchReady = ultReady;
+        this.touchUltBtn.classList.toggle('is-ready', ultReady);
+      }
       const showAny =
         snapshot.phase === 'playing' &&
-        (combo >= 2 || showCharge || showGuard || showExhaust || showChill);
-      const combatKey = `${showAny ? 1 : 0}|${combo}|${showCharge ? Math.round(chargeRatio * 100) : -1}|${showGuard ? Math.round(guardHp) : -1}|${showExhaust ? (isExhausted ? 1 : 0) : -1}:${staminaPct}|${showChill ? chillPct : -1}`;
+        (combo >= 2 || showUlt || showCharge || showGuard || showExhaust || showChill);
+      const combatKey = `${showAny ? 1 : 0}|${combo}|${showUlt ? `${ultCharge}:${ultActive ? 1 : 0}` : -1}|${showCharge ? Math.round(chargeRatio * 100) : -1}|${showGuard ? Math.round(guardHp) : -1}|${showExhaust ? (isExhausted ? 1 : 0) : -1}:${staminaPct}|${showChill ? chillPct : -1}`;
       if (combatKey !== this.lastCombatKey) {
         this.lastCombatKey = combatKey;
         this.combatHudEl.classList.toggle('ap-hidden', !showAny);
@@ -1722,6 +2523,19 @@ export class UIManager {
           this.comboPillEl.classList.toggle('ap-hidden', combo < 2);
           if (combo >= 2) {
             this.comboPillEl.textContent = `🔥 COMBO x${combo}`;
+          }
+        }
+        if (this.ultMeterEl && this.ultLblEl && this.ultFillEl) {
+          this.ultMeterEl.classList.toggle('ap-hidden', !showUlt);
+          this.ultMeterEl.classList.toggle('is-ready', ultReady);
+          if (showUlt) {
+            const uEmoji = localFighter ? ULTIMATES[localFighter.animal].emoji : '⚡';
+            this.ultLblEl.textContent = ultActive
+              ? `${uEmoji} ĐANG BÙNG NỔ!`
+              : ultCharge >= 100
+                ? '⚡ ULT SẴN SÀNG [X]!'
+                : `⚡ ULT ${ultCharge}% [X]`;
+            this.ultFillEl.style.width = `${ultActive ? 100 : ultCharge}%`;
           }
         }
         if (this.chargeMeterEl && this.chargeFillEl) {
@@ -2009,6 +2823,63 @@ export class UIManager {
 
     this.screenEl.innerHTML = '';
     const overlay = document.createElement('div');
+
+    if (this.lobbyPlazaWalkActive) {
+      overlay.className = 'ap-lobby-screen is-plaza-walk';
+      const bar = document.createElement('div');
+      bar.className = 'ap-card ap-lobby-plaza-bar';
+
+      const info = document.createElement('div');
+      info.className = 'ap-lobby-plaza-info';
+      const readyCount = lobby.players.filter((p) => p.ready || p.isHost).length;
+      info.innerHTML = `<span class="ap-chip ap-chip-p2p">🎡 SẢNH 3D · MÃ ${this.escapeHtml(lobby.roomCode)}</span><span>${GAME_MODES[activeGameMode].emoji} ${this.escapeHtml(GAME_MODES[activeGameMode].name)}</span><span>👥 ${lobby.players.length} người (${readyCount} sẵn sàng)</span>`;
+
+      const barActs = document.createElement('div');
+      barActs.className = 'ap-lobby-top-actions';
+
+      const expandBtn = document.createElement('button');
+      expandBtn.type = 'button';
+      expandBtn.className = 'ap-btn ap-btn-yellow ap-btn-sm';
+      expandBtn.textContent = '📋 Mở Bảng Phòng';
+      expandBtn.addEventListener('click', () => {
+        expandBtn.blur();
+        this.callbacks.onLobbyTogglePlazaWalk?.();
+      });
+      barActs.appendChild(expandBtn);
+
+      if (isHost) {
+        const activeCount = lobby.players.filter((p) => !p.isSpectatorQueue).length + lobby.settings.botCount;
+        const startBtn = document.createElement('button');
+        startBtn.type = 'button';
+        startBtn.className = 'ap-btn ap-btn-green ap-btn-sm';
+        startBtn.textContent = '🚀 Bắt Đầu Trận!';
+        startBtn.disabled = activeCount < 2;
+        startBtn.addEventListener('click', () => this.callbacks.onLobbyStartGame());
+        barActs.appendChild(startBtn);
+      } else {
+        const isReady = Boolean(localPlayer?.ready);
+        const readyBtn = document.createElement('button');
+        readyBtn.type = 'button';
+        readyBtn.className = `ap-btn ap-btn-sm ${isReady ? 'ap-btn-yellow' : 'ap-btn-green'}`;
+        readyBtn.textContent = isReady ? '⏳ Hủy Sẵn Sàng' : '✅ Sẵn Sàng';
+        readyBtn.addEventListener('click', () => this.callbacks.onLobbyToggleReady());
+        barActs.appendChild(readyBtn);
+      }
+
+      const leaveBtn = document.createElement('button');
+      leaveBtn.type = 'button';
+      leaveBtn.className = 'ap-btn ap-btn-red ap-btn-sm';
+      leaveBtn.textContent = '🚪 Rời Phòng';
+      leaveBtn.addEventListener('click', () => this.callbacks.onLobbyLeave());
+      barActs.appendChild(leaveBtn);
+
+      bar.append(info, barActs);
+      const plazaHud = this.buildPlazaHud();
+      overlay.append(bar, plazaHud);
+      this.screenEl.appendChild(overlay);
+      return;
+    }
+
     overlay.className = 'ap-lobby-screen';
 
     const panel = document.createElement('div');
@@ -2051,6 +2922,14 @@ export class UIManager {
 
     const topActions = document.createElement('div');
     topActions.className = 'ap-lobby-top-actions';
+
+    const plazaWalkBtn = document.createElement('button');
+    plazaWalkBtn.type = 'button';
+    plazaWalkBtn.className = 'ap-btn ap-btn-purple ap-btn-sm';
+    plazaWalkBtn.textContent = '🎡 Quẩy Sảnh 3D';
+    plazaWalkBtn.title = 'Thu gọn bảng & chạy nhảy tự do trong Quảng Trường 3D cùng đồng đội!';
+    plazaWalkBtn.addEventListener('click', () => this.callbacks.onLobbyTogglePlazaWalk?.());
+    topActions.appendChild(plazaWalkBtn);
 
     const lobbyCosmeticsBtn = document.createElement('button');
     lobbyCosmeticsBtn.type = 'button';
@@ -2377,7 +3256,19 @@ export class UIManager {
     settingsBox.className = 'ap-lobby-box';
     const settingsTitle = document.createElement('div');
     settingsTitle.className = 'ap-section-title';
-    settingsTitle.textContent = isHost ? '⚙️ Cài Đặt (Chủ Phòng)' : '⚙️ Thông Tin Trận Đấu';
+    const settingsHeadLbl = document.createElement('span');
+    settingsHeadLbl.textContent = isHost ? '⚙️ Cài Đặt (Chủ Phòng)' : '⚙️ Thông Tin Trận Đấu';
+    settingsTitle.appendChild(settingsHeadLbl);
+    if (isHost) {
+      const lobbyEditorBtn = document.createElement('button');
+      lobbyEditorBtn.type = 'button';
+      lobbyEditorBtn.className = 'ap-pill-choice ap-tool-btn';
+      lobbyEditorBtn.textContent = '🛠️ Tạo Map';
+      lobbyEditorBtn.addEventListener('click', () =>
+        this.callbacks.onOpenEditor?.(lobby.settings.customMap ?? this.soloCustomMap)
+      );
+      settingsTitle.appendChild(lobbyEditorBtn);
+    }
     settingsBox.appendChild(settingsTitle);
 
     if (isHost) {
@@ -2395,27 +3286,82 @@ export class UIManager {
         })),
         activeGameMode,
         (gameMode) => {
-          const sigMap = this.getSignatureMapForMode(gameMode);
+          const bossId = lobby.settings.bossId ?? 'magma_rex';
+          const sigMap =
+            gameMode === 'boss_raid'
+              ? BOSSES[bossId].arenaMap
+              : this.getSignatureMapForMode(gameMode);
           this.callbacks.onLobbyUpdateSettings(
-            sigMap ? { gameMode, map: sigMap } : { gameMode }
+            sigMap
+              ? { gameMode, map: sigMap, ...(gameMode === 'boss_raid' ? { bossId } : {}) }
+              : { gameMode }
           );
         }
       );
       modeCol.append(modeLabel, modeSelect);
 
+      const savedMaps = loadSavedCustomMaps();
       const mapCol = document.createElement('div');
       const mapLabel = document.createElement('label');
       mapLabel.className = 'ap-label';
       mapLabel.textContent = 'Đấu trường';
-      const selectedLobbyMap = this.getSignatureMapForMode(activeGameMode) ?? lobby.settings.map;
-      const mapSelect = this.makeSelectControl<MapChoice>(
-        MAP_OPTIONS,
-        selectedLobbyMap,
-        (map) => this.callbacks.onLobbyUpdateSettings({ map })
+      const activeBossId = lobby.settings.bossId ?? 'magma_rex';
+      const selectedLobbyMap =
+        activeGameMode === 'boss_raid'
+          ? BOSSES[activeBossId].arenaMap
+          : this.getSignatureMapForMode(activeGameMode) ?? lobby.settings.map;
+      const customLabel = lobby.settings.customMap
+        ? `🗺️ Map Tự Tạo (${lobby.settings.customMap.name})`
+        : '🗺️ Map Tự Tạo';
+      const lobbyMapOpts: Array<{ value: string; label: string }> = [
+        ...MAP_OPTIONS,
+        { value: 'custom', label: customLabel },
+        ...savedMaps.map((cm) => ({
+          value: `custom:${cm.id}`,
+          label: `🛠️ ${cm.name}`,
+        })),
+      ];
+      const lobbyMapVal =
+        selectedLobbyMap === 'custom' &&
+        lobby.settings.customMap &&
+        savedMaps.some((m) => m.id === lobby.settings.customMap?.id)
+          ? `custom:${lobby.settings.customMap.id}`
+          : selectedLobbyMap;
+      const mapSelect = this.makeSelectControl<string>(
+        lobbyMapOpts,
+        lobbyMapVal,
+        (val) => {
+          if (val.startsWith('custom:')) {
+            const cm = savedMaps.find((m) => m.id === val.slice(7)) ?? STARTER_CUSTOM_MAPS[0];
+            this.callbacks.onLobbyUpdateSettings({ map: 'custom', customMap: cm });
+          } else if (val === 'custom') {
+            const cm = lobby.settings.customMap ?? savedMaps[0] ?? STARTER_CUSTOM_MAPS[0];
+            this.callbacks.onLobbyUpdateSettings({ map: 'custom', customMap: cm });
+          } else {
+            this.callbacks.onLobbyUpdateSettings({ map: val as MapChoice });
+          }
+        }
       );
       mapCol.append(mapLabel, mapSelect);
 
       lobbySelectGrid.append(modeCol, mapCol);
+
+      const lobbyBossRow = document.createElement('div');
+      lobbyBossRow.className = `ap-boss-picker-row${activeGameMode === 'boss_raid' ? '' : ' ap-hidden'}`;
+      const lbLbl = document.createElement('span');
+      lbLbl.className = 'ap-label';
+      lbLbl.textContent = 'Siêu Trùm';
+      const lbPills = this.makePillSelector<BossId>(
+        BOSS_IDS.map((id) => ({
+          value: id,
+          label: `${BOSSES[id].emoji} ${BOSSES[id].name.split(' ')[0]}`,
+        })),
+        activeBossId,
+        (bossId) => {
+          this.callbacks.onLobbyUpdateSettings({ bossId, map: BOSSES[bossId].arenaMap });
+        }
+      );
+      lobbyBossRow.append(lbLbl, lbPills);
 
       const botLabel = document.createElement('span');
       botLabel.className = 'ap-label';
@@ -2460,24 +3406,37 @@ export class UIManager {
       botWrap.append(botLabel, botPills);
       const crownWrap = document.createElement('div');
       crownWrap.append(crownLabel, crownPills);
+      if (
+        activeGameMode === 'boss_raid' ||
+        activeGameMode === 'dojo' ||
+        activeGameMode === 'plaza'
+      ) {
+        crownWrap.classList.add('ap-hidden');
+      }
       const botCrownRow = document.createElement('div');
       botCrownRow.className = 'ap-solo-grid';
       botCrownRow.append(botWrap, crownWrap);
 
       settingsBox.append(
         lobbySelectGrid,
+        lobbyBossRow,
         botCrownRow,
         lobbyDiffLabel,
         lobbyDiffPills
       );
     } else {
       const modeMeta = GAME_MODES[activeGameMode];
-      const sigMap = this.getSignatureMapForMode(activeGameMode);
+      const sigMap =
+        activeGameMode === 'boss_raid'
+          ? BOSSES[lobby.settings.bossId ?? 'magma_rex'].arenaMap
+          : this.getSignatureMapForMode(activeGameMode);
       const mapName = sigMap
         ? MAPS[sigMap].name
-        : lobby.settings.map === 'random'
-          ? 'Ngẫu nhiên'
-          : MAPS[lobby.settings.map].name;
+        : lobby.settings.map === 'custom' && lobby.settings.customMap
+          ? lobby.settings.customMap.name
+          : lobby.settings.map === 'random'
+            ? 'Ngẫu nhiên'
+            : MAPS[lobby.settings.map].name;
       const diffMeta = BOT_DIFFICULTIES[lobby.settings.botDifficulty ?? 'normal'];
       const summary = document.createElement('div');
       summary.style.fontSize = '13.5px';
@@ -2647,9 +3606,14 @@ export class UIManager {
       ranked.find((f) => f.id === snapshot.winnerId) ??
       (isTeamMode ? null : ranked[0]);
     const championMeta = champion ? ANIMALS[champion.animal] : null;
-    const championLabel = champion
-      ? `${championMeta?.emoji ?? '🏆'} ${champion.name}`
-      : snapshot.winnerName || 'Nhà Vô Địch';
+    const championLabel =
+      snapshot.gameMode === 'boss_raid' && snapshot.boss
+        ? snapshot.boss.hp <= 0 || snapshot.boss.action === 'defeated'
+          ? `🏆 Cả Đội Hạ Gục ${snapshot.boss.name}!`
+          : `💀 ${snapshot.boss.name} Đã Chiến Thắng!`
+        : champion
+          ? `${championMeta?.emoji ?? '🏆'} ${champion.name}`
+          : snapshot.winnerName || 'Nhà Vô Địch';
 
     this.matchEndEl.innerHTML = '';
 
@@ -2996,6 +3960,8 @@ export class UIManager {
     if (mode === 'soccer') return 'stadium';
     if (mode === 'candy_heist') return 'candy_factory';
     if (mode === 'hockey') return 'ice_rink';
+    if (mode === 'obstacle_race') return 'gauntlet';
+    if (mode === 'plaza') return 'plaza';
     return null;
   }
 
@@ -3034,6 +4000,17 @@ export class UIManager {
       }
       this.soloBossBadgeEl.classList.toggle('ap-hidden', !hidePills);
     }
+    if (this.soloBossRowEl) {
+      this.soloBossRowEl.classList.toggle('ap-hidden', this.soloMode !== 'boss_raid');
+    }
+    if (this.soloCrownWrapEl) {
+      const hideCrowns =
+        this.soloMode === 'boss_raid' ||
+        this.soloMode === 'dojo' ||
+        this.soloMode === 'plaza' ||
+        this.soloMode === 'obstacle_race';
+      this.soloCrownWrapEl.classList.toggle('ap-hidden', hideCrowns);
+    }
   }
 
   private syncCustomRulesBtn(btn: HTMLButtonElement | null, rules: CustomMatchRules): void {
@@ -3046,9 +4023,27 @@ export class UIManager {
     if (rules.enablePoisonFog !== DEFAULT_CUSTOM_RULES.enablePoisonFog) diffCount += 1;
     if (rules.enableChaos !== DEFAULT_CUSTOM_RULES.enableChaos) diffCount += 1;
     if (rules.enableColdSwim !== DEFAULT_CUSTOM_RULES.enableColdSwim) diffCount += 1;
+    if ((rules.enableUltimates ?? true) !== DEFAULT_CUSTOM_RULES.enableUltimates) diffCount += 1;
     btn.classList.toggle('is-active', diffCount > 0);
     btn.textContent = diffCount > 0 ? `⚙️ Luật (${diffCount})` : '⚙️ Luật';
-    btn.title = 'Tùy chỉnh Luật Chơi (1-Hit KO, 2x Lực đẩy, Trọng lực, Vũ khí...)';
+    btn.title = 'Tùy chỉnh Luật Chơi (1-Hit KO, 2x Lực đẩy, Trọng lực, Vũ khí, Tuyệt chiêu...)';
+  }
+
+  private buildPlazaHud(): HTMLElement {
+    const hud = document.createElement('div');
+    hud.className = 'ap-plaza-hud';
+    const votes = document.createElement('div');
+    votes.className = 'ap-plaza-votes';
+    const prompt = document.createElement('div');
+    prompt.className = 'ap-plaza-prompt';
+    prompt.textContent =
+      '🏃 Đi dạo Quảng Trường 3D · Đứng lên ô sáng để chọn Map · Gần Máy Gacha bấm E/F/J!';
+    hud.append(votes, prompt);
+    this.plazaHudEl = hud;
+    this.plazaVotesEl = votes;
+    this.plazaPromptEl = prompt;
+    this.lastPlazaKey = '';
+    return hud;
   }
 
   private buildDojoPalette(): HTMLElement {
@@ -3137,7 +4132,7 @@ export class UIManager {
     this.modalHostEl.classList.add('ap-hidden');
   }
 
-  private openRewardsModal(): void {
+  private openRewardsModal(onClose?: () => void): void {
     let lastRoll: CapsuleRollResult | null = null;
     this.openModal('🎰 Quà, Vệt Chạy, Danh Hiệu & Thành Tựu', (body) => {
       const renderContent = (): void => {
@@ -3258,7 +4253,7 @@ export class UIManager {
         body.append(achTitle, achGrid);
       };
       renderContent();
-    });
+    }, onClose);
   }
 
   private openAlbumModal(): void {
@@ -3608,6 +4603,17 @@ export class UIManager {
             draft.enableColdSwim = v;
           }
         );
+        addRow(
+          '⚡ Bật Tuyệt Chiêu Riêng (ULT)',
+          [
+            { value: true, label: '⚡ Bật' },
+            { value: false, label: 'Tắt' },
+          ],
+          draft.enableUltimates ?? true,
+          (v) => {
+            draft.enableUltimates = v;
+          }
+        );
 
         const acts = document.createElement('div');
         acts.className = 'ap-match-end-actions';
@@ -3933,8 +4939,10 @@ export class UIManager {
     const headBtn = makeActionBtn('headbutt', '💥', 'Húc đầu', 'btn-head');
     const dodgeBtn = makeActionBtn('dodge', '⚡', 'Né nhanh', 'btn-dodge');
     const guardBtn = makeActionBtn('guard', '🛡️', 'Khiên / Phản đòn', 'btn-guard');
+    const ultBtn = makeActionBtn('ult', '💥', 'Tuyệt chiêu (ULT)', 'btn-ult');
+    this.touchUltBtn = ultBtn;
 
-    actionsCluster.append(dodgeBtn, guardBtn, kickBtn, headBtn, grabBtn, jumpBtn, punchBtn);
+    actionsCluster.append(dodgeBtn, guardBtn, kickBtn, headBtn, ultBtn, grabBtn, jumpBtn, punchBtn);
     overlay.append(joyBase, actionsCluster);
     return overlay;
   }
@@ -3964,7 +4972,7 @@ export class UIManager {
     }
     if (!show) {
       this.callbacks.onTouchMove?.(0, 0, false);
-      (['jump', 'punch', 'grab', 'dropkick', 'headbutt', 'dodge', 'guard'] as ActionKey[]).forEach(
+      (['jump', 'punch', 'grab', 'dropkick', 'headbutt', 'dodge', 'guard', 'ult'] as ActionKey[]).forEach(
         (act) => {
           this.callbacks.onTouchAction?.(act, false);
         }
@@ -4158,10 +5166,16 @@ export class UIManager {
     this.menuGlbStatusEl = null;
     this.soloBotCountPillsEl = null;
     this.soloBossBadgeEl = null;
+    this.soloBossRowEl = null;
+    this.soloCrownWrapEl = null;
     this.soloMapSelectEl = null;
     this.soloCoopBtn = null;
     this.soloRulesBtn = null;
     this.lobbyChatFeedEl = null;
+    this.plazaHudEl = null;
+    this.plazaVotesEl = null;
+    this.plazaPromptEl = null;
+    this.lastPlazaKey = '';
     this.matchScreenEl = null;
     this.scoreStripEl = null;
     this.fighterPillMap.clear();
@@ -4171,6 +5185,9 @@ export class UIManager {
     this.photoFinishEl = null;
     this.matchPointBadgeEl = null;
     this.broadcastCardEl = null;
+    this.bossBarEl = null;
+    this.raceBarEl = null;
+    this.reviveBannerEl = null;
     this.chaosBannerEl = null;
     this.kothBarEl = null;
     this.spectatorBannerEl = null;
@@ -4189,6 +5206,9 @@ export class UIManager {
     this.exhaustFillEl = null;
     this.chillMeterEl = null;
     this.chillFillEl = null;
+    this.ultMeterEl = null;
+    this.ultLblEl = null;
+    this.ultFillEl = null;
     this.lastHazardWarning = null;
     this.lastRoundText = '';
     this.lastTimerText = '';
@@ -4197,6 +5217,9 @@ export class UIManager {
     this.lastPhotoFinishActive = false;
     this.lastMatchPointActive = false;
     this.lastBroadcastRoundKey = '';
+    this.lastBossKey = '';
+    this.lastRaceKey = '';
+    this.lastReviveKey = '';
     this.lastChaosKey = '';
     this.lastCombatKey = '';
     this.lastKothKey = '';
@@ -4225,6 +5248,8 @@ export class UIManager {
     this.controlsToggleBtn = null;
     this.touchOverlayEl = null;
     this.touchPunchBtn = null;
+    this.touchUltBtn = null;
+    this.lastUltTouchReady = false;
     this.feedStackEl = null;
     this.roundEndEl = null;
     this.matchEndEl = null;

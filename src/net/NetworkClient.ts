@@ -3,6 +3,7 @@ import type {
   AccessoryLoadout,
   AnimalId,
   ClientMessage,
+  CustomMapDefinition,
   GameEvent,
   GameSnapshot,
   LanInfo,
@@ -280,6 +281,14 @@ export class NetworkClient implements IGameSession {
     this.send({ type: 'dojo_spawn_weapon', weapon });
   }
 
+  setCustomMap(customMap: CustomMapDefinition | null): void {
+    this.send({ type: 'set_custom_map', customMap });
+  }
+
+  sendPlazaInteract(): void {
+    this.send({ type: 'plaza_interact' });
+  }
+
   selectTeam(team: TeamId): void {
     this.send({ type: 'select_team', team });
   }
@@ -339,6 +348,7 @@ export class NetworkClient implements IGameSession {
       headbutt: Boolean(input.headbutt),
       dodge: Boolean(input.dodge),
       guard: Boolean(input.guard),
+      ult: Boolean(input.ult),
       emote: input.emote ?? null,
       spectatorItem: input.spectatorItem ?? 'tomato',
     };
@@ -355,6 +365,7 @@ export class NetworkClient implements IGameSession {
       prev.headbutt !== quantized.headbutt ||
       Boolean(prev.dodge) !== Boolean(quantized.dodge) ||
       Boolean(prev.guard) !== Boolean(quantized.guard) ||
+      Boolean(prev.ult) !== Boolean(quantized.ult) ||
       (prev.spectatorItem ?? 'tomato') !== quantized.spectatorItem;
 
     const stoppedMoving =

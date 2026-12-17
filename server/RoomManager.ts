@@ -3,8 +3,13 @@ import type {
   AccessoryId,
   AccessoryLoadout,
   AnimalId,
+  BossId,
   BotDifficulty,
   ClientMessage,
+  CustomMapDefinition,
+  CustomMapPiece,
+  CustomMapPieceKind,
+  CustomMapTheme,
   CustomMatchRules,
   GameMode,
   GameSnapshot,
@@ -28,6 +33,8 @@ import type {
 import {
   ACCESSORY_IDS,
   ANIMAL_IDS,
+  BOSS_IDS,
+  BOSSES,
   BOT_DIFFICULTY_IDS,
   BOT_NAMES,
   BOT_PERSONALITY_IDS,
@@ -48,7 +55,20 @@ import { GameSimulation } from '../shared/simulation/GameSimulation';
 
 const ROOM_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const BROADCAST_INTERVAL = 1 / 40;
+const PLAZA_BROADCAST_INTERVAL = 1 / 25;
 const MAX_ROOM_PLAYERS = 10;
+const CUSTOM_MAP_THEMES: CustomMapTheme[] = ['ocean', 'lava', 'space', 'candy', 'ice'];
+const CUSTOM_MAP_PIECE_KINDS: CustomMapPieceKind[] = [
+  'island',
+  'ice',
+  'bridge',
+  'wall',
+  'jump_pad',
+  'cannon',
+  'anchor_pillar',
+  'hazard_button',
+  'spawn',
+];
 
 function r2(n: number): number {
   return Math.round(n * 100) / 100 || 0;
@@ -132,6 +152,40 @@ function compactHazard(h: HazardSnapshot): HazardSnapshot {
       goalFlashTimer: r2(h.goalFlashTimer),
     };
   }
+  if (h.map === 'gauntlet') {
+    return {
+      ...h,
+      time: r2(h.time),
+      sweeperAngle1: r2(h.sweeperAngle1),
+      sweeperAngle2: r2(h.sweeperAngle2),
+      hammerAngle1: r2(h.hammerAngle1),
+      hammerAngle2: r2(h.hammerAngle2),
+      beltOffset: r2(h.beltOffset),
+    };
+  }
+  if (h.map === 'sky_tower') {
+    return {
+      ...h,
+      time: r2(h.time),
+    };
+  }
+  if (h.map === 'plaza') {
+    return {
+      ...h,
+      time: r2(h.time),
+      padVotes: h.padVotes.map((pv) => ({
+        ...pv,
+        x: r2(pv.x),
+        z: r2(pv.z),
+      })),
+    };
+  }
+  if (h.map === 'custom') {
+    return {
+      ...h,
+      time: r2(h.time),
+    };
+  }
   return {
     ...h,
     windX: r2(h.windX),
@@ -189,6 +243,11 @@ function compactSnapshot(s: GameSnapshot): GameSnapshot {
       sizeScale: f.sizeScale !== undefined ? r2(f.sizeScale) : undefined,
       stumbleTimer: f.stumbleTimer !== undefined ? r2(f.stumbleTimer) : undefined,
       chillProgress: f.chillProgress !== undefined ? r2(f.chillProgress) : undefined,
+      ultCharge: f.ultCharge !== undefined ? r2(f.ultCharge) : undefined,
+      ultActiveTimer: f.ultActiveTimer !== undefined ? r2(f.ultActiveTimer) : undefined,
+      downedTimer: f.downedTimer !== undefined ? r2(f.downedTimer) : undefined,
+      reviveProgress: f.reviveProgress !== undefined ? r2(f.reviveProgress) : undefined,
+      raceProgress: f.raceProgress !== undefined ? r2(f.raceProgress) : undefined,
     })),
     weapons: s.weapons.map((w) => ({
       ...w,
@@ -283,6 +342,41 @@ function compactSnapshot(s: GameSnapshot): GameSnapshot {
             progressByKey: roundedProgress,
           }
         : s.koth,
+    boss: s.boss
+      ? {
+          ...s.boss,
+          x: r2(s.boss.x),
+          y: r2(s.boss.y),
+          z: r2(s.boss.z),
+          facing: r2(s.boss.facing),
+          hp: r2(s.boss.hp),
+          maxHp: r2(s.boss.maxHp),
+          actionTimer: r2(s.boss.actionTimer),
+          stunnedTimer: r2(s.boss.stunnedTimer),
+          telegraphs: s.boss.telegraphs.map((t) => ({
+            ...t,
+            x: r2(t.x),
+            y: r2(t.y),
+            z: r2(t.z),
+            radius: r2(t.radius),
+            angle: t.angle !== undefined ? r2(t.angle) : undefined,
+            length: t.length !== undefined ? r2(t.length) : undefined,
+            progress: r2(t.progress),
+          })),
+        }
+      : s.boss,
+    destructibleTiles: s.destructibleTiles
+      ? s.destructibleTiles.map((dt) => ({
+          ...dt,
+          x: r2(dt.x),
+          y: r2(dt.y),
+          z: r2(dt.z),
+          wx: r2(dt.wx),
+          wz: r2(dt.wz),
+          hp: r2(dt.hp),
+          maxHp: r2(dt.maxHp),
+        }))
+      : undefined,
     hazard: compactHazard(s.hazard),
     events: s.events.map((e) => ({
       ...e,
@@ -312,6 +406,9 @@ interface Room {
   settings: LobbySettings;
   players: RoomPlayer[];
   simulation: GameSimulation | null;
+  plazaSim: GameSimulation | null;
+  plazaBroadcastAccum: number;
+  plazaLastMapSync: string | null;
   lastTickMs: number;
   broadcastAccum: number;
   voteRematchTimer: number;
@@ -446,9 +543,13 @@ export class RoomManager {
             botDifficulty: 'normal',
             gameMode: 'brawl',
             customRules: { ...DEFAULT_CUSTOM_RULES },
+            bossId: 'magma_rex',
           },
           players: [hostPlayer],
           simulation: null,
+          plazaSim: null,
+          plazaBroadcastAccum: 0,
+          plazaLastMapSync: null,
           lastTickMs: Date.now(),
           broadcastAccum: 0,
           voteRematchTimer: 0,
@@ -459,6 +560,7 @@ export class RoomManager {
 
         this.rooms.set(code, room);
         session.roomCode = code;
+        this.ensurePlazaSim(room);
         const lobby = this.toLobbyState(room);
         this.send(ws, {
           type: 'room_joined',
@@ -466,6 +568,14 @@ export class RoomManager {
           playerId: session.playerId,
           lobby,
         });
+        if (room.plazaSim) {
+          const snap = room.plazaSim.flushSnapshot();
+          snap.isPlaza = true;
+          this.send(ws, {
+            type: 'game_snapshot',
+            snapshot: compactSnapshot(snap),
+          });
+        }
         break;
       }
 
@@ -543,6 +653,7 @@ export class RoomManager {
           Math.max(0, PHYSICS.MAX_FIGHTERS - activeCount),
         );
         session.roomCode = code;
+        this.ensurePlazaSim(room);
 
         const lobby = this.toLobbyState(room);
         this.send(ws, {
@@ -552,6 +663,14 @@ export class RoomManager {
           lobby,
         });
         this.broadcastLobby(room);
+        if (room.plazaSim) {
+          const snap = room.plazaSim.flushSnapshot();
+          snap.isPlaza = true;
+          this.send(ws, {
+            type: 'game_snapshot',
+            snapshot: compactSnapshot(snap),
+          });
+        }
         break;
       }
 
@@ -563,6 +682,7 @@ export class RoomManager {
         player.animal = this.sanitizeAnimal(msg.animal);
         const leaderEntry = room.sessionLeaderboard.get(player.id);
         if (leaderEntry) leaderEntry.animal = player.animal;
+        this.syncPlazaIfLobby(room);
         this.broadcastLobby(room);
         break;
       }
@@ -575,6 +695,7 @@ export class RoomManager {
         const accessory = this.sanitizeAccessory(msg.accessory);
         player.loadout = normalizeLoadout(undefined, accessory);
         player.accessory = loadoutPrimaryAccessory(player.loadout);
+        this.syncPlazaIfLobby(room);
         this.broadcastLobby(room);
         break;
       }
@@ -586,6 +707,7 @@ export class RoomManager {
         if (!player) return;
         player.loadout = normalizeLoadout(msg.loadout);
         player.accessory = loadoutPrimaryAccessory(player.loadout);
+        this.syncPlazaIfLobby(room);
         this.broadcastLobby(room);
         break;
       }
@@ -596,6 +718,7 @@ export class RoomManager {
         const player = room.players.find((p) => p.id === session.playerId);
         if (!player) return;
         player.skin = this.sanitizeSkin(msg.skin);
+        this.syncPlazaIfLobby(room);
         this.broadcastLobby(room);
         break;
       }
@@ -611,6 +734,7 @@ export class RoomManager {
         if (msg.title !== undefined) {
           player.title = this.sanitizeTitle(msg.title);
         }
+        this.syncPlazaIfLobby(room);
         this.broadcastLobby(room);
         break;
       }
@@ -673,21 +797,31 @@ export class RoomManager {
         if (msg.settings.botDifficulty !== undefined) {
           room.settings.botDifficulty = this.sanitizeBotDifficulty(msg.settings.botDifficulty);
         }
+        if (msg.settings.bossId !== undefined) {
+          room.settings.bossId = this.sanitizeBossId(msg.settings.bossId);
+        }
+        if (msg.settings.customMap !== undefined) {
+          room.settings.customMap = msg.settings.customMap
+            ? (this.sanitizeCustomMap(msg.settings.customMap) ?? room.settings.customMap)
+            : undefined;
+        }
         if (msg.settings.gameMode !== undefined) {
           room.settings.gameMode = this.sanitizeGameMode(msg.settings.gameMode);
-          if (room.settings.gameMode === 'soccer') {
-            room.settings.map = 'stadium';
-          } else if (room.settings.gameMode === 'candy_heist') {
-            room.settings.map = 'candy_factory';
-          } else if (room.settings.gameMode === 'hockey') {
-            room.settings.map = 'ice_rink';
-          }
-        } else if (room.settings.gameMode === 'soccer') {
+        }
+        if (room.settings.gameMode === 'soccer') {
           room.settings.map = 'stadium';
         } else if (room.settings.gameMode === 'candy_heist') {
           room.settings.map = 'candy_factory';
         } else if (room.settings.gameMode === 'hockey') {
           room.settings.map = 'ice_rink';
+        } else if (room.settings.gameMode === 'boss_raid') {
+          const bossId = this.sanitizeBossId(room.settings.bossId);
+          room.settings.bossId = bossId;
+          room.settings.map = BOSSES[bossId].arenaMap;
+        } else if (room.settings.gameMode === 'obstacle_race') {
+          room.settings.map = 'gauntlet';
+        } else if (room.settings.gameMode === 'plaza') {
+          room.settings.map = 'plaza';
         }
         this.broadcastLobby(room);
         break;
@@ -711,9 +845,12 @@ export class RoomManager {
           return;
         }
         const activeHumans = room.players.filter((p) => !p.isSpectatorQueue);
-        const isDojo = (room.settings.gameMode ?? 'brawl') === 'dojo';
+        const gameMode = room.settings.gameMode ?? 'brawl';
+        const isDojo = gameMode === 'dojo';
+        const minFighters =
+          isDojo || gameMode === 'boss_raid' || gameMode === 'plaza' ? 1 : 2;
         const totalFighters = activeHumans.length + (isDojo ? 2 : room.settings.botCount);
-        if (totalFighters < 2) {
+        if (totalFighters < minFighters) {
           this.send(ws, {
             type: 'error',
             message: 'Cần ít nhất 2 đấu sĩ (hãy thêm Bot hoặc mời bạn bè)!',
@@ -722,6 +859,7 @@ export class RoomManager {
         }
 
         const roster = this.buildRoster(room);
+        this.disposePlazaSim(room);
         if (room.simulation) {
           room.simulation.dispose();
           room.simulation = null;
@@ -742,6 +880,12 @@ export class RoomManager {
               customRules: room.settings.customRules
                 ? { ...room.settings.customRules }
                 : { ...DEFAULT_CUSTOM_RULES },
+              customMap: room.settings.customMap
+                ? {
+                    ...room.settings.customMap,
+                    pieces: room.settings.customMap.pieces.map((p) => ({ ...p })),
+                  }
+                : undefined,
             },
           });
           break;
@@ -754,7 +898,9 @@ export class RoomManager {
           targetScore: room.settings.targetScore,
           roster,
           botDifficulty: room.settings.botDifficulty ?? 'normal',
-          gameMode: room.settings.gameMode ?? 'brawl',
+          gameMode,
+          bossId: room.settings.bossId,
+          customMap: room.settings.customMap,
           customRules: room.settings.customRules
             ? { ...room.settings.customRules }
             : { ...DEFAULT_CUSTOM_RULES },
@@ -805,6 +951,7 @@ export class RoomManager {
             if (!p.isHost) p.ready = false;
           }
           this.rotateSpectatorQueue(room);
+          this.ensurePlazaSim(room);
           this.broadcastLobby(room);
         }
         break;
@@ -812,8 +959,12 @@ export class RoomManager {
 
       case 'input': {
         const room = this.getRoomForSession(session);
-        if (!room || room.phase !== 'playing' || !room.simulation) return;
-        room.simulation.setInput(session.playerId, msg.input as PlayerInput);
+        if (!room) return;
+        if (room.phase === 'playing' && room.simulation) {
+          room.simulation.setInput(session.playerId, msg.input as PlayerInput);
+        } else if (room.phase === 'lobby' && room.plazaSim) {
+          room.plazaSim.setInput(session.playerId, msg.input as PlayerInput);
+        }
         break;
       }
 
@@ -831,6 +982,8 @@ export class RoomManager {
         const nextRoster = this.buildRoster(room);
         room.simulation.resetMatch({
           roster: nextRoster,
+          bossId: room.settings.bossId,
+          customMap: room.settings.customMap,
           customRules: room.settings.customRules
             ? { ...room.settings.customRules }
             : { ...DEFAULT_CUSTOM_RULES },
@@ -873,6 +1026,51 @@ export class RoomManager {
         break;
       }
 
+      case 'set_custom_map': {
+        const room = this.getRoomForSession(session);
+        if (!room || room.phase !== 'lobby') return;
+        if (room.hostId !== session.playerId) {
+          this.send(ws, { type: 'error', message: 'Chỉ chủ phòng mới được chọn map tự thiết kế!' });
+          return;
+        }
+        if (msg.customMap === null) {
+          room.settings.customMap = undefined;
+          if (room.settings.map === 'custom') {
+            room.settings.map = 'random';
+          }
+        } else {
+          const sanitized = this.sanitizeCustomMap(msg.customMap);
+          if (!sanitized) {
+            this.send(ws, { type: 'error', message: 'Dữ liệu map tự thiết kế không hợp lệ!' });
+            return;
+          }
+          room.settings.customMap = sanitized;
+          room.settings.map = 'custom';
+        }
+        this.broadcastLobby(room);
+        break;
+      }
+
+      case 'plaza_interact': {
+        const room = this.getRoomForSession(session);
+        if (!room) return;
+        const sim = room.phase === 'lobby' ? room.plazaSim : room.simulation;
+        if (!sim) return;
+        if (sim.triggerPlazaInteract(session.playerId)) {
+          const raw = sim.flushSnapshot();
+          if (room.phase === 'lobby') {
+            raw.isPlaza = true;
+          }
+          this.broadcastToRoom(room, {
+            type: 'game_snapshot',
+            snapshot: compactSnapshot(
+              room.phase === 'playing' ? this.enrichSnapshot(room, raw) : raw,
+            ),
+          });
+        }
+        break;
+      }
+
       case 'leave_room': {
         this.leaveCurrentRoom(ws, session);
         break;
@@ -899,6 +1097,7 @@ export class RoomManager {
     }
 
     if (room.players.length === 0) {
+      this.disposePlazaSim(room);
       if (room.simulation) {
         room.simulation.dispose();
         room.simulation = null;
@@ -926,6 +1125,7 @@ export class RoomManager {
 
     if (room.phase === 'lobby') {
       this.syncSpectatorQueueSeats(room);
+      this.ensurePlazaSim(room);
     }
     this.broadcastLobby(room);
   }
@@ -933,6 +1133,27 @@ export class RoomManager {
   private tickAllRooms(): void {
     const now = Date.now();
     for (const room of this.rooms.values()) {
+      if (room.phase === 'lobby' && room.plazaSim) {
+        const dt = Math.min(0.1, Math.max(0.001, (now - room.lastTickMs) / 1000));
+        room.lastTickMs = now;
+        room.plazaSim.step(dt);
+        room.plazaBroadcastAccum += dt;
+        const hasEvents = room.plazaSim.hasPendingEvents();
+        if (hasEvents || room.plazaBroadcastAccum >= PLAZA_BROADCAST_INTERVAL) {
+          room.plazaBroadcastAccum = hasEvents
+            ? 0
+            : room.plazaBroadcastAccum % PLAZA_BROADCAST_INTERVAL;
+          const rawPlaza = room.plazaSim.flushSnapshot();
+          rawPlaza.isPlaza = true;
+          this.syncPlazaVoteToRoomSettings(room, rawPlaza);
+          this.broadcastToRoom(room, {
+            type: 'game_snapshot',
+            snapshot: compactSnapshot(rawPlaza),
+          });
+        }
+        continue;
+      }
+
       if (room.phase !== 'playing' || !room.simulation) continue;
 
       const dt = Math.min(0.1, Math.max(0.001, (now - room.lastTickMs) / 1000));
@@ -974,10 +1195,19 @@ export class RoomManager {
             if (curMode === 'soccer' && winnerMap !== 'stadium') nextMode = 'brawl';
             else if (curMode === 'candy_heist' && winnerMap !== 'candy_factory') nextMode = 'brawl';
             else if (curMode === 'hockey' && winnerMap !== 'ice_rink') nextMode = 'brawl';
+            else if (curMode === 'obstacle_race' && winnerMap !== 'gauntlet') nextMode = 'brawl';
+            else if (
+              curMode === 'boss_raid' &&
+              BOSSES[this.sanitizeBossId(room.settings.bossId)].arenaMap !== winnerMap
+            ) {
+              nextMode = 'brawl';
+            }
             room.settings.gameMode = nextMode;
             room.simulation.resetMatch({
               map: winnerMap,
               gameMode: nextMode,
+              bossId: room.settings.bossId,
+              customMap: room.settings.customMap,
               roster: this.buildRoster(room),
               customRules: room.settings.customRules
                 ? { ...room.settings.customRules }
@@ -1091,6 +1321,99 @@ export class RoomManager {
     return roster;
   }
 
+  private buildPlazaRoster(room: Room): RosterEntry[] {
+    const activePlayers = room.players
+      .filter((p) => !p.isSpectatorQueue)
+      .slice(0, PHYSICS.MAX_FIGHTERS);
+    return activePlayers.map((p) => ({
+      id: p.id,
+      name: p.name,
+      animal: p.animal,
+      accessory: p.accessory ?? loadoutPrimaryAccessory(p.loadout),
+      loadout: { ...p.loadout },
+      skin: p.skin,
+      trail: p.trail,
+      title: p.title,
+      isSpectatorQueue: false,
+      team: p.team,
+      isBot: false,
+      color: p.color,
+    }));
+  }
+
+  private ensurePlazaSim(room: Room): void {
+    if (room.phase !== 'lobby') {
+      this.disposePlazaSim(room);
+      return;
+    }
+    const roster = this.buildPlazaRoster(room);
+    if (!room.plazaSim) {
+      room.plazaSim = new GameSimulation({
+        map: 'plaza',
+        gameMode: 'plaza',
+        targetScore: 3,
+        roster,
+        customRules: {
+          ...DEFAULT_CUSTOM_RULES,
+          enablePoisonFog: false,
+          enableChaos: false,
+          weaponRate: 'off',
+        },
+      });
+      room.plazaBroadcastAccum = 0;
+      room.plazaLastMapSync = null;
+    } else {
+      room.plazaSim.syncPlazaRoster(roster);
+    }
+  }
+
+  private syncPlazaIfLobby(room: Room): void {
+    if (room.phase === 'lobby' && room.plazaSim) {
+      room.plazaSim.syncPlazaRoster(this.buildPlazaRoster(room));
+    }
+  }
+
+  private disposePlazaSim(room: Room): void {
+    if (room.plazaSim) {
+      room.plazaSim.dispose();
+      room.plazaSim = null;
+    }
+    room.plazaBroadcastAccum = 0;
+    room.plazaLastMapSync = null;
+  }
+
+  private syncPlazaVoteToRoomSettings(room: Room, snap: GameSnapshot): void {
+    if (snap.hazard.map !== 'plaza') return;
+    const pads = snap.hazard.padVotes;
+    if (!pads || pads.length === 0) return;
+    const activePlayers = Math.max(
+      1,
+      room.players.filter((p) => !p.isSpectatorQueue).length,
+    );
+    let bestPad = pads[0];
+    let tie = false;
+    for (let i = 1; i < pads.length; i++) {
+      if (pads[i].count > bestPad.count) {
+        bestPad = pads[i];
+        tie = false;
+      } else if (pads[i].count === bestPad.count) {
+        tie = true;
+      }
+    }
+    const majority = Math.floor(activePlayers / 2) + 1;
+    if (!tie && bestPad.count >= majority) {
+      if (room.plazaLastMapSync !== bestPad.map) {
+        room.plazaLastMapSync = bestPad.map;
+        if (room.settings.map !== bestPad.map) {
+          room.settings.map = bestPad.map;
+          this.broadcastLobby(room);
+        }
+      }
+    } else if (bestPad.count === 0) {
+      room.plazaLastMapSync = null;
+    }
+  }
+
   private toLobbyState(room: Room): LobbyState {
     return {
       roomCode: room.code,
@@ -1101,6 +1424,12 @@ export class RoomManager {
         customRules: room.settings.customRules
           ? { ...room.settings.customRules }
           : { ...DEFAULT_CUSTOM_RULES },
+        customMap: room.settings.customMap
+          ? {
+              ...room.settings.customMap,
+              pieces: room.settings.customMap.pieces.map((p) => ({ ...p })),
+            }
+          : undefined,
       },
       players: room.players.map((p) => ({
         id: p.id,
@@ -1249,7 +1578,12 @@ export class RoomManager {
         if (f.isBot) continue;
         const entry = room.sessionLeaderboard.get(f.id);
         if (!entry) continue;
-        const won = winningTeam ? f.team === winningTeam : f.id === rawSnap.winnerId;
+        const won =
+          rawSnap.gameMode === 'boss_raid'
+            ? rawSnap.boss?.action === 'defeated'
+            : winningTeam
+              ? f.team === winningTeam
+              : f.id === rawSnap.winnerId;
         if (won) {
           entry.wins += 1;
           entry.winStreak += 1;
@@ -1336,10 +1670,65 @@ export class RoomManager {
 
   private sanitizeMapChoice(choice: unknown): MapChoice {
     if (choice === 'random') return 'random';
+    if (choice === 'plaza' || choice === 'custom') return choice;
     if (typeof choice === 'string' && MAP_IDS.includes(choice as (typeof MAP_IDS)[number])) {
       return choice as MapChoice;
     }
     return 'random';
+  }
+
+  private sanitizeBossId(bossId: unknown): BossId {
+    if (typeof bossId === 'string' && BOSS_IDS.includes(bossId as BossId)) {
+      return bossId as BossId;
+    }
+    return 'magma_rex';
+  }
+
+  private sanitizeCustomMap(raw: unknown): CustomMapDefinition | null {
+    if (!raw || typeof raw !== 'object') return null;
+    const obj = raw as Record<string, unknown>;
+    const rawId = typeof obj.id === 'string' ? obj.id.trim().slice(0, 48) : '';
+    const rawName = typeof obj.name === 'string' ? obj.name.trim().slice(0, 32) : '';
+    const theme: CustomMapTheme =
+      typeof obj.theme === 'string' && CUSTOM_MAP_THEMES.includes(obj.theme as CustomMapTheme)
+        ? (obj.theme as CustomMapTheme)
+        : 'ocean';
+    if (!Array.isArray(obj.pieces)) return null;
+    const pieces: CustomMapPiece[] = [];
+    for (let i = 0; i < Math.min(80, obj.pieces.length); i++) {
+      const p = obj.pieces[i];
+      if (!p || typeof p !== 'object') continue;
+      const pieceObj = p as Record<string, unknown>;
+      if (
+        typeof pieceObj.kind !== 'string' ||
+        !CUSTOM_MAP_PIECE_KINDS.includes(pieceObj.kind as CustomMapPieceKind)
+      ) {
+        continue;
+      }
+      const x = Number(pieceObj.x);
+      const y = Number(pieceObj.y);
+      const z = Number(pieceObj.z);
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+      const rotY = Number(pieceObj.rotY);
+      const pid =
+        typeof pieceObj.id === 'string' && pieceObj.id.trim()
+          ? pieceObj.id.trim().slice(0, 40)
+          : `piece_${i}`;
+      pieces.push({
+        id: pid,
+        kind: pieceObj.kind as CustomMapPieceKind,
+        x: Math.max(-60, Math.min(60, r2(x))),
+        y: Math.max(-10, Math.min(40, r2(y))),
+        z: Math.max(-60, Math.min(60, r2(z))),
+        rotY: Number.isFinite(rotY) ? r2(rotY) : undefined,
+      });
+    }
+    return {
+      id: rawId || 'custom_map',
+      name: rawName || 'Map Tự Tạo',
+      theme,
+      pieces,
+    };
   }
 
   private sanitizeBotDifficulty(difficulty: unknown): BotDifficulty {
@@ -1417,6 +1806,10 @@ export class RoomManager {
         incoming?.enableColdSwim !== undefined
           ? Boolean(incoming.enableColdSwim)
           : prev.enableColdSwim,
+      enableUltimates:
+        incoming?.enableUltimates !== undefined
+          ? Boolean(incoming.enableUltimates)
+          : prev.enableUltimates,
     };
   }
 
@@ -1424,6 +1817,7 @@ export class RoomManager {
     clearInterval(this.tickHandle);
     clearInterval(this.pingHandle);
     for (const room of this.rooms.values()) {
+      this.disposePlazaSim(room);
       if (room.simulation) {
         room.simulation.dispose();
         room.simulation = null;

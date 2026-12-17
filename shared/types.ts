@@ -23,7 +23,11 @@ export type MapId =
   | 'pirate'
   | 'blackhole'
   | 'candy_factory'
-  | 'ice_rink';
+  | 'ice_rink'
+  | 'gauntlet'
+  | 'sky_tower'
+  | 'plaza'
+  | 'custom';
 
 export type MapChoice = MapId | 'random';
 
@@ -61,9 +65,27 @@ export type FighterAction =
   | 'dragging'
   | 'exhausted'
   | 'anchored'
+  | 'ultimate'
+  | 'reviving'
+  | 'downed'
   | 'ko'
   | 'eliminated'
   | 'celebrate';
+
+export type BossId = 'magma_rex' | 'kraken' | 'mecha_void';
+
+export type CustomMapTheme = 'ocean' | 'lava' | 'space' | 'candy' | 'ice';
+
+export type CustomMapPieceKind =
+  | 'island'
+  | 'ice'
+  | 'bridge'
+  | 'wall'
+  | 'jump_pad'
+  | 'cannon'
+  | 'anchor_pillar'
+  | 'hazard_button'
+  | 'spawn';
 
 export type SpectatorItemType = 'tomato' | 'fish' | 'banana' | 'mini_bomb';
 
@@ -127,7 +149,10 @@ export type GameMode =
   | 'party_cup'
   | 'candy_heist'
   | 'hockey'
-  | 'dojo';
+  | 'dojo'
+  | 'boss_raid'
+  | 'obstacle_race'
+  | 'plaza';
 
 export type BotDifficulty = 'chill' | 'normal' | 'chaos';
 
@@ -143,7 +168,10 @@ export type SoloMode =
   | 'party_cup'
   | 'candy_heist'
   | 'hockey'
-  | 'dojo';
+  | 'dojo'
+  | 'boss_raid'
+  | 'obstacle_race'
+  | 'plaza';
 
 export type GraphicsQuality = 'high' | 'smooth' | 'ultra';
 
@@ -212,6 +240,85 @@ export interface CustomMatchRules {
   enablePoisonFog: boolean;
   enableChaos: boolean;
   enableColdSwim: boolean;
+  enableUltimates: boolean;
+}
+
+export interface BossMetadata {
+  id: BossId;
+  name: string;
+  emoji: string;
+  arenaMap: MapId;
+  maxHp: number;
+  description: string;
+  accentColor: string;
+}
+
+export interface UltimateMetadata {
+  id: AnimalId;
+  name: string;
+  emoji: string;
+  description: string;
+  color: string;
+  duration: number;
+}
+
+export interface BossTelegraphSnapshot {
+  id: string;
+  kind: 'circle' | 'laser' | 'line';
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  angle?: number;
+  length?: number;
+  progress: number;
+  danger: boolean;
+}
+
+export interface BossSnapshot {
+  id: BossId;
+  name: string;
+  x: number;
+  y: number;
+  z: number;
+  facing: number;
+  hp: number;
+  maxHp: number;
+  phase: 1 | 2 | 3;
+  action: 'idle' | 'telegraph' | 'slam' | 'laser' | 'roar' | 'stunned' | 'defeated';
+  actionTimer: number;
+  stunnedTimer: number;
+  telegraphs: BossTelegraphSnapshot[];
+}
+
+export interface DestructibleTileSnapshot {
+  id: string;
+  floor: number;
+  x: number;
+  y: number;
+  z: number;
+  wx: number;
+  wz: number;
+  hp: number;
+  maxHp: number;
+  broken: boolean;
+  glass?: boolean;
+}
+
+export interface CustomMapPiece {
+  id: string;
+  kind: CustomMapPieceKind;
+  x: number;
+  y: number;
+  z: number;
+  rotY?: number;
+}
+
+export interface CustomMapDefinition {
+  id: string;
+  name: string;
+  theme: CustomMapTheme;
+  pieces: CustomMapPiece[];
 }
 
 export interface PublicRoomInfo {
@@ -310,6 +417,7 @@ export interface PlayerInput {
   headbutt: boolean;
   dodge?: boolean;
   guard?: boolean;
+  ult?: boolean;
   emote?: EmoteType | null;
   spectatorItem?: SpectatorItemType;
   seq?: number;
@@ -341,6 +449,8 @@ export interface MatchConfig {
   gameMode?: GameMode;
   customRules?: CustomMatchRules;
   localCoop?: boolean;
+  bossId?: BossId;
+  customMap?: CustomMapDefinition | null;
 }
 
 export interface FighterSnapshot {
@@ -407,6 +517,11 @@ export interface FighterSnapshot {
   grabPart?: 'head' | 'body' | 'foot' | null;
   climbing?: boolean;
   anchoredPropId?: string | null;
+  ultCharge?: number;
+  ultActiveTimer?: number;
+  downedTimer?: number;
+  reviveProgress?: number;
+  raceProgress?: number;
 }
 
 export interface WeaponSnapshot {
@@ -508,6 +623,38 @@ export type HazardSnapshot =
       lastGoalTeam: TeamId | null;
       goalFlashTimer: number;
       warning: string | null;
+    }
+  | {
+      map: 'gauntlet';
+      time: number;
+      sweeperAngle1: number;
+      sweeperAngle2: number;
+      hammerAngle1: number;
+      hammerAngle2: number;
+      beltOffset: number;
+      warning: string | null;
+    }
+  | {
+      map: 'sky_tower';
+      time: number;
+      remainingFloor3: number;
+      remainingFloor2: number;
+      remainingFloor1: number;
+      warning: string | null;
+    }
+  | {
+      map: 'plaza';
+      time: number;
+      padVotes: Array<{ map: MapId; count: number; x: number; z: number }>;
+      gachaTriggeredBy?: string | null;
+      warning: string | null;
+    }
+  | {
+      map: 'custom';
+      time: number;
+      theme: CustomMapTheme;
+      name: string;
+      warning: string | null;
     };
 
 export type GameEventType =
@@ -553,7 +700,17 @@ export type GameEventType =
   | 'blackholePull'
   | 'exhausted'
   | 'swimSplash'
-  | 'mapVoteWin';
+  | 'mapVoteWin'
+  | 'ultimate'
+  | 'bossHit'
+  | 'bossPhase'
+  | 'bossDefeat'
+  | 'revive'
+  | 'tileBreak'
+  | 'glassBreak'
+  | 'raceCheckpoint'
+  | 'raceFinish'
+  | 'plazaGacha';
 
 export interface GameEvent {
   id: string;
@@ -579,7 +736,9 @@ export interface ProjectileSnapshot {
     | 'cannonball'
     | 'sticky_bomb'
     | 'slippery_fish'
-    | 'mini_bomb';
+    | 'mini_bomb'
+    | 'boss_orb'
+    | 'egg_bomb';
   ownerId: string;
   x: number;
   y: number;
@@ -718,6 +877,10 @@ export interface GameSnapshot {
   isReplay?: boolean;
   replaySpeed?: number;
   replayFocusId?: string | null;
+  boss?: BossSnapshot | null;
+  destructibleTiles?: DestructibleTileSnapshot[];
+  customMap?: CustomMapDefinition | null;
+  isPlaza?: boolean;
 }
 
 export interface LobbyPlayer {
@@ -744,6 +907,8 @@ export interface LobbySettings {
   botDifficulty?: BotDifficulty;
   gameMode?: GameMode;
   customRules?: CustomMatchRules;
+  bossId?: BossId;
+  customMap?: CustomMapDefinition | null;
 }
 
 export interface LobbyState {
@@ -803,7 +968,9 @@ export type ClientMessage =
   | { type: 'rtc_ready'; ready: boolean }
   | { type: 'p2p_match_ended' }
   | { type: 'vote_map'; map: MapId }
-  | { type: 'dojo_spawn_weapon'; weapon: WeaponType };
+  | { type: 'dojo_spawn_weapon'; weapon: WeaponType }
+  | { type: 'set_custom_map'; customMap: CustomMapDefinition | null }
+  | { type: 'plaza_interact' };
 
 export type ServerMessage =
   | { type: 'room_joined'; roomCode: string; playerId: string; lobby: LobbyState }

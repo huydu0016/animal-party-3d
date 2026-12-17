@@ -3,10 +3,21 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
-import { ANIMAL_IDS, DEFAULT_INPUT, MAP_IDS, PHYSICS, WEAPON_TYPES } from '../shared/constants';
+import {
+  ANIMAL_IDS,
+  BOSSES,
+  DEFAULT_CUSTOM_RULES,
+  DEFAULT_INPUT,
+  MAP_IDS,
+  PHYSICS,
+  ULTIMATES,
+  WEAPON_TYPES,
+} from '../shared/constants';
 import { GameSimulation } from '../shared/simulation/GameSimulation';
 import type {
+  BossId,
   ClientMessage,
+  CustomMapDefinition,
   FighterSnapshot,
   GameEventType,
   GameSnapshot,
@@ -368,6 +379,8 @@ function verifyMapSimulation(mapId: MapId): void {
   let sawPirateWave = false;
   let sawBlackholePull = false;
   let sawCandyBelt = false;
+  let sawGauntletActive = false;
+  let sawSkyTowerTiles = false;
   let sawElimination = false;
 
   // First 600 ticks: required baseline check with scripted player inputs + 5 bots
@@ -434,6 +447,12 @@ function verifyMapSimulation(mapId: MapId): void {
       if (snap.hazard.phase === 'sucking' && snap.hazard.pullStrength > 0.2) sawBlackholePull = true;
     } else if (snap.hazard.map === 'candy_factory') {
       if (Math.abs(snap.hazard.beltOffset) > 0.1) sawCandyBelt = true;
+    } else if (snap.hazard.map === 'gauntlet') {
+      if (Math.abs(snap.hazard.sweeperAngle1) > 0.1 && Math.abs(snap.hazard.beltOffset) > 0.05) {
+        sawGauntletActive = true;
+      }
+    } else if (snap.hazard.map === 'sky_tower') {
+      if ((snap.destructibleTiles?.length ?? 0) === 27) sawSkyTowerTiles = true;
     }
 
     if (tick === 599) {
@@ -553,6 +572,26 @@ function verifyMapSimulation(mapId: MapId): void {
     hazardSim.dispose();
   }
 
+  if (mapId === 'blackhole' && !sawBlackholePull) {
+    const hazardSim = new GameSimulation({
+      map: 'blackhole',
+      targetScore: 3,
+      roster: makeRoster(2, 0),
+    });
+    for (let t = 0; t < 1200; t++) {
+      hazardSim.setInput('human_1', makeInput());
+      hazardSim.setInput('human_2', makeInput());
+      hazardSim.step(PHYSICS.FIXED_DT);
+      const hSnap = hazardSim.flushSnapshot();
+      assertFiniteSnapshot(hSnap, 'blackhole-hazard');
+      if (hSnap.hazard.map === 'blackhole' && hSnap.hazard.phase === 'sucking' && hSnap.hazard.pullStrength > 0.2) {
+        sawBlackholePull = true;
+        break;
+      }
+    }
+    hazardSim.dispose();
+  }
+
   if (mapId === 'submarine') {
     assert.ok(sawWaterRise, 'submarine: waterLevel should rise');
   } else if (mapId === 'iceberg') {
@@ -575,6 +614,10 @@ function verifyMapSimulation(mapId: MapId): void {
     assert.ok(sawBlackholePull, 'blackhole: sucking phase should activate pullStrength > 0');
   } else if (mapId === 'candy_factory') {
     assert.ok(sawCandyBelt, 'candy_factory: beltOffset should scroll continuously');
+  } else if (mapId === 'gauntlet') {
+    assert.ok(sawGauntletActive, 'gauntlet: sweepers and conveyor belt should animate');
+  } else if (mapId === 'sky_tower') {
+    assert.ok(sawSkyTowerTiles, 'sky_tower: must expose 27 destructible tiles across 3 floors');
   } else if (mapId === 'ice_rink') {
     const lastSnap = sim.getSnapshot();
     assert.equal(lastSnap.hazard.map, 'ice_rink', 'ice_rink: hazard map must be ice_rink');
@@ -1715,6 +1758,7 @@ function verifyWave3BFeatures(): void {
     roster: crRoster,
     gameMode: 'brawl',
     customRules: {
+      ...DEFAULT_CUSTOM_RULES,
       oneHitKo: true,
       knockbackMult: 2,
       gravityPreset: 'low',
@@ -1752,6 +1796,7 @@ function verifyWave3BFeatures(): void {
     roster: makeRoster(2, 0),
     gameMode: 'brawl',
     customRules: {
+      ...DEFAULT_CUSTOM_RULES,
       oneHitKo: false,
       knockbackMult: 1,
       gravityPreset: 'normal',
@@ -1799,6 +1844,7 @@ function verifyWave3BFeatures(): void {
     ],
     gameMode: 'brawl',
     customRules: {
+      ...DEFAULT_CUSTOM_RULES,
       oneHitKo: true,
       knockbackMult: 2,
       gravityPreset: 'normal',
@@ -2015,6 +2061,625 @@ function verifyWave3BFeatures(): void {
 
   console.log(
     '   ✓ Wave 3B (customRules, dojo + dummies + spawnDojoWeapon, localCoop, telemetry & cosmetics) verified.',
+  );
+}
+
+function verifyWave4BSeason2(): void {
+  console.log('2g. Verifying Wave 4B Season 2.0 (3 Bosses, Parry boss_orb, Revive, 12 Ultimates, Gauntlet Race, Sky Tower, Custom Map)...');
+
+  // A. Boss 1: magma_rex + teammate downed + grab revive + bossHit
+  const rexSim = new GameSimulation({
+    map: 'volcano',
+    targetScore: 1,
+    gameMode: 'boss_raid',
+    bossId: 'magma_rex',
+    roster: [
+      { id: 'h1', name: 'Healer', animal: 'corgi', isBot: false, color: '#ff595e' },
+      { id: 'h2', name: 'Tank', animal: 'panda', isBot: false, color: '#1982c4' },
+    ],
+    customRules: {
+      ...DEFAULT_CUSTOM_RULES,
+      weaponRate: 'off',
+      enableChaos: false,
+      enablePoisonFog: false,
+      enableColdSwim: false,
+    },
+  });
+  const rexInit = rexSim.getSnapshot();
+  assert.equal(rexInit.map, 'volcano');
+  assert.equal(rexInit.boss?.id, 'magma_rex');
+  assert.equal(rexInit.boss?.maxHp, BOSSES.magma_rex.maxHp);
+
+  let sawBossHit = false;
+  let sawDowned = false;
+  let sawRevive = false;
+  for (let i = 0; i < 2400; i++) {
+    const cur = rexSim.getSnapshot();
+    const h1 = cur.fighters.find((f) => f.id === 'h1')!;
+    const h2 = cur.fighters.find((f) => f.id === 'h2')!;
+    const b = cur.boss!;
+
+    if (h2.action === 'downed') {
+      sawDowned = true;
+      const dx = h2.x - h1.x;
+      const dz = h2.z - h1.z;
+      const d = Math.hypot(dx, dz) || 1;
+      const dy = h2.y - h1.y;
+      const r1 = Math.hypot(h1.x, h1.z);
+      const canGrabRevive = Math.abs(dy) <= 0.65 && d <= 1.85;
+      rexSim.setInput(
+        'h1',
+        makeInput({
+          moveX: canGrabRevive ? 0 : dx / d,
+          moveZ: canGrabRevive ? 0 : dz / d,
+          sprint: !canGrabRevive && d > 2.2,
+          jump: !canGrabRevive && (dy > 0.35 || (r1 < 4.6 && r1 > 3.1 && h1.y < 1.2)) && i % 14 === 0,
+          grab: canGrabRevive,
+        }),
+      );
+      rexSim.setInput('h2', makeInput());
+    } else {
+      // h2 stays close to boss center (0, 0) so slams never knock h2 off octagon edge
+      const d2b = Math.hypot(b.x - h2.x, b.z - h2.z) || 1;
+      rexSim.setInput(
+        'h2',
+        makeInput({
+          moveX: d2b > 1.2 ? (b.x - h2.x) / d2b : 0,
+          moveZ: d2b > 1.2 ? (b.z - h2.z) / d2b : 0,
+          jump: d2b > 2.6 && d2b < 4.8 && h2.y < 1.25 && i % 16 === 0,
+        }),
+      );
+      if (!sawBossHit) {
+        const d1b = Math.hypot(b.x - h1.x, b.z - h1.z) || 1;
+        rexSim.setInput(
+          'h1',
+          makeInput({
+            moveX: d1b > 2.4 ? (b.x - h1.x) / d1b : 0,
+            moveZ: d1b > 2.4 ? (b.z - h1.z) / d1b : 0,
+            jump: d1b > 2.6 && d1b < 4.8 && h1.y < 1.25 && i % 16 === 0,
+            punch: d1b <= 4.3 && i % 10 === 0,
+          }),
+        );
+      } else {
+        // Kite near altar edge (-5.6, 0) cleanly away from roar/slam while h2 takes boss telegraphs
+        const dxOut = -5.6 - h1.x;
+        const dzOut = 0 - h1.z;
+        const dOut = Math.hypot(dxOut, dzOut) || 1;
+        rexSim.setInput(
+          'h1',
+          makeInput({
+            moveX: dOut > 0.8 ? dxOut / dOut : 0,
+            moveZ: dOut > 0.8 ? dzOut / dOut : 0,
+          }),
+        );
+      }
+    }
+
+    rexSim.step(PHYSICS.FIXED_DT);
+    const evSnap = rexSim.flushSnapshot();
+    assertFiniteSnapshot(evSnap, `rex@${i}`);
+    for (const ev of evSnap.events) {
+      if (ev.type === 'bossHit') sawBossHit = true;
+      if (ev.type === 'revive') sawRevive = true;
+    }
+    if (sawBossHit && sawDowned && sawRevive) break;
+  }
+  assert.ok(sawBossHit, 'magma_rex: expected bossHit event');
+  assert.ok(sawDowned, 'magma_rex: expected teammate to enter downed state from boss hits');
+  assert.ok(sawRevive, 'magma_rex: expected teammate grab revive event');
+  assert.ok((rexSim.getSnapshot().boss?.hp ?? BOSSES.magma_rex.maxHp) < BOSSES.magma_rex.maxHp);
+  rexSim.dispose();
+
+  // B. Boss 2: kraken on pirate + cannonball stun
+  const krakenSim = new GameSimulation({
+    map: 'pirate',
+    targetScore: 1,
+    gameMode: 'boss_raid',
+    bossId: 'kraken',
+    roster: [
+      { id: 'h1', name: 'Gunner', animal: 'fox', isBot: false, color: '#ff595e' },
+      { id: 'h2', name: 'Mate', animal: 'otter', isBot: false, color: '#8ac926' },
+    ],
+    customRules: {
+      ...DEFAULT_CUSTOM_RULES,
+      weaponRate: 'off',
+      enableChaos: false,
+      enablePoisonFog: false,
+    },
+  });
+  assert.equal(krakenSim.getSnapshot().map, 'pirate');
+  assert.equal(krakenSim.getSnapshot().boss?.id, 'kraken');
+  let sawCannonFire = false;
+  let sawKrakenStun = false;
+  for (let i = 0; i < 420; i++) {
+    const cur = krakenSim.getSnapshot();
+    const h1 = cur.fighters.find((f) => f.id === 'h1')!;
+    const cannon = cur.mapProps?.find((p) => p.kind === 'cannon');
+    if (cannon) {
+      const dx = cannon.x - h1.x;
+      const dz = cannon.z - h1.z;
+      const d = Math.hypot(dx, dz) || 1;
+      krakenSim.setInput(
+        'h1',
+        makeInput({
+          moveX: d > 0.7 ? dx / d : 0,
+          moveZ: d > 0.7 ? dz / d : 0,
+          sprint: d > 1.8,
+          grab: d <= 1.45 && i % 6 === 0,
+        }),
+      );
+    }
+    krakenSim.step(PHYSICS.FIXED_DT);
+    const snap = krakenSim.flushSnapshot();
+    assertFiniteSnapshot(snap, `kraken@${i}`);
+    if (snap.events.some((e) => e.type === 'cannon')) sawCannonFire = true;
+    if (snap.boss?.action === 'stunned' && snap.boss.stunnedTimer > 1.5) {
+      sawKrakenStun = true;
+      break;
+    }
+  }
+  assert.ok(sawCannonFire, 'kraken: pirate cannon must fire');
+  assert.ok(sawKrakenStun, 'kraken: pirate cannonball must stun kraken');
+  krakenSim.dispose();
+
+  // C. Boss 3: mecha_void on blackhole + reflectable boss_orb Perfect Parry (140 dmg + 3.5s stun)
+  const voidSim = new GameSimulation({
+    map: 'blackhole',
+    targetScore: 1,
+    gameMode: 'boss_raid',
+    bossId: 'mecha_void',
+    roster: [
+      { id: 'h1', name: 'ParryAce', animal: 'cat', isBot: false, color: '#ffca3a' },
+      { id: 'h2', name: 'Wingman', animal: 'shiba', isBot: false, color: '#9b5de5' },
+    ],
+    customRules: {
+      ...DEFAULT_CUSTOM_RULES,
+      weaponRate: 'off',
+      enableChaos: false,
+      enablePoisonFog: false,
+    },
+  });
+  assert.equal(voidSim.getSnapshot().map, 'blackhole');
+  assert.equal(voidSim.getSnapshot().boss?.id, 'mecha_void');
+
+  let sawOrbSpawn = false;
+  let sawOrbReflect = false;
+  let sawVoidStun = false;
+  let voidHpBeforeReflect = BOSSES.mecha_void.maxHp;
+  let guardHold1 = 0;
+  let guardHold2 = 0;
+  let guardCd1 = 0;
+  let guardCd2 = 0;
+
+  for (let i = 0; i < 900; i++) {
+    const cur = voidSim.getSnapshot();
+    const h1 = cur.fighters.find((f) => f.id === 'h1')!;
+    const h2 = cur.fighters.find((f) => f.id === 'h2')!;
+    const orb = cur.projectiles?.find((p) => p.kind === 'boss_orb' && !p.reflected);
+    const reflectedOrb = cur.projectiles?.find((p) => p.kind === 'boss_orb' && p.reflected);
+    if (orb) sawOrbSpawn = true;
+    if (reflectedOrb) sawOrbReflect = true;
+    if (!sawOrbReflect) {
+      voidHpBeforeReflect = cur.boss?.hp ?? voidHpBeforeReflect;
+    }
+
+    if (guardCd1 > 0) guardCd1--;
+    if (guardCd2 > 0) guardCd2--;
+    if (orb) {
+      const d1 = Math.hypot(orb.x - h1.x, orb.z - h1.z);
+      const d2 = Math.hypot(orb.x - h2.x, orb.z - h2.z);
+      if (guardHold1 === 0 && guardCd1 === 0 && d1 <= 2.35) {
+        guardHold1 = 9;
+        guardCd1 = 18;
+      }
+      if (guardHold2 === 0 && guardCd2 === 0 && d2 <= 2.35) {
+        guardHold2 = 9;
+        guardCd2 = 18;
+      }
+    }
+    const guard1 = guardHold1 > 0;
+    const guard2 = guardHold2 > 0;
+    if (guardHold1 > 0) guardHold1--;
+    if (guardHold2 > 0) guardHold2--;
+
+    const targetPos = (f: FighterSnapshot, tx: number, tz: number, needGuard: boolean): PlayerInput => {
+      const dx = tx - f.x;
+      const dz = tz - f.z;
+      const d = Math.hypot(dx, dz) || 1;
+      const laserDanger = Boolean(cur.boss?.telegraphs.some((t) => t.kind === 'laser' && t.danger));
+      return makeInput({
+        moveX: !needGuard && d > 0.9 ? dx / d : 0,
+        moveZ: !needGuard && d > 0.9 ? dz / d : 0,
+        jump: !needGuard && laserDanger && i % 24 === 0,
+        guard: needGuard,
+      });
+    };
+
+    voidSim.setInput('h1', targetPos(h1, 4.4, 0, guard1));
+    voidSim.setInput('h2', targetPos(h2, -4.4, 0, guard2));
+    voidSim.step(PHYSICS.FIXED_DT);
+    const snap = voidSim.flushSnapshot();
+    assertFiniteSnapshot(snap, `void@${i}`);
+    if (snap.events.some((e) => e.type === 'parry' && e.text?.includes('PHẢN CẦU'))) {
+      sawOrbReflect = true;
+    }
+    if (sawOrbReflect && snap.boss?.action === 'stunned' && snap.boss.stunnedTimer >= 2.5) {
+      sawVoidStun = true;
+      assert.ok(
+        voidHpBeforeReflect - snap.boss.hp >= 130,
+        `Reflected boss_orb should deal ~140 dmg (dropped ${voidHpBeforeReflect - snap.boss.hp})`,
+      );
+      break;
+    }
+  }
+  assert.ok(sawOrbSpawn, 'mecha_void: expected boss_orb projectile');
+  assert.ok(sawOrbReflect, 'mecha_void: Perfect Parry must reflect boss_orb');
+  assert.ok(sawVoidStun, 'mecha_void: reflected boss_orb must stun boss');
+  voidSim.dispose();
+
+  // D1. All 12 Animal Ultimates verified cleanly in Practice Dojo (8 punches vs dummy -> +14% ultCharge each -> ult: true)
+  const ultAnimalsSeen = new Set<string>();
+  const dojoUltSim = new GameSimulation({
+    map: 'stadium',
+    targetScore: 3,
+    gameMode: 'dojo',
+    roster: [{ id: 'ult_tester', name: 'UltCorgi', animal: 'corgi', isBot: false, color: '#ff595e' }],
+    customRules: {
+      ...DEFAULT_CUSTOM_RULES,
+      weaponRate: 'off',
+      enableChaos: false,
+      enablePoisonFog: false,
+      enableUltimates: true,
+    },
+  });
+  for (const animal of ANIMAL_IDS) {
+    dojoUltSim.resetMatch({
+      roster: [{ id: 'ult_tester', name: ULTIMATES[animal].name, animal, isBot: false, color: '#ff595e' }],
+    });
+    let popped = false;
+    for (let tick = 0; tick < 960; tick++) {
+      const cur = dojoUltSim.getSnapshot();
+      const me = cur.fighters.find((f) => f.id === 'ult_tester')!;
+      const dummy =
+        cur.fighters.find((f) => f.isDummy && f.alive && f.action !== 'ko' && f.invulnTimer <= 0) ??
+        cur.fighters.find((f) => f.isDummy && f.alive && f.action !== 'ko') ??
+        cur.fighters.find((f) => f.isDummy)!;
+      const dx = (dummy?.x ?? 0) - me.x;
+      const dz = (dummy?.z ?? 0) - me.z;
+      const d = Math.hypot(dx, dz) || 1;
+      const readyUlt = (me.ultCharge ?? 0) >= 100;
+      dojoUltSim.setInput(
+        'ult_tester',
+        makeInput({
+          moveX: d > 1.15 ? dx / d : 0,
+          moveZ: d > 1.15 ? dz / d : 0,
+          sprint: d > 1.8,
+          punch: !readyUlt && d <= 1.85 && tick % 8 === 0,
+          ult: readyUlt && tick % 4 === 0,
+        }),
+      );
+      dojoUltSim.step(PHYSICS.FIXED_DT);
+      const after = dojoUltSim.flushSnapshot();
+      assertFiniteSnapshot(after, `ult_${animal}@${tick}`);
+      if (after.events.some((e) => e.type === 'ultimate' && e.actorId === 'ult_tester' && e.animal === animal)) {
+        popped = true;
+        ultAnimalsSeen.add(animal);
+      }
+      if (popped && after.fighters[0].ultActiveTimer === 0) break;
+    }
+    assert.ok(popped, `Expected animal "${animal}" to charge and trigger its Ultimate`);
+  }
+  dojoUltSim.dispose();
+  assert.equal(ultAnimalsSeen.size, 12, 'All 12 Animal Ultimates must trigger');
+
+  // D2. Boss Defeat ('bossDefeat' + match_end) with 4 fighters raiding magma_rex
+  const raidAnimals = ANIMAL_IDS.slice(0, 4);
+  const defeatSim = new GameSimulation({
+    map: 'volcano',
+    targetScore: 1,
+    gameMode: 'boss_raid',
+    bossId: 'magma_rex',
+    roster: raidAnimals.map((animal, idx) => ({
+      id: `raid_${animal}`,
+      name: ULTIMATES[animal].name,
+      animal,
+      isBot: false,
+      color: ['#ff595e', '#ffca3a', '#8ac926', '#1982c4'][idx],
+    })),
+    customRules: {
+      ...DEFAULT_CUSTOM_RULES,
+      weaponRate: 'off',
+      enableChaos: false,
+      enablePoisonFog: false,
+      enableUltimates: true,
+    },
+  });
+  let sawBossDefeat = false;
+  for (let tick = 0; tick < 2400; tick++) {
+    const cur = defeatSim.getSnapshot();
+    const b = cur.boss!;
+    for (let idx = 0; idx < raidAnimals.length; idx++) {
+      const fid = `raid_${raidAnimals[idx]}`;
+      const f = cur.fighters.find((ft) => ft.id === fid);
+      if (!f || !f.alive || f.action === 'downed') continue;
+      const ang = (idx * Math.PI * 2) / 4;
+      const tx = b.x + Math.cos(ang) * 2.25;
+      const tz = b.z + Math.sin(ang) * 2.25;
+      const dx = tx - f.x;
+      const dz = tz - f.z;
+      const dist = Math.hypot(dx, dz) || 1;
+      const bDist = Math.hypot(b.x - f.x, b.z - f.z);
+      defeatSim.setInput(
+        fid,
+        makeInput({
+          moveX: dist > 0.6 ? dx / dist : bDist > 2.4 ? (b.x - f.x) / bDist : 0,
+          moveZ: dist > 0.6 ? dz / dist : bDist > 2.4 ? (b.z - f.z) / bDist : 0,
+          jump: bDist > 2.6 && bDist < 4.8 && f.y < 1.25 && tick % 18 === idx * 2,
+          punch: bDist <= 4.4 && tick % 9 === idx % 3,
+          ult: (f.ultCharge ?? 0) >= 100,
+        }),
+      );
+    }
+    defeatSim.step(PHYSICS.FIXED_DT);
+    const after = defeatSim.flushSnapshot();
+    assertFiniteSnapshot(after, `defeat@${tick}`);
+    if (after.events.some((e) => e.type === 'bossDefeat')) sawBossDefeat = true;
+    if (sawBossDefeat && after.phase === 'match_end') break;
+  }
+  assert.ok(sawBossDefeat, 'Boss Raid must kill magma_rex and emit bossDefeat');
+  assert.equal(defeatSim.getSnapshot().phase, 'match_end', 'bossDefeat must conclude boss_raid match');
+  assert.equal(defeatSim.getSnapshot().boss?.action, 'defeated');
+  defeatSim.dispose();
+
+  // Verify enableUltimates: false disables ultCharge gain
+  const noUltSim = new GameSimulation({
+    map: 'volcano',
+    targetScore: 1,
+    gameMode: 'boss_raid',
+    bossId: 'magma_rex',
+    roster: makeRoster(2, 0),
+    customRules: {
+      ...DEFAULT_CUSTOM_RULES,
+      weaponRate: 'off',
+      enableChaos: false,
+      enablePoisonFog: false,
+      enableUltimates: false,
+    },
+  });
+  for (let i = 0; i < 180; i++) {
+    const s = noUltSim.getSnapshot();
+    const f1 = s.fighters[0];
+    const b = s.boss!;
+    const dx = b.x - f1.x;
+    const dz = b.z - f1.z;
+    const d = Math.hypot(dx, dz) || 1;
+    noUltSim.setInput(
+      f1.id,
+      makeInput({
+        moveX: d > 2.2 ? dx / d : 0,
+        moveZ: d > 2.2 ? dz / d : 0,
+        jump: d > 2.6 && d < 4.8 && f1.y < 1.25 && i % 16 === 0,
+        punch: d <= 4.3 && i % 8 === 0,
+        ult: true,
+      }),
+    );
+    noUltSim.step(PHYSICS.FIXED_DT);
+    const ev = noUltSim.flushSnapshot();
+    assert.ok(!ev.events.some((e) => e.type === 'ultimate'), 'enableUltimates: false must block Ultimates');
+    assert.equal(ev.fighters[0].ultCharge ?? 0, 0, 'enableUltimates: false must keep ultCharge at 0');
+  }
+  noUltSim.dispose();
+
+  // E. Gauntlet (obstacle_race) + glassBreak + raceCheckpoint + raceFinish
+  const raceSim = new GameSimulation({
+    map: 'gauntlet',
+    targetScore: 1,
+    gameMode: 'obstacle_race',
+    roster: [
+      { id: 'racer1', name: 'Runner', animal: 'bunny', isBot: false, color: '#ff595e' },
+      { id: 'racer2', name: 'GlassTester', animal: 'corgi', isBot: false, color: '#1982c4' },
+    ],
+    customRules: {
+      ...DEFAULT_CUSTOM_RULES,
+      weaponRate: 'off',
+      enableChaos: false,
+      enablePoisonFog: false,
+    },
+  });
+  assert.equal(raceSim.getSnapshot().map, 'gauntlet');
+  let sawGlassBreak = false;
+  let sawCheckpoint = false;
+  let sawFinish = false;
+  for (let i = 0; i < 1800; i++) {
+    const cur = raceSim.getSnapshot();
+    if (cur.phase !== 'playing') break;
+    const r1 = cur.fighters.find((f) => f.id === 'racer1')!;
+    const r2 = cur.fighters.find((f) => f.id === 'racer2')!;
+
+    // Align r1 onto next solid glass pane (strictly ahead: t.z < r1.z - 0.7) and jump gaps between rows
+    let targetX1 = 0;
+    let jumpGlass = false;
+    if (r1.z < 0 && r1.z > -22.5 && cur.destructibleTiles) {
+      const nextSolid = cur.destructibleTiles
+        .filter((t) => t.glass && !t.broken && t.maxHp > 10 && t.z < r1.z - 0.7)
+        .sort((a, b) => b.z - a.z)[0];
+      if (nextSolid) {
+        targetX1 = nextSolid.x;
+        if (r1.z < -6.8 && r1.z - nextSolid.z <= 2.95 && r1.z - nextSolid.z >= 1.5) {
+          jumpGlass = true;
+        }
+      }
+    }
+    const nearObstacleJump =
+      Math.abs(r1.z - 21.0) < 1.8 ||
+      Math.abs(r1.z - 15.0) < 1.8 ||
+      jumpGlass;
+    const edgeJump =
+      (r1.z <= 27.7 && r1.z >= 26.8) ||
+      (r1.z <= 11.7 && r1.z >= 10.8) ||
+      (r1.z <= -4.65 && r1.z >= -5.6) ||
+      (r1.z <= -29.3 && r1.z >= -30.5);
+    const dx1 = targetX1 - r1.x;
+    raceSim.setInput(
+      'racer1',
+      makeInput({
+        moveX: Math.abs(dx1) > 0.2 ? Math.sign(dx1) * 0.9 : 0,
+        moveZ: -1,
+        sprint: r1.stamina > 22 && !r1.exhausted,
+        jump: r1.grounded && (edgeJump || nearObstacleJump),
+      }),
+    );
+
+    // Steer r2 onto the nearest fragile glass pane (managing stamina cleanly so r2 never hits exhaustion)
+    if (!sawGlassBreak && cur.destructibleTiles) {
+      const fragile = cur.destructibleTiles
+        .filter((t) => t.glass && !t.broken && t.maxHp === 1)
+        .sort((a, b) => b.z - a.z)[0];
+      if (fragile) {
+        const dx2 = fragile.x - r2.x;
+        const dz2 = fragile.z - r2.z;
+        const d2 = Math.hypot(dx2, dz2) || 1;
+        const gapJump2 =
+          (r2.z <= 27.7 && r2.z >= 26.8) ||
+          (r2.z <= 11.7 && r2.z >= 10.8) ||
+          (r2.z <= -4.65 && r2.z >= -5.6) ||
+          Math.abs(r2.z - 21.0) < 1.8 ||
+          Math.abs(r2.z - 15.0) < 1.8;
+        raceSim.setInput(
+          'racer2',
+          makeInput({
+            moveX: dx2 / d2,
+            moveZ: dz2 / d2,
+            sprint: r2.stamina > 22 && !r2.exhausted,
+            jump: r2.grounded && gapJump2,
+          }),
+        );
+      }
+    } else {
+      raceSim.setInput('racer2', makeInput());
+    }
+
+    raceSim.step(PHYSICS.FIXED_DT);
+    const snap = raceSim.flushSnapshot();
+    assertFiniteSnapshot(snap, `gauntlet@${i}`);
+    for (const ev of snap.events) {
+      if (ev.type === 'glassBreak') sawGlassBreak = true;
+      if (ev.type === 'raceCheckpoint') sawCheckpoint = true;
+      if (ev.type === 'raceFinish') sawFinish = true;
+    }
+    if (sawGlassBreak && sawCheckpoint && sawFinish) break;
+  }
+  const r1End = raceSim.getSnapshot().fighters.find((f) => f.id === 'racer1')!;
+  assert.ok(sawGlassBreak, 'gauntlet: expected glassBreak event on fragile glass pane');
+  assert.ok(sawCheckpoint, 'gauntlet: expected raceCheckpoint events');
+  assert.ok(
+    sawFinish,
+    `gauntlet: expected raceFinish event at finish arch (r1 at x=${r1End.x},y=${r1End.y},z=${r1End.z},prog=${r1End.raceProgress},alive=${r1End.alive})`,
+  );
+  raceSim.dispose();
+
+  // F. Sky Tower: 27 destructible tiles & tileBreak
+  const towerSim = new GameSimulation({
+    map: 'sky_tower',
+    targetScore: 2,
+    gameMode: 'brawl',
+    roster: makeRoster(2, 2),
+    customRules: {
+      ...DEFAULT_CUSTOM_RULES,
+      weaponRate: 'off',
+      enableChaos: false,
+      enablePoisonFog: false,
+    },
+  });
+  const towerInit = towerSim.getSnapshot();
+  assert.equal(towerInit.destructibleTiles?.length, 27);
+  let sawTileBreak = false;
+  for (let i = 0; i < 420; i++) {
+    const f = towerSim.getSnapshot().fighters[0];
+    const d = Math.hypot(f.x, f.z) || 1;
+    towerSim.setInput(
+      f.id,
+      makeInput({
+        moveX: d > 0.6 ? -f.x / d : 0,
+        moveZ: d > 0.6 ? -f.z / d : 0,
+        dropkick: i % 40 === 10,
+      }),
+    );
+    towerSim.step(PHYSICS.FIXED_DT);
+    const s = towerSim.flushSnapshot();
+    assertFiniteSnapshot(s, `sky_tower@${i}`);
+    if (s.events.some((e) => e.type === 'tileBreak')) {
+      sawTileBreak = true;
+      assert.ok((s.destructibleTiles?.filter((t) => t.broken).length ?? 0) >= 1);
+      break;
+    }
+  }
+  assert.ok(sawTileBreak, 'sky_tower: standing/fighting must break destructible floor tiles');
+  towerSim.dispose();
+
+  // G. Custom Map Definition: colliders, spawn, jump_pad, cannon
+  const testCustomMap: CustomMapDefinition = {
+    id: 'verify_custom_1',
+    name: 'Trạm Vũ Trụ',
+    theme: 'space',
+    pieces: [
+      { id: 'c_isl', kind: 'island', x: 0, y: 0, z: 0 },
+      { id: 'c_ice', kind: 'ice', x: 5.5, y: 0, z: 0 },
+      { id: 'c_pad', kind: 'jump_pad', x: 0, y: 0, z: 2.2 },
+      { id: 'c_can', kind: 'cannon', x: -3.2, y: 0, z: 0, rotY: Math.PI / 2 },
+      { id: 'c_sp1', kind: 'spawn', x: 0, y: 0.8, z: -2.0 },
+    ],
+  };
+  const customSim = new GameSimulation({
+    map: 'custom',
+    targetScore: 2,
+    gameMode: 'brawl',
+    customMap: testCustomMap,
+    roster: makeRoster(2, 0),
+    customRules: {
+      ...DEFAULT_CUSTOM_RULES,
+      weaponRate: 'off',
+      enableChaos: false,
+      enablePoisonFog: false,
+    },
+  });
+  const cInit = customSim.getSnapshot();
+  assert.equal(cInit.map, 'custom');
+  assert.equal(cInit.hazard.map, 'custom');
+  if (cInit.hazard.map === 'custom') {
+    assert.equal(cInit.hazard.theme, 'space');
+  }
+  assert.equal(cInit.customMap?.id, 'verify_custom_1');
+  let sawCustomJumpPad = false;
+  let sawCustomCannon = false;
+  for (let i = 0; i < 360; i++) {
+    const s = customSim.getSnapshot();
+    const f1 = s.fighters[0];
+    const target = !sawCustomJumpPad ? { x: 0, z: 2.2 } : { x: -3.2, z: 0 };
+    const dx = target.x - f1.x;
+    const dz = target.z - f1.z;
+    const d = Math.hypot(dx, dz) || 1;
+    customSim.setInput(
+      f1.id,
+      makeInput({
+        moveX: d > 0.45 ? dx / d : 0,
+        moveZ: d > 0.45 ? dz / d : 0,
+        grab: sawCustomJumpPad && d <= 1.4 && i % 6 === 0,
+      }),
+    );
+    customSim.step(PHYSICS.FIXED_DT);
+    const evSnap = customSim.flushSnapshot();
+    assertFiniteSnapshot(evSnap, `custom@${i}`);
+    if (evSnap.events.some((e) => e.type === 'jumpPad')) sawCustomJumpPad = true;
+    if (evSnap.events.some((e) => e.type === 'cannon')) sawCustomCannon = true;
+    if (sawCustomJumpPad && sawCustomCannon) break;
+  }
+  assert.ok(sawCustomJumpPad, 'custom map: jump_pad piece must launch fighter');
+  assert.ok(sawCustomCannon, 'custom map: cannon piece must fire cannonball');
+  customSim.dispose();
+
+  console.log(
+    '   ✓ Wave 4B Season 2.0 (3 Bosses, Perfect Parry boss_orb, Revive, 12 Ultimates, Gauntlet Race, Sky Tower, Custom Map) verified.',
   );
 }
 
@@ -2248,8 +2913,8 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
     // Start match
     client1.send({ type: 'start_game' });
     const [firstSnapMsg1, firstSnapMsg2] = await Promise.all([
-      client1.waitFor((m) => m.type === 'game_snapshot'),
-      client2.waitFor((m) => m.type === 'game_snapshot'),
+      client1.waitFor((m) => m.type === 'game_snapshot' && !m.snapshot.isPlaza),
+      client2.waitFor((m) => m.type === 'game_snapshot' && !m.snapshot.isPlaza),
     ]);
     assert.equal(firstSnapMsg1.type, 'game_snapshot');
     assert.equal(firstSnapMsg2.type, 'game_snapshot');
@@ -2328,11 +2993,13 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
       await delay(40);
     }
 
-    assert.ok(client1.snapshots.length >= 10, `Expected c1 to receive >=10 snapshots, got ${client1.snapshots.length}`);
-    assert.ok(client2.snapshots.length >= 10, `Expected c2 to receive >=10 snapshots, got ${client2.snapshots.length}`);
+    const matchSnaps1 = client1.snapshots.filter((s) => !s.isPlaza && s.map === 'iceberg');
+    const matchSnaps2 = client2.snapshots.filter((s) => !s.isPlaza && s.map === 'iceberg');
+    assert.ok(matchSnaps1.length >= 10, `Expected c1 to receive >=10 snapshots, got ${matchSnaps1.length}`);
+    assert.ok(matchSnaps2.length >= 10, `Expected c2 to receive >=10 snapshots, got ${matchSnaps2.length}`);
 
-    const latest1 = client1.snapshots[client1.snapshots.length - 1];
-    const latest2 = client2.snapshots[client2.snapshots.length - 1];
+    const latest1 = matchSnaps1[matchSnaps1.length - 1];
+    const latest2 = matchSnaps2[matchSnaps2.length - 1];
     assertFiniteSnapshot(latest1, 'ws-c1-latest');
     assertFiniteSnapshot(latest2, 'ws-c2-latest');
 
@@ -2369,7 +3036,7 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
     assert.ok((p2Latest.lastInputSeq ?? 0) >= 1, `Expected player 2 lastInputSeq >= 1, got ${p2Latest.lastInputSeq}`);
 
     console.log(
-      `   ✓ Server /api/lan-info, room ${roomCode}, ping/pong, 2-decimal rounded 40Hz snapshots (${client1.snapshots.length}/${client2.snapshots.length}) verified.`
+      `   ✓ Server /api/lan-info, room ${roomCode}, ping/pong, 2-decimal rounded 40Hz snapshots (${matchSnaps1.length}/${matchSnaps2.length}) verified.`
     );
 
     // 4) Verify WebRTC P2P signaling relay, rtc_ready, and p2p_start
@@ -2444,7 +3111,7 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
           m.lobby.settings.targetScore === 1,
       );
       p2pHost.send({ type: 'start_game', mode: 'server' });
-      await p2pHost.waitFor((m) => m.type === 'game_snapshot' && m.snapshot.map === 'iceberg');
+      await p2pHost.waitFor((m) => m.type === 'game_snapshot' && !m.snapshot.isPlaza && m.snapshot.map === 'iceberg');
 
       // Walk guest off iceberg deck into cold water until eliminated -> host wins match -> photoSnap -> mapVote
       for (let tick = 0; tick < 180; tick++) {
@@ -2453,14 +3120,14 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
           input: makeInput({ moveX: 0, moveZ: 1, sprint: true, seq: tick + 1 }),
         });
         const mvFound = p2pHost.messages.find(
-          (m) => m.type === 'game_snapshot' && m.snapshot.phase === 'match_end' && m.snapshot.mapVote,
+          (m) => m.type === 'game_snapshot' && !m.snapshot.isPlaza && m.snapshot.phase === 'match_end' && m.snapshot.mapVote,
         );
         if (mvFound) break;
         await delay(50);
       }
 
       const voteReadyMsg = await p2pHost.waitFor(
-        (m) => m.type === 'game_snapshot' && m.snapshot.phase === 'match_end' && Boolean(m.snapshot.mapVote),
+        (m) => m.type === 'game_snapshot' && !m.snapshot.isPlaza && m.snapshot.phase === 'match_end' && Boolean(m.snapshot.mapVote),
         12000,
       );
       assert.equal(voteReadyMsg.type, 'game_snapshot');
@@ -2481,6 +3148,7 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
       const rematchedSnap = await p2pHost.waitFor(
         (m) =>
           m.type === 'game_snapshot' &&
+          !m.snapshot.isPlaza &&
           m.snapshot.phase === 'playing' &&
           m.snapshot.map === chosenMap,
         10000,
@@ -2611,13 +3279,13 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
           });
         }
         const m1End = qHost.messages.find(
-          (m) => m.type === 'game_snapshot' && m.snapshot.phase === 'match_end',
+          (m) => m.type === 'game_snapshot' && !m.snapshot.isPlaza && m.snapshot.phase === 'match_end',
         );
         if (m1End) break;
         await delay(50);
       }
       const m1EndMsg = await qHost.waitFor(
-        (m) => m.type === 'game_snapshot' && m.snapshot.phase === 'match_end',
+        (m) => m.type === 'game_snapshot' && !m.snapshot.isPlaza && m.snapshot.phase === 'match_end',
         10000,
       );
       assert.equal(m1EndMsg.type, 'game_snapshot');
@@ -2637,6 +3305,7 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
         (m) =>
           qHost.messages.indexOf(m) >= prePlayAgainIdx &&
           m.type === 'game_snapshot' &&
+          !m.snapshot.isPlaza &&
           m.snapshot.phase === 'playing' &&
           m.snapshot.fighters.some((f) => f.id === q7Id),
       );
@@ -2664,7 +3333,7 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
           }
         }
         const m2End = qHost.messages.slice(m2StartIdx).find(
-          (m) => m.type === 'game_snapshot' && m.snapshot.phase === 'match_end',
+          (m) => m.type === 'game_snapshot' && !m.snapshot.isPlaza && m.snapshot.phase === 'match_end',
         );
         if (m2End) break;
         await delay(50);
@@ -2673,6 +3342,7 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
         (m) =>
           qHost.messages.indexOf(m) >= m2StartIdx &&
           m.type === 'game_snapshot' &&
+          !m.snapshot.isPlaza &&
           m.snapshot.phase === 'match_end',
         10000,
       );
@@ -2712,6 +3382,127 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
       console.log(
         '   ✓ WS 7-player Spectator Queue, fair rotation, spectator bomb, sessionLeaderboard, onFireStreak, GET /api/rooms & dojo_spawn_weapon verified.',
       );
+
+      // 7) Verify Season 2.0 WS Live Lobby Plaza (isPlaza: true, plaza_interact, vote pad -> settings.map) & set_custom_map
+      const plazaHost = new WsTestClient('ws://127.0.0.1:3456/ws');
+      const plazaGuest = new WsTestClient('ws://127.0.0.1:3456/ws');
+      await Promise.all([plazaHost.open(), plazaGuest.open()]);
+      try {
+        plazaHost.send({ type: 'create_room', name: 'PlazaHost', animal: 'otter' });
+        const pj1 = await plazaHost.waitFor((m) => m.type === 'room_joined');
+        assert.equal(pj1.type, 'room_joined');
+        const initialPlazaMsg = await plazaHost.waitFor(
+          (m) => m.type === 'game_snapshot' && m.snapshot.isPlaza === true,
+        );
+        assert.equal(initialPlazaMsg.type, 'game_snapshot');
+        assert.equal(initialPlazaMsg.snapshot.map, 'plaza');
+        assert.equal(initialPlazaMsg.snapshot.hazard.map, 'plaza');
+
+        plazaGuest.send({ type: 'join_room', roomCode: pj1.roomCode, name: 'PlazaGuest', animal: 'dino' });
+        await plazaGuest.waitFor((m) => m.type === 'room_joined');
+        const joinedPlazaSnap = await plazaHost.waitFor(
+          (m) =>
+            m.type === 'game_snapshot' &&
+            m.snapshot.isPlaza === true &&
+            m.snapshot.fighters.length === 2,
+        );
+        assert.equal(joinedPlazaSnap.type, 'game_snapshot');
+
+        // Walk PlazaHost to Gacha Kiosk at (0, 0, 5.5) and send plaza_interact -> expect plazaGacha event
+        for (let tick = 0; tick < 60; tick++) {
+          const latestP = plazaHost.snapshots.filter((s) => s.isPlaza).at(-1);
+          const fHost = latestP?.fighters.find((f) => f.id === plazaHost.playerId);
+          const dx = 0 - (fHost?.x ?? 0);
+          const dz = 5.5 - (fHost?.z ?? 0);
+          const d = Math.hypot(dx, dz) || 1;
+          plazaHost.send({
+            type: 'input',
+            input: makeInput({
+              moveX: d > 0.6 ? dx / d : 0,
+              moveZ: d > 0.6 ? dz / d : 0,
+              sprint: d > 1.5,
+              seq: tick + 1,
+            }),
+          });
+          if (d <= 1.2) break;
+          await delay(40);
+        }
+        plazaHost.send({ type: 'plaza_interact' });
+        const gachaSnap = await plazaGuest.waitFor(
+          (m) =>
+            m.type === 'game_snapshot' &&
+            m.snapshot.isPlaza === true &&
+            m.snapshot.events.some((e) => e.type === 'plazaGacha'),
+        );
+        assert.equal(gachaSnap.type, 'game_snapshot');
+        if (gachaSnap.snapshot.hazard.map === 'plaza') {
+          assert.equal(gachaSnap.snapshot.hazard.gachaTriggeredBy, 'PlazaHost');
+        }
+
+        // Walk both PlazaHost and PlazaGuest onto first Plaza vote pad -> majority syncs room.settings.map
+        const padTarget =
+          gachaSnap.snapshot.hazard.map === 'plaza' ? gachaSnap.snapshot.hazard.padVotes[0] : null;
+        assert.ok(padTarget, 'Expected Plaza padVotes[0]');
+        let syncedMapViaPad = false;
+        for (let tick = 0; tick < 120; tick++) {
+          const latestP = plazaHost.snapshots.filter((s) => s.isPlaza).at(-1);
+          for (const pc of [plazaHost, plazaGuest]) {
+            const pf = latestP?.fighters.find((f) => f.id === pc.playerId);
+            const dx = padTarget.x - (pf?.x ?? 0);
+            const dz = padTarget.z - (pf?.z ?? 0);
+            const d = Math.hypot(dx, dz) || 1;
+            pc.send({
+              type: 'input',
+              input: makeInput({
+                moveX: d > 0.45 ? dx / d : 0,
+                moveZ: d > 0.45 ? dz / d : 0,
+                sprint: d > 1.8,
+                seq: 200 + tick,
+              }),
+            });
+          }
+          if (plazaHost.latestLobby?.settings.map === padTarget.map) {
+            syncedMapViaPad = true;
+            break;
+          }
+          await delay(40);
+        }
+        assert.ok(syncedMapViaPad, `Expected Plaza pad majority to sync lobby settings.map to ${padTarget.map}`);
+
+        // Send set_custom_map and launch custom match
+        const customDef: CustomMapDefinition = {
+          id: 'ws_custom_1',
+          name: 'WS Đảo Lửa',
+          theme: 'lava',
+          pieces: [
+            { id: 'w1', kind: 'island', x: 0, y: 0, z: 0 },
+            { id: 'w2', kind: 'jump_pad', x: 0, y: 0, z: 2.2 },
+            { id: 'w3', kind: 'spawn', x: 0, y: 0.8, z: -2.0 },
+          ],
+        };
+        plazaHost.send({ type: 'set_custom_map', customMap: customDef });
+        await plazaGuest.waitFor(
+          (m) =>
+            m.type === 'lobby_state' &&
+            m.lobby.settings.map === 'custom' &&
+            m.lobby.settings.customMap?.id === 'ws_custom_1',
+        );
+        plazaHost.send({ type: 'update_settings', settings: { botCount: 0 } });
+        await plazaHost.waitFor((m) => m.type === 'lobby_state' && m.lobby.settings.botCount === 0);
+        plazaHost.send({ type: 'start_game', mode: 'server' });
+        const customMatchStart = await plazaGuest.waitFor(
+          (m) =>
+            m.type === 'game_snapshot' &&
+            !m.snapshot.isPlaza &&
+            m.snapshot.map === 'custom',
+        );
+        assert.equal(customMatchStart.type, 'game_snapshot');
+        assert.equal(customMatchStart.snapshot.customMap?.id, 'ws_custom_1');
+        console.log('   ✓ WS Live Lobby Plaza (plaza_interact, vote pad -> settings.map) & set_custom_map verified.');
+      } finally {
+        plazaHost.close();
+        plazaGuest.close();
+      }
     } finally {
       for (const qc of qClients) qc.close();
     }
@@ -2728,7 +3519,7 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
 
 async function main(): Promise<void> {
   assert.equal(ANIMAL_IDS.length, 12, 'Expected 12 animals in ANIMAL_IDS');
-  assert.equal(MAP_IDS.length, 11, 'Expected 11 maps in MAP_IDS');
+  assert.equal(MAP_IDS.length, 13, 'Expected 13 maps in MAP_IDS');
   assert.equal(WEAPON_TYPES.length, 13, 'Expected 13 weapon types in WEAPON_TYPES');
   verifyScriptedCombatAndWeapons();
   for (const mapId of MAP_IDS) {
@@ -2739,6 +3530,7 @@ async function main(): Promise<void> {
   verifyWave1BProCombatPropsCratesCup();
   verifyWave2BFidelity();
   verifyWave3BFeatures();
+  verifyWave4BSeason2();
   await verifyMultiplayerServerE2E();
   console.log('\nALL AUTOMATED VERIFICATION CHECKS PASSED!');
 }

@@ -2,6 +2,7 @@ import { DEFAULT_INPUT, PHYSICS } from '../../shared/constants';
 import { GameSimulation } from '../../shared/simulation/GameSimulation';
 import type {
   BotDifficulty,
+  CustomMapDefinition,
   EmoteType,
   GameSnapshot,
   MapChoice,
@@ -107,6 +108,23 @@ export class LocalGameClient implements IGameSession {
     simWithDojo.spawnDojoWeapon?.(weapon, this.localPlayerId);
   }
 
+  triggerPlazaInteract(): boolean {
+    if (this.disposed) return false;
+    const simWithPlaza = this.sim as GameSimulation & {
+      triggerPlazaInteract?: (playerId: string) => void;
+      plazaInteract?: (playerId: string) => void;
+    };
+    if (simWithPlaza.triggerPlazaInteract) {
+      simWithPlaza.triggerPlazaInteract(this.localPlayerId);
+      return true;
+    }
+    if (simWithPlaza.plazaInteract) {
+      simWithPlaza.plazaInteract(this.localPlayerId);
+      return true;
+    }
+    return false;
+  }
+
   tick(dt: number): void {
     if (this.disposed || this.paused) return;
     const clampedDt = Math.min(Math.max(dt, 0), 0.1);
@@ -137,7 +155,7 @@ export class LocalGameClient implements IGameSession {
     simWithVote.castMapVote?.(this.localPlayerId, map);
   }
 
-  requestPlayAgain(nextMap?: MapChoice): void {
+  requestPlayAgain(nextMap?: MapChoice, customMap?: CustomMapDefinition | null): void {
     if (this.disposed) return;
     this.paused = false;
     this.queuedEmote = null;
@@ -149,7 +167,14 @@ export class LocalGameClient implements IGameSession {
       elapsedSec: 0,
     };
     this.lastAttackerByTarget.clear();
-    this.sim.resetMatch(nextMap ? { map: nextMap } : undefined);
+    const overrideConfig: Partial<MatchConfig> | undefined =
+      nextMap || customMap !== undefined
+        ? {
+            ...(nextMap ? { map: nextMap } : {}),
+            ...(customMap !== undefined ? { customMap } : {}),
+          }
+        : undefined;
+    this.sim.resetMatch(overrideConfig);
     const snap = this.sim.flushSnapshot();
     this.recordStatsFromSnapshot(snap, 0);
     this.onSnapshot(snap);

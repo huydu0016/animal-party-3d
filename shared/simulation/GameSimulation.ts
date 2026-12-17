@@ -3,12 +3,17 @@ import type {
   AccessoryId,
   AccessoryLoadout,
   AnimalId,
+  BossId,
+  BossSnapshot,
+  BossTelegraphSnapshot,
   BotDifficulty,
   BotPersonality,
   CandySnapshot,
   ChaosMutatorId,
   CrateSnapshot,
+  CustomMapDefinition,
   CustomMatchRules,
+  DestructibleTileSnapshot,
   EmoteType,
   FighterAction,
   FighterSnapshot,
@@ -37,6 +42,8 @@ import type {
 } from '../types';
 import {
   ACCESSORY_IDS,
+  BOSS_IDS,
+  BOSSES,
   BOT_DIFFICULTY_IDS,
   BOT_PERSONALITY_IDS,
   CALLOUT_BUBBLES,
@@ -53,6 +60,7 @@ import {
   SKIN_IDS,
   TITLE_IDS,
   TRAIL_IDS,
+  ULTIMATES,
   WEAPON_TYPES,
   WEAPONS,
 } from '../constants';
@@ -166,7 +174,23 @@ interface FighterState {
   fallScreamCd: number;
   fogCoughCd: number;
   respawnTimer: number;
+  ultCharge: number;
+  ultActiveTimer: number;
+  ultTickCd: number;
+  ultStepCount: number;
+  ultHitIds: Set<string>;
+  downedTimer: number;
+  reviveProgress: number;
+  raceCheckpoint: number;
+  raceProgress: number;
   lastInputSeq: number;
+}
+
+interface BossInternalState extends BossSnapshot {
+  cycleIdx: number;
+  phaseClock: number;
+  pendingMode: 'circle' | 'meteors' | 'roar' | 'lines' | 'orbs' | 'laser';
+  hitCooldowns: Map<string, number>;
 }
 
 interface WeaponState {
@@ -198,7 +222,9 @@ interface ProjectileState {
     | 'cannonball'
     | 'sticky_bomb'
     | 'slippery_fish'
-    | 'mini_bomb';
+    | 'mini_bomb'
+    | 'boss_orb'
+    | 'egg_bomb';
   ownerId: string;
   x: number;
   y: number;
@@ -212,6 +238,7 @@ interface ProjectileState {
   life: number;
   attachedToId?: string;
   fuseTimer?: number;
+  reflected?: boolean;
 }
 
 interface CandyState {
@@ -302,6 +329,9 @@ export class GameSimulation {
   private spectatorMap = new Map<string, SpectatorQueueMember>();
   private matchStats = new Map<string, FighterMatchStats>();
   private customRules: CustomMatchRules = { ...DEFAULT_CUSTOM_RULES };
+  private bossState: BossInternalState | null = null;
+  private customMapDef: CustomMapDefinition | null = null;
+  private plazaVoteOptions: MapId[] = ['submarine', 'volcano', 'gauntlet'];
   private prevBlackholePhase: 'calm' | 'warning' | 'sucking' = 'calm';
   private weapons: WeaponState[] = [];
   private projectiles: ProjectileState[] = [];
@@ -370,6 +400,7 @@ export class GameSimulation {
   constructor(config: MatchConfig) {
     this.config = this.cloneConfig(config);
     this.customRules = this.resolveCustomRules();
+    this.customMapDef = this.config.customMap ?? null;
     this.botDifficulty = this.sanitizeDifficulty(this.config.botDifficulty);
     this.soloMode = this.config.soloMode ?? 'classic';
     this.effectiveGameMode = this.resolveEffectiveGameMode();
@@ -410,6 +441,13 @@ export class GameSimulation {
       gameMode: cfg.gameMode,
       customRules: cfg.customRules ? { ...DEFAULT_CUSTOM_RULES, ...cfg.customRules } : undefined,
       localCoop: cfg.localCoop,
+      bossId: cfg.bossId,
+      customMap: cfg.customMap
+        ? {
+            ...cfg.customMap,
+            pieces: cfg.customMap.pieces.map((p) => ({ ...p })),
+          }
+        : null,
     };
   }
 
@@ -424,7 +462,14 @@ export class GameSimulation {
       enablePoisonFog: r?.enablePoisonFog !== false,
       enableChaos: r?.enableChaos !== false,
       enableColdSwim: r?.enableColdSwim !== false,
+      enableUltimates: r?.enableUltimates !== false,
     };
+  }
+
+  private resolveBossId(): BossId {
+    const id = this.config.bossId;
+    if (id && BOSS_IDS.includes(id)) return id;
+    return 'magma_rex';
   }
 
   private getBaseGravityY(): number {
@@ -468,7 +513,10 @@ export class GameSimulation {
       gm === 'party_cup' ||
       gm === 'candy_heist' ||
       gm === 'hockey' ||
-      gm === 'dojo'
+      gm === 'dojo' ||
+      gm === 'boss_raid' ||
+      gm === 'obstacle_race' ||
+      gm === 'plaza'
     ) {
       return gm;
     }
@@ -479,6 +527,9 @@ export class GameSimulation {
     if (this.soloMode === 'candy_heist') return 'candy_heist';
     if (this.soloMode === 'hockey') return 'hockey';
     if (this.soloMode === 'dojo') return 'dojo';
+    if (this.soloMode === 'boss_raid') return 'boss_raid';
+    if (this.soloMode === 'obstacle_race') return 'obstacle_race';
+    if (this.soloMode === 'plaza') return 'plaza';
     return 'brawl';
   }
 
@@ -543,6 +594,18 @@ export class GameSimulation {
     }
     if (this.effectiveGameMode === 'hockey') {
       return 'ice_rink';
+    }
+    if (this.effectiveGameMode === 'boss_raid') {
+      return BOSSES[this.resolveBossId()].arenaMap;
+    }
+    if (this.effectiveGameMode === 'obstacle_race') {
+      return 'gauntlet';
+    }
+    if (this.effectiveGameMode === 'plaza') {
+      return 'plaza';
+    }
+    if (this.config.map === 'custom' || (this.customMapDef && this.config.map !== 'random')) {
+      if (this.config.map === 'custom') return 'custom';
     }
     if (this.config.map !== 'random') {
       return this.config.map;
@@ -636,15 +699,50 @@ export class GameSimulation {
     const isSoccer = roundRules === 'soccer';
     const isHockey = roundRules === 'hockey';
     const isCandyHeist = roundRules === 'candy_heist';
-    const isBallSport = isSoccer || isHockey;
-    const isTeamMode = roundRules === 'teams' || isSoccer || isHockey || isCandyHeist;
+    const isBossRaid = roundRules === 'boss_raid';
+    const isRace = roundRules === 'obstacle_race';
+    const isPlaza = roundRules === 'plaza' || this.currentMap === 'plaza';
+    const isBallSport = isSoccer || isHockey || isPlaza;
+    const isTeamMode =
+      roundRules === 'teams' || isSoccer || isHockey || isCandyHeist || isBossRaid;
+
+    this.bossState = null;
+    if (isBossRaid) {
+      const bId = this.resolveBossId();
+      const bMeta = BOSSES[bId];
+      const by = bId === 'magma_rex' ? 0.9 : bId === 'kraken' ? 0.4 : 0.6;
+      const bz = bId === 'kraken' ? 0.5 : 0;
+      this.bossState = {
+        id: bId,
+        name: bMeta.name,
+        x: 0,
+        y: by,
+        z: bz,
+        facing: 0,
+        hp: bMeta.maxHp,
+        maxHp: bMeta.maxHp,
+        phase: 1,
+        action: 'idle',
+        actionTimer: 2.0,
+        stunnedTimer: 0,
+        telegraphs: [],
+        cycleIdx: 0,
+        phaseClock: 0,
+        pendingMode: 'circle',
+        hitCooldowns: new Map<string, number>(),
+      };
+    }
 
     this.arena = buildArena(
       this.world,
       this.currentMap,
       this.fighterMaterial,
       this.weaponMaterial,
-      { isSoccerMode: isSoccer },
+      {
+        isSoccerMode: isSoccer,
+        customMap: this.currentMap === 'custom' ? this.customMapDef : null,
+        plazaVoteOptions: this.plazaVoteOptions,
+      },
     );
 
     this.mapProps = this.arena.getInitialMapProps().map((p) => ({ ...p }));
@@ -662,7 +760,7 @@ export class GameSimulation {
     this.world.addContactMaterial(this.crateContactArena);
 
     if (isBallSport) {
-      const ballRadius = isHockey ? PUCK_RADIUS : BALL_RADIUS;
+      const ballRadius = isHockey ? PUCK_RADIUS : isPlaza ? 0.72 : BALL_RADIUS;
       this.ballContactArena = new CANNON.ContactMaterial(
         this.ballMaterial,
         this.arena.arenaMaterial,
@@ -687,9 +785,9 @@ export class GameSimulation {
       this.world.addContactMaterial(this.ballContactFighter);
 
       this.ballBody = new CANNON.Body({
-        mass: isHockey ? 0.85 : 1.2,
+        mass: isHockey ? 0.85 : isPlaza ? 0.9 : 1.2,
         material: this.ballMaterial,
-        position: new CANNON.Vec3(0, isHockey ? 0.7 : 1.5, 0),
+        position: new CANNON.Vec3(0, isHockey ? 0.7 : isPlaza ? 1.1 : 1.5, isPlaza ? 1.2 : 0),
         linearDamping: isHockey ? 0.08 : 0.25,
         angularDamping: isHockey ? 0.12 : 0.35,
         collisionFilterGroup: COL_BALL,
@@ -718,7 +816,8 @@ export class GameSimulation {
     }
 
     this.phase = 'playing';
-    this.roundTimer = roundRules === 'dojo' ? 999 : mapMeta.roundDuration;
+    this.roundTimer =
+      roundRules === 'dojo' || isPlaza ? 999 : isBossRaid ? 150 : mapMeta.roundDuration;
     this.phaseTimer = 0;
     this.accumulator = 0;
     this.slowMoTimer = 0;
@@ -785,7 +884,10 @@ export class GameSimulation {
     }
 
     const botAccPool = ACCESSORY_IDS.filter((a) => a !== 'none');
-    const spawnPoints = mapMeta.spawnPoints;
+    const customSpawns =
+      this.currentMap === 'custom' ? this.arena.getCustomSpawnPoints?.() : undefined;
+    const spawnPoints =
+      customSpawns && customSpawns.length > 0 ? customSpawns : mapMeta.spawnPoints;
     const redSpawnSlots = [0, 2, 4, 1, 3, 5];
     const blueSpawnSlots = [1, 3, 5, 0, 2, 4];
     let redAssigned = 0;
@@ -798,7 +900,9 @@ export class GameSimulation {
       this.getOrCreateStats(entry.id);
 
       let team: TeamId | undefined;
-      if (isTeamMode) {
+      if (isBossRaid) {
+        team = 'blue';
+      } else if (isTeamMode) {
         if (entry.team) {
           team = entry.team;
         } else if (redTeamCount <= blueTeamCount) {
@@ -992,6 +1096,15 @@ export class GameSimulation {
         fallScreamCd: 0,
         fogCoughCd: 0,
         respawnTimer: 0,
+        ultCharge: 0,
+        ultActiveTimer: 0,
+        ultTickCd: 0,
+        ultStepCount: 0,
+        ultHitIds: new Set<string>(),
+        downedTimer: 0,
+        reviveProgress: 0,
+        raceCheckpoint: 0,
+        raceProgress: isRace ? 0 : 0,
         lastInputSeq: entry.lastInputSeq ?? 0,
       };
       this.fighters.push(fighter);
@@ -1021,7 +1134,13 @@ export class GameSimulation {
               ? `Hiệp ${this.round} — Khiêng Kẹo!`
               : roundRules === 'dojo'
                 ? '🥋 Phòng Tập Chiêu!'
-                : `Hiệp ${this.round}`;
+                : isBossRaid
+                  ? `🦖 ${BOSSES[this.resolveBossId()].name}!`
+                  : isRace
+                    ? '🏃 Đường Đua Bão Tố!'
+                    : isPlaza
+                      ? '🎡 Quảng Trường 3D!'
+                      : `Hiệp ${this.round}`;
 
     this.emitEvent('roundStart', 0, 1, 0, {
       text: roundLabel,
@@ -1042,6 +1161,7 @@ export class GameSimulation {
       headbutt: Boolean(input.headbutt),
       dodge: Boolean(input.dodge),
       guard: Boolean(input.guard),
+      ult: Boolean(input.ult),
       emote: input.emote ?? null,
       spectatorItem: input.spectatorItem,
       seq: input.seq,
@@ -1181,6 +1301,27 @@ export class GameSimulation {
         });
       }
     }
+
+    const tileBreakEvents = this.arena.stepDestructibleFloor?.(
+      this.fighters.map((f) => ({
+        id: f.id,
+        x: f.body.position.x,
+        y: f.body.position.y,
+        z: f.body.position.z,
+        alive: f.alive && f.action !== 'downed',
+        knockedOut: f.action === 'ko',
+      })),
+      dt,
+    );
+    if (tileBreakEvents && tileBreakEvents.length > 0) {
+      for (const te of tileBreakEvents) {
+        this.emitEvent(te.type, te.x, te.y, te.z, { text: te.text, intensity: 1.05 });
+      }
+    }
+
+    this.updateBoss(dt);
+    this.updatePlazaState(dt);
+    this.updateRaceProgress();
 
     // Update bot AI inputs (skip full snapshot build when zero bots are alive)
     if (this.fighters.some((f) => f.isBot && f.alive)) {
@@ -1543,8 +1684,73 @@ export class GameSimulation {
       }
     }
 
+    if (f.ultActiveTimer > 0) {
+      f.ultActiveTimer = Math.max(0, f.ultActiveTimer - dt);
+      this.updateUltimateActive(f, dt);
+    } else if (this.activeRoundRules === 'boss_raid' && this.customRules.enableUltimates !== false && !f.isDummy && f.action !== 'downed') {
+      this.addUltCharge(f, 1.5 * dt);
+    }
+
     if (input.jump && !prev.jump) {
       f.jumpBufferTimer = 0.12;
+    }
+
+    // Downed teammate state in Boss Raid
+    if (f.action === 'downed') {
+      f.guarding = false;
+      f.chargeTime = 0;
+      f.chargeRatio = 0;
+      f.downedTimer = Math.max(0, f.downedTimer - dt);
+      f.tiltX = 1.25;
+      f.tiltZ = Math.sin(this.tickSeq * 0.25) * 0.15;
+      f.spinY = 0;
+      f.body.velocity.x *= Math.exp(-8 * dt);
+      f.body.velocity.z *= Math.exp(-8 * dt);
+
+      const beingRevived = this.fighters.some(
+        (other) =>
+          other.id !== f.id &&
+          other.alive &&
+          other.action !== 'downed' &&
+          other.action !== 'ko' &&
+          other.input.grab &&
+          Math.hypot(
+            other.body.position.x - f.body.position.x,
+            other.body.position.y - f.body.position.y,
+            other.body.position.z - f.body.position.z,
+          ) <= 2.3,
+      );
+      if (beingRevived) {
+        f.reviveProgress = Math.min(1, f.reviveProgress + dt / 1.8);
+        if (f.reviveProgress >= 1) {
+          f.hp = 60;
+          f.stamina = PHYSICS.MAX_STAMINA;
+          f.action = 'idle';
+          f.downedTimer = 0;
+          f.reviveProgress = 0;
+          f.invulnTimer = 1.6;
+          f.tiltX = 0;
+          f.tiltZ = 0;
+          f.body.angularDamping = 0.95;
+          f.body.wakeUp();
+          this.emitEvent('revive', f.body.position.x, f.body.position.y + 0.8, f.body.position.z, {
+            actorId: f.id,
+            animal: f.animal,
+            text: '💚 CỨU ĐỒNG ĐỘI!',
+            intensity: 1.35,
+          });
+        }
+      } else {
+        f.reviveProgress = Math.max(0, f.reviveProgress - 0.12 * dt);
+      }
+
+      if (f.downedTimer <= 0 && f.action === 'downed') {
+        f.alive = false;
+        f.action = 'eliminated';
+        if (f.body.world) this.world.removeBody(f.body);
+        f.body.position.set(0, -50, 0);
+      }
+      return;
     }
 
     // Check KO state
@@ -2054,6 +2260,16 @@ export class GameSimulation {
     }
     const stanceSpeedMult =
       f.guarding || f.action === 'charge' ? 0.48 : 1.0;
+    const ultSpeedMult =
+      f.ultActiveTimer > 0
+        ? f.animal === 'fox'
+          ? 1.55
+          : f.animal === 'penguin' || f.animal === 'pig'
+            ? 1.45
+            : f.animal === 'corgi' || f.animal === 'cat' || f.animal === 'shiba' || f.animal === 'panda'
+              ? 1.35
+              : 1.15
+        : 1.0;
     const sprintMult = isSprinting ? PHYSICS.SPRINT_MULTIPLIER : 1.0;
     const maxMoveSpeed =
       7.4 *
@@ -2062,7 +2278,8 @@ export class GameSimulation {
       turboSpeedMult *
       exhaustedSpeedMult *
       carrySpeedMult *
-      stanceSpeedMult;
+      stanceSpeedMult *
+      ultSpeedMult;
 
     const isLowFrictionMap = this.currentMap === 'iceberg' || this.currentMap === 'ice_rink';
     if (f.action !== 'dropkick' && f.action !== 'headbutt' && f.action !== 'dodge') {
@@ -2120,6 +2337,63 @@ export class GameSimulation {
     }
     if (f.guarding || f.action === 'dodge' || f.action === 'parry') {
       return;
+    }
+
+    // Holding grab near downed ally in Boss Raid -> revive!
+    if (input.grab && this.activeRoundRules === 'boss_raid') {
+      const downedAlly = this.fighters.find(
+        (other) =>
+          other.id !== f.id &&
+          other.alive &&
+          other.action === 'downed' &&
+          Math.hypot(
+            other.body.position.x - f.body.position.x,
+            other.body.position.y - f.body.position.y,
+            other.body.position.z - f.body.position.z,
+          ) <= 2.3,
+      );
+      if (downedAlly) {
+        f.action = 'reviving';
+        f.facing = Math.atan2(
+          downedAlly.body.position.x - f.body.position.x,
+          downedAlly.body.position.z - f.body.position.z,
+        );
+        f.body.velocity.x *= 0.65;
+        f.body.velocity.z *= 0.65;
+        return;
+      }
+    }
+    if (f.action === 'reviving') {
+      f.action = 'idle';
+    }
+
+    // Animal Ultimate activation (`input.ult` at 100%)
+    if (
+      input.ult &&
+      !prev.ult &&
+      this.customRules.enableUltimates !== false &&
+      f.ultCharge >= 100 &&
+      f.ultActiveTimer <= 0 &&
+      !isCarrying &&
+      !isGrabbing &&
+      !f.grabbedById
+    ) {
+      this.activateUltimate(f);
+      return;
+    }
+
+    // Plaza Gacha kiosk quick interact with grab or punch near kiosk
+    if (
+      (this.activeRoundRules === 'plaza' || this.currentMap === 'plaza') &&
+      ((input.grab && !prev.grab) || (input.punch && !prev.punch))
+    ) {
+      const kiosk = this.arena.getPlazaGachaPos?.();
+      if (
+        kiosk &&
+        Math.hypot(f.body.position.x - kiosk.x, f.body.position.z - kiosk.z) <= kiosk.radius
+      ) {
+        if (this.triggerPlazaInteract(f.id)) return;
+      }
     }
 
     // Press/Hold grab when empty-handed or near weapon/crate/prop
@@ -2431,6 +2705,10 @@ export class GameSimulation {
       return;
     }
 
+    if (f.action === 'downed' || f.action === 'reviving') {
+      return;
+    }
+
     // Active combat hitbox windows
     if (f.action === 'punch' && f.actionTimer > 0.1 && !f.throwFollowThrough) {
       this.resolvePunchHits(f);
@@ -2440,6 +2718,18 @@ export class GameSimulation {
       this.resolveDropkickHits(f);
       // Tumble/recovery upon landing during dropkick
       if (f.grounded && !wasGrounded && f.actionTimer < 0.44) {
+        const dropTileBrks = this.arena.damageTileAt?.(
+          f.body.position.x,
+          f.body.position.y - 0.55,
+          f.body.position.z,
+          1.4,
+          35,
+        );
+        if (dropTileBrks) {
+          for (const te of dropTileBrks) {
+            this.emitEvent(te.type, te.x, te.y, te.z, { actorId: f.id, text: te.text, intensity: 1.05 });
+          }
+        }
         f.action = 'idle';
         f.actionTimer = 0;
         f.attackCooldown = Math.max(f.attackCooldown, 0.25);
@@ -2661,7 +2951,7 @@ export class GameSimulation {
       let awakeDist = 1.75;
 
       for (const other of this.fighters) {
-        if (other.id === f.id || !other.alive) continue;
+        if (other.id === f.id || !other.alive || other.action === 'downed') continue;
         const isChainCandidate =
           other.anchoredPropId !== null ||
           other.action === 'anchored' ||
@@ -3399,7 +3689,16 @@ export class GameSimulation {
         );
         this.consumeHeldWeaponUse(f);
       } else {
-        this.tryKickSoccerBall(f, range, 12, 3.8);
+        if (
+          this.bossState &&
+          this.bossState.hp > 0 &&
+          Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= range + 3.4
+        ) {
+          this.damageBoss(36 * mult, f.id, 'taser', false, 0.7);
+          this.consumeHeldWeaponUse(f);
+        } else {
+          this.tryKickSoccerBall(f, range, 12, 3.8);
+        }
       }
     }
   }
@@ -3515,6 +3814,7 @@ export class GameSimulation {
       target.actionTimer = 0.28;
       target.invulnTimer = Math.max(target.invulnTimer, 0.35);
       this.getOrCreateStats(target.id).parries += 1;
+      this.addUltCharge(target, 24);
 
       if (attacker && attacker.alive) {
         this.disarmFighter(attacker, -dirX, -dirZ);
@@ -3789,6 +4089,27 @@ export class GameSimulation {
       4.4,
     );
 
+    if (
+      this.bossState &&
+      this.bossState.hp > 0 &&
+      !f.attackHitIds.has('__boss__') &&
+      Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= range + 3.4
+    ) {
+      f.attackHitIds.add('__boss__');
+      hitAny = true;
+      const bossDmg = (wMeta ? wMeta.damage * 1.65 : isHaymaker ? 42 : 28) * chargeMult * mult;
+      this.damageBoss(bossDmg, f.id, f.weaponType ?? undefined, false, isCharged ? 1.0 : 0);
+    }
+
+    if (isCharged) {
+      const chTileBrks = this.arena.damageTileAt?.(pos.x + fx * 1.1, pos.y - 0.55, pos.z + fz * 1.1, 2.2, 48);
+      if (chTileBrks) {
+        for (const te of chTileBrks) {
+          this.emitEvent(te.type, te.x, te.y, te.z, { actorId: f.id, text: te.text, intensity: 1.05 });
+        }
+      }
+    }
+
     if (hitAny && f.weaponId && !f.swingConsumedDurability) {
       f.swingConsumedDurability = true;
       this.consumeHeldWeaponUse(f);
@@ -3856,6 +4177,15 @@ export class GameSimulation {
     }
 
     this.tryKickSoccerBall(f, 1.75, 16.5, 5.5, 0.1);
+    if (
+      this.bossState &&
+      this.bossState.hp > 0 &&
+      !f.attackHitIds.has('__boss__') &&
+      Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 3.8
+    ) {
+      f.attackHitIds.add('__boss__');
+      this.damageBoss(45 * mult, f.id);
+    }
   }
 
   private resolveDropkickHits(f: FighterState): void {
@@ -3917,6 +4247,15 @@ export class GameSimulation {
     }
 
     this.tryKickSoccerBall(f, 1.7, 19.5, 6.2, -0.2);
+    if (
+      this.bossState &&
+      this.bossState.hp > 0 &&
+      !f.attackHitIds.has('__boss__') &&
+      Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 3.8
+    ) {
+      f.attackHitIds.add('__boss__');
+      this.damageBoss(48 * mult, f.id);
+    }
   }
 
   private applyHitToTarget(
@@ -3929,6 +4268,7 @@ export class GameSimulation {
     text: string,
     weaponType?: WeaponType,
     intensity = 1.0,
+    isUltDamage = false,
   ): void {
     this.releaseGrab(target);
     target.ledgeGrabbing = false;
@@ -3950,10 +4290,21 @@ export class GameSimulation {
       target.lastHitTimer = 5.5;
       attacker.comboCount += 1;
       attacker.comboCountTimer = 2.6;
+      if (!isUltDamage) {
+        this.addUltCharge(attacker, 14);
+      }
+    }
+    if (!isUltDamage) {
+      this.addUltCharge(target, 10);
     }
 
     const oneHit = this.customRules.oneHitKo;
-    const kbMult = this.customRules.knockbackMult * (oneHit ? 1.6 : 1);
+    const ultResist =
+      target.ultActiveTimer > 0 &&
+      (target.animal === 'pig' || target.animal === 'panda' || target.animal === 'croc')
+        ? 0.25
+        : 1.0;
+    const kbMult = this.customRules.knockbackMult * (oneHit ? 1.6 : 1) * ultResist;
     const effectiveDamage = oneHit ? Math.max(damage, PHYSICS.MAX_HP) : damage;
 
     target.hp = Math.max(0, target.hp - effectiveDamage);
@@ -3979,7 +4330,7 @@ export class GameSimulation {
       },
     );
 
-    if (target.hp <= 0 && target.action !== 'ko') {
+    if (target.hp <= 0 && target.action !== 'ko' && target.action !== 'downed') {
       this.enterKO(target, attacker?.id);
     }
   }
@@ -3994,6 +4345,19 @@ export class GameSimulation {
       this.getOrCreateStats(attackerId).kos += 1;
     }
     f.hp = 0;
+    if (this.activeRoundRules === 'boss_raid' && !f.isDummy) {
+      f.action = 'downed';
+      f.downedTimer = 12.0;
+      f.reviveProgress = 0;
+      f.koTimer = 0;
+      f.body.angularDamping = 0.2;
+      this.emitEvent('ko', f.body.position.x, f.body.position.y + 0.8, f.body.position.z, {
+        actorId: f.id,
+        animal: f.animal,
+        text: '🆘 GỤC RỒI!',
+      });
+      return;
+    }
     f.action = 'ko';
     f.koTimer = f.isDummy || this.activeRoundRules === 'dojo' ? 1.1 : PHYSICS.KO_DURATION;
     f.comboStep = 0;
@@ -4314,6 +4678,20 @@ export class GameSimulation {
         other.body.velocity.x += (dx / dist) * s;
         other.body.velocity.y += 6.5;
         other.body.velocity.z += (dz / dist) * s;
+      }
+    }
+
+    if (
+      this.bossState &&
+      this.bossState.hp > 0 &&
+      Math.hypot(this.bossState.x - bx, this.bossState.z - bz) <= blastRadius + 2.8
+    ) {
+      this.damageBoss(95, bomb.holderId ?? undefined, 'bomb', false, 1.1);
+    }
+    const bombTiles = this.arena.damageTileAt?.(bx, by, bz, blastRadius, 65);
+    if (bombTiles) {
+      for (const te of bombTiles) {
+        this.emitEvent(te.type, te.x, te.y, te.z, { text: te.text, intensity: 1.1 });
       }
     }
   }
@@ -4683,6 +5061,16 @@ export class GameSimulation {
           }
         }
         if (!this.crates.includes(c)) continue;
+        if (
+          this.bossState &&
+          this.bossState.hp > 0 &&
+          speed > 4.5 &&
+          Math.hypot(this.bossState.x - c.body.position.x, this.bossState.z - c.body.position.z) <= 3.5
+        ) {
+          this.damageBoss(55, c.throwerId ?? undefined);
+          this.shatterCrate(c, c.throwerId ?? undefined);
+          continue;
+        }
       }
 
       if (c.body.position.y < killY - 1.5) {
@@ -4851,6 +5239,15 @@ export class GameSimulation {
           }
         }
         if (p.attachedToId) {
+          if (p.attachedToId === '__boss__' && this.bossState && this.bossState.hp > 0) {
+            p.x = this.bossState.x;
+            p.y = this.bossState.y + 1.5;
+            p.z = this.bossState.z;
+            p.vx = 0;
+            p.vy = 0;
+            p.vz = 0;
+            continue;
+          }
           const victim = this.fighterMap.get(p.attachedToId);
           if (victim && victim.alive) {
             p.x = victim.body.position.x;
@@ -4878,6 +5275,22 @@ export class GameSimulation {
           toRemove.add(p);
           continue;
         }
+        if (
+          this.bossState &&
+          this.bossState.hp > 0 &&
+          Math.hypot(this.bossState.x - p.x, this.bossState.z - p.z) <= 3.3
+        ) {
+          p.attachedToId = '__boss__';
+          p.vx = 0;
+          p.vy = 0;
+          p.vz = 0;
+          this.emitEvent('pickup', this.bossState.x, this.bossState.y + 1.5, this.bossState.z, {
+            actorId: owner?.id,
+            weaponType: 'sticky_bomb',
+            text: '💣 DÍNH TRÙM!',
+          });
+          continue;
+        }
         for (const target of this.fighters) {
           if (!target.alive || target.id === p.ownerId || target.dodgeTimer > 0) continue;
           if (target.invulnTimer > 0 || this.isFriendly(owner, target)) continue;
@@ -4903,6 +5316,48 @@ export class GameSimulation {
         continue;
       }
 
+      if (p.kind === 'egg_bomb') {
+        if (p.fuseTimer !== undefined) {
+          p.fuseTimer -= dt;
+          if (p.fuseTimer <= 0) {
+            this.detonateProjectileBlast(p, 3.6, 28, 13.5);
+            toRemove.add(p);
+            continue;
+          }
+        }
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.z += p.vz * dt;
+        p.vy -= 9.5 * dt;
+        p.rotY += 6 * dt;
+        const surfEgg = this.arena.getSurfaceY(p.x, p.z);
+        if (surfEgg !== null && p.y <= surfEgg + 0.28 && p.vy < 0) {
+          p.y = surfEgg + 0.28;
+          p.vx *= 0.4;
+          p.vy = Math.max(0, -p.vy * 0.25);
+          p.vz *= 0.4;
+        } else if (p.y < -6.5) {
+          toRemove.add(p);
+          continue;
+        }
+        const hitBossEgg =
+          this.bossState &&
+          this.bossState.hp > 0 &&
+          Math.hypot(this.bossState.x - p.x, this.bossState.z - p.z) <= 3.4;
+        const hitEnemyEgg = this.fighters.some(
+          (f) =>
+            f.alive &&
+            f.id !== p.ownerId &&
+            !this.isFriendly(owner, f) &&
+            Math.hypot(f.body.position.x - p.x, f.body.position.y - p.y, f.body.position.z - p.z) <= 1.2,
+        );
+        if (hitBossEgg || hitEnemyEgg) {
+          this.detonateProjectileBlast(p, 3.6, 28, 13.5);
+          toRemove.add(p);
+        }
+        continue;
+      }
+
       if (p.kind === 'mini_bomb' && p.fuseTimer !== undefined) {
         p.fuseTimer -= dt;
         if (p.fuseTimer <= 0) {
@@ -4912,7 +5367,7 @@ export class GameSimulation {
         }
       }
 
-      // Moving projectiles: freeze_bolt, plunger_dart, tomato, cannonball, slippery_fish, mini_bomb
+      // Moving projectiles: freeze_bolt, plunger_dart, tomato, cannonball, slippery_fish, mini_bomb, boss_orb
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.z += p.vz * dt;
@@ -4924,11 +5379,44 @@ export class GameSimulation {
         p.rotY += 8 * dt;
       } else if (p.kind === 'cannonball') {
         p.vy -= 9.5 * dt;
+      } else if (p.kind === 'boss_orb') {
+        p.rotY += 8 * dt;
       }
 
       if (p.y < -6.5) {
         toRemove.add(p);
         continue;
+      }
+
+      // Reflected boss_orb or player projectiles hitting Boss
+      if (this.bossState && this.bossState.hp > 0) {
+        const bDist = Math.hypot(this.bossState.x - p.x, this.bossState.z - p.z);
+        if (p.kind === 'boss_orb' && p.reflected && bDist <= 3.5) {
+          this.damageBoss(140, p.ownerId, undefined, false, 3.5);
+          this.emitEvent('explosion', this.bossState.x, this.bossState.y + 1.5, this.bossState.z, {
+            actorId: p.ownerId,
+            text: '⚡ PHẢN CẦU HƯ KHÔNG!',
+            intensity: 1.55,
+          });
+          toRemove.add(p);
+          continue;
+        }
+        if (p.ownerId !== '__boss__' && p.kind !== 'boss_orb' && bDist <= 3.4) {
+          if (p.kind === 'cannonball') {
+            this.damageBoss(160, p.ownerId, undefined, false, 2.8);
+            this.emitEvent('explosion', p.x, p.y, p.z, { actorId: p.ownerId, text: '💥 TRÚNG TRÙM!', intensity: 1.5 });
+            toRemove.add(p);
+            continue;
+          } else if (p.kind === 'freeze_bolt') {
+            this.damageBoss(45, p.ownerId, 'freeze');
+            toRemove.add(p);
+            continue;
+          } else if (p.kind === 'plunger_dart') {
+            this.damageBoss(40, p.ownerId, 'plunger');
+            toRemove.add(p);
+            continue;
+          }
+        }
       }
 
       // Check ball/puck impact
@@ -4947,17 +5435,23 @@ export class GameSimulation {
       }
 
       for (const target of this.fighters) {
-        if (!target.alive || target.id === p.ownerId) continue;
+        if (!target.alive || target.id === p.ownerId || target.action === 'downed') continue;
+        if (p.kind === 'boss_orb' && p.reflected) continue;
         if (target.dodgeTimer > 0) continue;
         const isSpectator =
           p.kind === 'tomato' || p.kind === 'slippery_fish' || p.kind === 'mini_bomb';
-        if (!isSpectator && p.kind !== 'cannonball' && (target.invulnTimer > 0 || this.isFriendly(owner, target))) {
+        if (
+          !isSpectator &&
+          p.kind !== 'cannonball' &&
+          p.kind !== 'boss_orb' &&
+          (target.invulnTimer > 0 || this.isFriendly(owner, target))
+        ) {
           continue;
         }
         if (isSpectator && this.isFriendly(owner, target)) continue;
-        if (p.kind === 'cannonball' && target.invulnTimer > 0) continue;
+        if ((p.kind === 'cannonball' || p.kind === 'boss_orb') && target.invulnTimer > 0) continue;
 
-        const hitRadius = p.kind === 'cannonball' ? 1.15 : 0.95;
+        const hitRadius = p.kind === 'cannonball' || p.kind === 'boss_orb' ? 1.15 : 0.95;
         const dist = Math.hypot(
           target.body.position.x - p.x,
           target.body.position.y + 0.35 - p.y,
@@ -4968,6 +5462,50 @@ export class GameSimulation {
         const speedXZ = Math.hypot(p.vx, p.vz) || 1;
         const dirX = p.vx / speedXZ;
         const dirZ = p.vz / speedXZ;
+
+        if (p.kind === 'boss_orb') {
+          if (target.guarding && target.guardElapsed <= 0.18 && this.bossState) {
+            target.guarding = false;
+            target.action = 'parry';
+            target.actionTimer = 0.28;
+            target.invulnTimer = Math.max(target.invulnTimer, 0.45);
+            this.getOrCreateStats(target.id).parries += 1;
+            this.addUltCharge(target, 24);
+            p.reflected = true;
+            p.ownerId = target.id;
+            p.life = 2.5;
+            const rdx = this.bossState.x - p.x;
+            const rdy = this.bossState.y + 1.2 - p.y;
+            const rdz = this.bossState.z - p.z;
+            const rd = Math.hypot(rdx, rdy, rdz) || 1;
+            p.vx = (rdx / rd) * 22;
+            p.vy = (rdy / rd) * 22;
+            p.vz = (rdz / rd) * 22;
+            this.emitEvent('parry', target.body.position.x, target.body.position.y + 0.7, target.body.position.z, {
+              actorId: target.id,
+              text: '🛡️ PHẢN CẦU!',
+              intensity: 1.45,
+            });
+            break;
+          }
+          if (this.tryResolveGuardOrParry(null, target, 26, dirX, dirZ)) {
+            toRemove.add(p);
+            break;
+          }
+          this.applyHitToTarget(
+            null,
+            target,
+            26,
+            dirX * 11.5,
+            5.5,
+            dirZ * 11.5,
+            '🔮 CẦU HƯ KHÔNG!',
+            undefined,
+            1.25,
+          );
+          toRemove.add(p);
+          break;
+        }
 
         if (
           p.kind !== 'tomato' &&
@@ -5431,12 +5969,33 @@ export class GameSimulation {
         }
       }
 
+      if (this.activeRoundRules === 'boss_raid' && !f.isDummy) {
+        const sp = f.spawnPos;
+        f.hp = 0;
+        f.action = 'downed';
+        f.downedTimer = 12.0;
+        f.reviveProgress = 0;
+        f.body.position.set(sp[0], sp[1] + 0.5, sp[2]);
+        f.body.velocity.set(0, 0, 0);
+        f.body.angularVelocity.set(0, 0, 0);
+        f.body.wakeUp();
+        this.emitEvent(elimType, ex, ey, ez, {
+          actorId: f.id,
+          animal: f.animal,
+          text: '🆘 GỤC RỒI!',
+          intensity: 1.1,
+        });
+        continue;
+      }
+
       f.alive = false;
       f.action = 'eliminated';
       if (this.activeRoundRules === 'candy_heist') {
         f.respawnTimer = 2.6;
-      } else if (this.activeRoundRules === 'dojo') {
+      } else if (this.activeRoundRules === 'dojo' || this.activeRoundRules === 'obstacle_race') {
         f.respawnTimer = 1.0;
+      } else if (this.activeRoundRules === 'plaza' || this.currentMap === 'plaza') {
+        f.respawnTimer = 0.8;
       }
       if (f.body.world) {
         this.world.removeBody(f.body);
@@ -5468,7 +6027,33 @@ export class GameSimulation {
     const alive = this.fighters.filter((f) => f.alive);
     const rules = this.activeRoundRules;
 
-    if (rules === 'dojo') {
+    if (rules === 'dojo' || rules === 'plaza') {
+      return;
+    }
+
+    if (rules === 'boss_raid') {
+      const standing = alive.filter((f) => f.action !== 'downed');
+      if (standing.length === 0 && this.bossState && this.bossState.hp > 0) {
+        this.phase = 'match_end';
+        this.winnerId = 'boss';
+        this.winnerName = this.bossState.name;
+        this.phaseTimer = 0;
+        this.podiumBrawlTimer = 4.8;
+        this.photoSnapped = false;
+        this.matchAwards = this.generateMatchAwards();
+        this.emitEvent('matchEnd', this.bossState.x, this.bossState.y + 1.5, this.bossState.z, {
+          text: `${this.bossState.name} thắng!`,
+          intensity: 1.55,
+        });
+      }
+      return;
+    }
+
+    if (rules === 'obstacle_race') {
+      if (this.roundTimer <= 0 && alive.length > 0) {
+        const sorted = [...alive].sort((a, b) => b.raceProgress - a.raceProgress);
+        this.awardFighterRoundWin(sorted[0]);
+      }
       return;
     }
 
@@ -5679,6 +6264,8 @@ export class GameSimulation {
   }
 
   private buildSnapshot(events: GameEvent[]): GameSnapshot {
+    const rules = this.activeRoundRules;
+    const isHockey = rules === 'hockey';
     const fighters: FighterSnapshot[] = this.fighters.map((f) => ({
       id: f.id,
       name: f.name,
@@ -5734,7 +6321,14 @@ export class GameSimulation {
       guardHp: f.guardHp,
       dodgeTimer: f.dodgeTimer,
       comboCount: f.comboCount,
-      sizeScale: this.activeMutator?.id === 'giant' ? 1.45 : 1.0,
+      sizeScale:
+        f.animal === 'panda' && f.ultActiveTimer > 0
+          ? 1.6
+          : f.animal === 'pig' && f.ultActiveTimer > 0
+            ? 1.35
+            : this.activeMutator?.id === 'giant'
+              ? 1.45
+              : 1.0,
       speechText: f.speechText ?? undefined,
       stumbleTimer: f.stumbleTimer > 0 ? f.stumbleTimer : 0,
       exhausted: f.exhausted,
@@ -5743,6 +6337,11 @@ export class GameSimulation {
       grabPart: f.grabPart,
       climbing: f.climbing,
       anchoredPropId: f.anchoredPropId,
+      ultCharge: f.ultCharge,
+      ultActiveTimer: f.ultActiveTimer > 0 ? f.ultActiveTimer : 0,
+      downedTimer: f.downedTimer > 0 ? f.downedTimer : 0,
+      reviveProgress: f.reviveProgress > 0 ? f.reviveProgress : 0,
+      raceProgress: rules === 'obstacle_race' || this.currentMap === 'gauntlet' ? f.raceProgress : undefined,
     }));
 
     const weapons: WeaponSnapshot[] = this.weapons.map((w) => ({
@@ -5810,13 +6409,12 @@ export class GameSimulation {
           }))
         : undefined;
 
-    const rules = this.activeRoundRules;
-    const isHockey = rules === 'hockey';
     const isTeamMode =
       rules === 'teams' ||
       rules === 'soccer' ||
       rules === 'hockey' ||
-      rules === 'candy_heist';
+      rules === 'candy_heist' ||
+      rules === 'boss_raid';
 
     const matchStatsOut: Record<string, MatchPlayerStats> = {};
     for (const f of this.fighters) {
@@ -5862,7 +6460,7 @@ export class GameSimulation {
             vx: this.ballBody.velocity.x,
             vy: this.ballBody.velocity.y,
             vz: this.ballBody.velocity.z,
-            radius: isHockey ? PUCK_RADIUS : BALL_RADIUS,
+            radius: isHockey ? PUCK_RADIUS : this.currentMap === 'plaza' ? 0.72 : BALL_RADIUS,
             spinX: this.ballSpinX,
             spinZ: this.ballSpinZ,
             lastTouchId: this.ballLastTouchId,
@@ -5892,6 +6490,26 @@ export class GameSimulation {
           : null,
       matchStats: matchStatsOut,
       customRules: { ...this.customRules },
+      boss: this.bossState
+        ? {
+            id: this.bossState.id,
+            name: this.bossState.name,
+            x: this.bossState.x,
+            y: this.bossState.y,
+            z: this.bossState.z,
+            facing: this.bossState.facing,
+            hp: this.bossState.hp,
+            maxHp: this.bossState.maxHp,
+            phase: this.bossState.phase,
+            action: this.bossState.action,
+            actionTimer: this.bossState.actionTimer,
+            stunnedTimer: this.bossState.stunnedTimer,
+            telegraphs: this.bossState.telegraphs.map((t) => ({ ...t })),
+          }
+        : null,
+      destructibleTiles: this.arena.getDestructibleTiles?.(),
+      customMap: this.currentMap === 'custom' ? this.customMapDef : undefined,
+      isPlaza: rules === 'plaza' || this.currentMap === 'plaza' ? true : undefined,
     };
   }
 
@@ -6008,6 +6626,21 @@ export class GameSimulation {
         weaponType,
         1.45,
       );
+    }
+
+    if (
+      this.bossState &&
+      this.bossState.hp > 0 &&
+      Math.hypot(this.bossState.x - bx, this.bossState.z - bz) <= blastRadius + 2.8
+    ) {
+      const bossBlastDmg = proj.kind === 'egg_bomb' ? 55 : proj.kind === 'sticky_bomb' ? 95 : 50;
+      this.damageBoss(bossBlastDmg, owner?.id, weaponType);
+    }
+    const blastTiles = this.arena.damageTileAt?.(bx, by, bz, blastRadius, 55);
+    if (blastTiles) {
+      for (const te of blastTiles) {
+        this.emitEvent(te.type, te.x, te.y, te.z, { actorId: owner?.id, text: te.text, intensity: 1.05 });
+      }
     }
   }
 
@@ -6162,12 +6795,18 @@ export class GameSimulation {
 
   private updateRespawns(_dt: number): void {
     const rules = this.activeRoundRules;
-    if ((rules !== 'candy_heist' && rules !== 'dojo') || this.phase !== 'playing') return;
+    const respawnAllowed =
+      rules === 'candy_heist' ||
+      rules === 'dojo' ||
+      rules === 'obstacle_race' ||
+      rules === 'plaza' ||
+      this.currentMap === 'plaza';
+    if (!respawnAllowed || this.phase !== 'playing') return;
     const spawnPoints = MAPS[this.currentMap].spawnPoints;
     for (let i = 0; i < this.fighters.length; i++) {
       const f = this.fighters[i];
       if (f.alive || f.respawnTimer > 0) continue;
-      let sp = f.spawnPos;
+      let sp = rules === 'obstacle_race' ? f.lastSafePos : f.spawnPos;
       if (rules === 'candy_heist') {
         const slot =
           f.team === 'red'
@@ -6256,16 +6895,30 @@ export class GameSimulation {
   private applyConveyorForces(): void {
     const conv = this.arena.getConveyorForce?.();
     if (!conv) return;
+    const axis = conv.axis ?? 'x';
+    const minZ = conv.minZ ?? -conv.maxAbsZ;
+    const maxZ = conv.maxZ ?? conv.maxAbsZ;
+
     for (const f of this.fighters) {
       if (!f.alive || !f.grounded || !f.body.world || f.anchoredPropId) continue;
-      if (Math.abs(f.body.position.z) <= conv.maxAbsZ && f.body.position.x >= conv.minX && f.body.position.x <= conv.maxX) {
-        f.body.applyForce(new CANNON.Vec3(conv.beltDir * 14, 0, 0), f.body.position);
+      const px = f.body.position.x;
+      const pz = f.body.position.z;
+      if (px >= conv.minX && px <= conv.maxX && pz >= minZ && pz <= maxZ) {
+        if (axis === 'z') {
+          f.body.applyForce(new CANNON.Vec3(0, 0, conv.beltDir * 14), f.body.position);
+        } else {
+          f.body.applyForce(new CANNON.Vec3(conv.beltDir * 14, 0, 0), f.body.position);
+        }
       }
     }
     for (const w of this.weapons) {
       if (w.holderId || w.dropping || !w.body.world) continue;
-      if (Math.abs(w.body.position.z) <= conv.maxAbsZ) {
-        w.body.applyForce(new CANNON.Vec3(conv.beltDir * 6, 0, 0), w.body.position);
+      if (w.body.position.z >= minZ && w.body.position.z <= maxZ) {
+        if (axis === 'z') {
+          w.body.applyForce(new CANNON.Vec3(0, 0, conv.beltDir * 6), w.body.position);
+        } else {
+          w.body.applyForce(new CANNON.Vec3(conv.beltDir * 6, 0, 0), w.body.position);
+        }
       }
     }
   }
@@ -6273,7 +6926,13 @@ export class GameSimulation {
   private updatePoisonFog(dt: number, suddenDeath: boolean): void {
     const rules = this.activeRoundRules;
     const sportRound =
-      rules === 'soccer' || rules === 'hockey' || rules === 'candy_heist' || rules === 'dojo';
+      rules === 'soccer' ||
+      rules === 'hockey' ||
+      rules === 'candy_heist' ||
+      rules === 'dojo' ||
+      rules === 'boss_raid' ||
+      rules === 'obstacle_race' ||
+      rules === 'plaza';
     if (!this.customRules.enablePoisonFog || sportRound || (this.roundTimer > 28 && !suddenDeath)) {
       this.fogRadius = null;
       return;
@@ -6475,6 +7134,675 @@ export class GameSimulation {
     });
   }
 
+  public triggerPlazaInteract(playerId: string): boolean {
+    if (this.disposed || this.currentMap !== 'plaza') return false;
+    const f = this.fighterMap.get(playerId);
+    if (!f || !f.alive) return false;
+    const kiosk = this.arena.getPlazaGachaPos?.();
+    if (kiosk) {
+      const dist = Math.hypot(f.body.position.x - kiosk.x, f.body.position.z - kiosk.z);
+      if (dist > kiosk.radius + 0.8) return false;
+    }
+    this.arena.setPlazaGachaUser?.(f.name);
+    this.emitEvent('plazaGacha', 0, 1.1, 5.5, {
+      actorId: f.id,
+      animal: f.animal,
+      text: '🎰 QUAY GACHA!',
+      intensity: 1.25,
+    });
+    return true;
+  }
+
+  public syncPlazaRoster(roster: RosterEntry[]): void {
+    if (this.disposed || this.currentMap !== 'plaza') return;
+    this.config.roster = roster.map((r) => ({ ...r, loadout: r.loadout ? { ...r.loadout } : undefined }));
+    const keepIds = new Set(roster.map((r) => r.id));
+
+    for (let i = this.fighters.length - 1; i >= 0; i--) {
+      const f = this.fighters[i];
+      if (!keepIds.has(f.id)) {
+        this.releaseGrab(f);
+        if (f.body.world) this.world.removeBody(f.body);
+        this.fighterMap.delete(f.id);
+        this.fighters.splice(i, 1);
+      }
+    }
+
+    const spawnPoints = MAPS.plaza.spawnPoints;
+    roster.forEach((entry, idx) => {
+      const existing = this.fighterMap.get(entry.id);
+      const loadout = entry.loadout ? normalizeLoadout(entry.loadout, entry.accessory) : normalizeLoadout(undefined, entry.accessory);
+      const acc = loadoutPrimaryAccessory(loadout);
+      const skin: SkinId = entry.skin && SKIN_IDS.includes(entry.skin) ? entry.skin : 'classic';
+      const trail: TrailId = entry.trail && TRAIL_IDS.includes(entry.trail) ? entry.trail : 'none';
+      const title: TitleId = entry.title && TITLE_IDS.includes(entry.title) ? entry.title : 'none';
+
+      if (existing) {
+        existing.name = entry.name;
+        existing.animal = entry.animal;
+        existing.loadout = loadout;
+        existing.accessory = acc;
+        existing.skin = skin;
+        existing.trail = trail;
+        existing.title = title;
+        return;
+      }
+
+      const sp = spawnPoints[idx % spawnPoints.length];
+      const body = new CANNON.Body({
+        mass: PHYSICS.FIGHTER_MASS,
+        material: this.fighterMaterial,
+        position: new CANNON.Vec3(sp[0], sp[1], sp[2]),
+        linearDamping: 0.35,
+        angularDamping: 0.95,
+        collisionFilterGroup: COL_FIGHTER,
+        collisionFilterMask: COL_ARENA | COL_FIGHTER | COL_WEAPON | COL_BALL,
+      });
+      body.addShape(new CANNON.Sphere(PHYSICS.FIGHTER_RADIUS));
+      this.world.addBody(body);
+
+      const fighter: FighterState = {
+        id: entry.id,
+        name: entry.name,
+        animal: entry.animal,
+        accessory: acc,
+        loadout,
+        skin,
+        trail,
+        title,
+        onFireStreak: this.onFireStreakIds.has(entry.id),
+        isDummy: false,
+        team: entry.team,
+        personality: entry.personality,
+        isBot: entry.isBot,
+        color: entry.color,
+        score: 0,
+        body,
+        spawnPos: [...sp],
+        lastSafePos: [...sp],
+        facing: 0,
+        tiltX: 0,
+        tiltZ: 0,
+        spinY: 0,
+        grounded: false,
+        coyoteTimer: 0,
+        stamina: PHYSICS.MAX_STAMINA,
+        hp: PHYSICS.MAX_HP,
+        koTimer: 0,
+        action: 'idle',
+        actionTimer: 0,
+        punchHand: 'left',
+        grabTargetId: null,
+        grabbedById: null,
+        carriedCrateId: null,
+        weaponId: null,
+        weaponType: null,
+        powerTimer: 0,
+        alive: true,
+        emote: null,
+        emoteTimer: 0,
+        speechText: null,
+        invulnTimer: 0.5,
+        frozenTimer: 0,
+        shockedTimer: 0,
+        struggleProgress: 0,
+        ledgeGrabbing: false,
+        ledgeInX: 0,
+        ledgeInZ: 0,
+        ledgeCooldown: 0,
+        spectatorThrowCd: 0,
+        lastHitById: null,
+        lastHitWeapon: null,
+        lastHitTimer: 0,
+        dodgeTimer: 0,
+        dodgeCooldown: 0,
+        chargeTime: 0,
+        chargeRatio: 0,
+        pendingChargeMult: 1.0,
+        guarding: false,
+        guardHp: 100,
+        guardElapsed: 0,
+        guardBrokenCd: 0,
+        comboCount: 0,
+        comboCountTimer: 0,
+        preStepVx: 0,
+        preStepVy: 0,
+        preStepVz: 0,
+        wallBounceCd: 0,
+        input: { ...DEFAULT_INPUT },
+        prevInput: { ...DEFAULT_INPUT },
+        attackCooldown: 0,
+        knockbackTimer: 0,
+        jumpBufferTimer: 0,
+        attackHitIds: new Set<string>(),
+        swingConsumedDurability: false,
+        comboStep: 0,
+        comboWindowTimer: 0,
+        sprintPunchBoost: false,
+        throwFollowThrough: false,
+        malletAoeDone: false,
+        needsImmediatePunchHit: false,
+        stumbleTimer: 0,
+        exhausted: false,
+        exhaustedTimer: 0,
+        swimming: false,
+        chillProgress: 0,
+        grabPart: null,
+        climbing: false,
+        anchoredPropId: null,
+        carriedCandyId: null,
+        nunchuckCombo: 0,
+        nunchuckComboTimer: 0,
+        fallScreamCd: 0,
+        fogCoughCd: 0,
+        respawnTimer: 0,
+        ultCharge: 0,
+        ultActiveTimer: 0,
+        ultTickCd: 0,
+        ultStepCount: 0,
+        ultHitIds: new Set<string>(),
+        downedTimer: 0,
+        reviveProgress: 0,
+        raceCheckpoint: 0,
+        raceProgress: 0,
+        lastInputSeq: entry.lastInputSeq ?? 0,
+      };
+      this.fighters.push(fighter);
+      this.fighterMap.set(fighter.id, fighter);
+    });
+  }
+
+  private addUltCharge(f: FighterState, amount: number): void {
+    if (
+      this.customRules.enableUltimates === false ||
+      f.isDummy ||
+      !f.alive ||
+      f.ultActiveTimer > 0 ||
+      f.action === 'downed'
+    ) {
+      return;
+    }
+    f.ultCharge = Math.min(100, f.ultCharge + amount);
+  }
+
+  private activateUltimate(f: FighterState): void {
+    const meta = ULTIMATES[f.animal];
+    f.ultCharge = 0;
+    f.ultActiveTimer = meta.duration;
+    f.ultTickCd = 0;
+    f.ultStepCount = 0;
+    f.ultHitIds.clear();
+    f.action = 'ultimate';
+    f.actionTimer = 0.65;
+    f.invulnTimer = Math.max(f.invulnTimer, 0.85);
+    f.stamina = PHYSICS.MAX_STAMINA;
+    f.exhausted = false;
+
+    this.emitEvent('ultimate', f.body.position.x, f.body.position.y + 0.9, f.body.position.z, {
+      actorId: f.id,
+      animal: f.animal,
+      text: `${meta.emoji} ${meta.name}!`,
+      intensity: 1.55,
+    });
+
+    const fx = Math.sin(f.facing);
+    const fz = Math.cos(f.facing);
+    const pos = f.body.position;
+
+    if (f.animal === 'dino') {
+      this.radialUltHit(f, 7.5, 24, 11.5, 5.5, '🦖 GẦM KỶ JURA!', true);
+      if (this.bossState && this.bossState.hp > 0 && Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 9.0) {
+        this.damageBoss(100, f.id, undefined, true, 1.4);
+      }
+    } else if (f.animal === 'otter') {
+      this.radialUltHit(f, 6.5, 22, 13.0, 5.8, '🌊 ĐẠI THỦY TRIỀU!', false, true);
+      if (this.bossState && this.bossState.hp > 0 && Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 8.0) {
+        this.damageBoss(95, f.id, undefined, true);
+      }
+    } else if (f.animal === 'corgi') {
+      f.body.velocity.set(fx * 12, 6.5, fz * 12);
+      this.radialUltHit(f, 5.5, 30, 13.5, 9.5, '🍑 HÚC HOÀNG GIA!');
+      if (this.bossState && this.bossState.hp > 0 && Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 6.8) {
+        this.damageBoss(95, f.id, undefined, true);
+      }
+    } else if (f.animal === 'croc') {
+      f.body.velocity.set(fx * 15, 3.2, fz * 15);
+      for (const t of this.fighters) {
+        if (t.id === f.id || !t.alive || t.action === 'downed' || this.isFriendly(f, t)) continue;
+        if (Math.hypot(t.body.position.x - pos.x, t.body.position.z - pos.z) <= 2.8) {
+          this.applyHitToTarget(f, t, 28, fx * 14, 11.5, fz * 14, '🐊 CẮN QUĂNG!', undefined, 1.45, true);
+          break;
+        }
+      }
+      if (this.bossState && this.bossState.hp > 0 && Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 5.2) {
+        this.damageBoss(110, f.id, undefined, true);
+      }
+    } else if (f.animal === 'bunny') {
+      f.body.velocity.set(fx * 7.5, 16.5, fz * 7.5);
+      f.grounded = false;
+      f.ultStepCount = 1;
+    } else if (f.animal === 'duck') {
+      this.radialUltHit(f, 5.5, 18, 11.5, 5.2, '🦆 SÓNG ÂM QUẠC!');
+      if (this.bossState && this.bossState.hp > 0 && Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 7.0) {
+        this.damageBoss(45, f.id, undefined, true);
+      }
+    }
+  }
+
+  private radialUltHit(
+    f: FighterState,
+    radius: number,
+    damage: number,
+    kbHoriz: number,
+    kbVert: number,
+    text: string,
+    stun = false,
+    disarm = false,
+  ): void {
+    const pos = f.body.position;
+    for (const t of this.fighters) {
+      if (t.id === f.id || !t.alive || t.action === 'downed' || this.isFriendly(f, t)) continue;
+      const dx = t.body.position.x - pos.x;
+      const dy = t.body.position.y - pos.y;
+      const dz = t.body.position.z - pos.z;
+      const distXZ = Math.hypot(dx, dz);
+      if (distXZ > radius || Math.abs(dy) > 3.2) continue;
+      const dirX = distXZ > 0.05 ? dx / distXZ : Math.sin(f.facing);
+      const dirZ = distXZ > 0.05 ? dz / distXZ : Math.cos(f.facing);
+      if (disarm) this.disarmFighter(t, dirX, dirZ);
+      this.applyHitToTarget(f, t, damage, dirX * kbHoriz, kbVert, dirZ * kbHoriz, text, undefined, 1.4, true);
+      if (stun) t.shockedTimer = Math.max(t.shockedTimer, 1.8);
+    }
+  }
+
+  private updateUltimateActive(f: FighterState, dt: number): void {
+    const pos = f.body.position;
+    const fx = Math.sin(f.facing);
+    const fz = Math.cos(f.facing);
+    f.ultTickCd = Math.max(0, f.ultTickCd - dt);
+
+    if (f.animal === 'shiba' && f.ultStepCount < 3 && f.ultTickCd <= 0) {
+      f.ultStepCount += 1;
+      f.ultTickCd = 0.45;
+      f.body.velocity.set(fx * 16.5, Math.max(f.body.velocity.y, 1.8), fz * 16.5);
+      for (const t of this.fighters) {
+        if (t.id === f.id || !t.alive || t.action === 'downed' || this.isFriendly(f, t)) continue;
+        if (Math.hypot(t.body.position.x - pos.x, t.body.position.z - pos.z) <= 2.4) {
+          this.applyHitToTarget(f, t, 22, fx * 12, 6.2, fz * 12, '🐕 SHIBA LƯỚT!', undefined, 1.35, true);
+        }
+      }
+      if (this.bossState && this.bossState.hp > 0 && Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 4.5) {
+        this.damageBoss(45, f.id, undefined, true);
+      }
+    } else if (f.animal === 'cat' && f.ultStepCount < 4 && f.ultTickCd <= 0) {
+      f.ultStepCount += 1;
+      f.ultTickCd = 0.35;
+      f.body.velocity.set(fx * 13.5, Math.max(f.body.velocity.y, 1.5), fz * 13.5);
+      for (const t of this.fighters) {
+        if (t.id === f.id || !t.alive || t.action === 'downed' || this.isFriendly(f, t)) continue;
+        if (Math.hypot(t.body.position.x - pos.x, t.body.position.z - pos.z) <= 2.5) {
+          this.applyHitToTarget(f, t, 18, fx * 11, 5.5, fz * 11, '🐾 MÓNG VUỐT!', undefined, 1.3, true);
+        }
+      }
+      if (this.bossState && this.bossState.hp > 0 && Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 4.5) {
+        this.damageBoss(45, f.id, undefined, true);
+      }
+    } else if (f.animal === 'duck' && f.ultStepCount < 5 && f.ultTickCd <= 0) {
+      f.ultStepCount += 1;
+      f.ultTickCd = 0.4;
+      this.projectiles.push({
+        id: `proj_${++this.projectileSeq}`,
+        kind: 'egg_bomb',
+        ownerId: f.id,
+        x: pos.x - fx * 0.5,
+        y: pos.y + 0.65,
+        z: pos.z - fz * 0.5,
+        vx: -fx * 3.5 + (Math.random() - 0.5) * 4,
+        vy: 4.5,
+        vz: -fz * 3.5 + (Math.random() - 0.5) * 4,
+        rotY: Math.random() * Math.PI * 2,
+        armed: true,
+        armTimer: 0,
+        life: 2.0,
+        fuseTimer: 1.2,
+      });
+    } else if (f.animal === 'penguin' && f.ultTickCd <= 0) {
+      f.ultTickCd = 0.25;
+      f.spinY += 0.8;
+      for (const t of this.fighters) {
+        if (t.id === f.id || !t.alive || t.action === 'downed' || this.isFriendly(f, t) || f.ultHitIds.has(t.id)) continue;
+        if (Math.hypot(t.body.position.x - pos.x, t.body.position.z - pos.z) <= 2.6) {
+          f.ultHitIds.add(t.id);
+          t.frozenTimer = Math.max(t.frozenTimer, 2.0);
+          this.applyHitToTarget(f, t, 18, fx * 9, 4.5, fz * 9, '❄️ BÃO TUYẾT!', undefined, 1.3, true);
+        }
+      }
+      if (this.bossState && this.bossState.hp > 0 && !f.ultHitIds.has('__boss__') && Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 4.2) {
+        f.ultHitIds.add('__boss__');
+        this.damageBoss(85, f.id, undefined, true);
+      }
+    } else if (f.animal === 'bunny' && f.ultStepCount === 1 && f.grounded && f.body.velocity.y <= 0.5) {
+      f.ultStepCount = 2;
+      this.radialUltHit(f, 6.0, 34, 14.0, 9.5, '🐰 THIÊN THẠCH!');
+      if (this.bossState && this.bossState.hp > 0 && Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 7.0) {
+        this.damageBoss(115, f.id, undefined, true, 1.1);
+      }
+      const brks = this.arena.damageTileAt?.(pos.x, pos.y - 0.55, pos.z, 5.5, 80);
+      if (brks) {
+        for (const te of brks) this.emitEvent(te.type, te.x, te.y, te.z, { actorId: f.id, text: te.text, intensity: 1.2 });
+      }
+    } else if ((f.animal === 'panda' || f.animal === 'fox' || f.animal === 'pig') && f.ultTickCd <= 0) {
+      f.ultTickCd = 0.25;
+      if (f.animal === 'panda') f.spinY += 0.9;
+      for (const t of this.fighters) {
+        if (t.id === f.id || !t.alive || t.action === 'downed' || this.isFriendly(f, t) || f.ultHitIds.has(t.id)) continue;
+        if (Math.hypot(t.body.position.x - pos.x, t.body.position.z - pos.z) <= 2.3) {
+          f.ultHitIds.add(t.id);
+          const dx = t.body.position.x - pos.x;
+          const dz = t.body.position.z - pos.z;
+          const d = Math.hypot(dx, dz) || 1;
+          this.applyHitToTarget(f, t, 26, (dx / d) * 14, 7.2, (dz / d) * 14, f.animal === 'fox' ? '🔥 ĐUÔI LỬA!' : '💥 ỦI SẠCH!', undefined, 1.4, true);
+        }
+      }
+      if (this.bossState && this.bossState.hp > 0 && !f.ultHitIds.has('__boss__') && Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 4.5) {
+        f.ultHitIds.add('__boss__');
+        this.damageBoss(95, f.id, undefined, true);
+      }
+    }
+  }
+
+  private damageBoss(
+    amount: number,
+    attackerId?: string,
+    weaponType?: WeaponType,
+    isUltDamage = false,
+    stunSeconds = 0,
+  ): void {
+    const b = this.bossState;
+    if (!b || b.hp <= 0 || this.phase !== 'playing') return;
+
+    b.hp = Math.max(0, b.hp - amount);
+    if (attackerId && !isUltDamage) {
+      const attacker = this.fighterMap.get(attackerId);
+      if (attacker) this.addUltCharge(attacker, 8);
+    }
+
+    this.emitEvent('bossHit', b.x, b.y + 1.4, b.z, {
+      actorId: attackerId,
+      weaponType,
+      text: `-${Math.round(amount)}`,
+      intensity: amount >= 100 ? 1.45 : 1.0,
+    });
+
+    const hpPct = b.hp / b.maxHp;
+    const nextPhase: 1 | 2 | 3 = hpPct <= 0.33 ? 3 : hpPct <= 0.66 ? 2 : 1;
+    if (nextPhase > b.phase) {
+      b.phase = nextPhase;
+      this.emitEvent('bossPhase', b.x, b.y + 2.0, b.z, {
+        text: `🔥 GIAI ĐOẠN ${nextPhase}!`,
+        intensity: 1.5,
+      });
+    }
+
+    if (stunSeconds > 0 && b.hp > 0) {
+      b.stunnedTimer = Math.max(b.stunnedTimer, stunSeconds);
+      b.action = 'stunned';
+      b.telegraphs = [];
+    }
+
+    if (b.hp <= 0) {
+      b.hp = 0;
+      b.action = 'defeated';
+      b.telegraphs = [];
+      this.emitEvent('bossDefeat', b.x, b.y + 1.8, b.z, {
+        actorId: attackerId,
+        text: '🏆 HẠ GỤC TRÙM!',
+        intensity: 1.65,
+      });
+      this.finishTeamMatch('blue', b.x, b.y + 1.5, b.z);
+    }
+  }
+
+  private updateBoss(dt: number): void {
+    const b = this.bossState;
+    if (!b || b.hp <= 0 || this.phase !== 'playing') return;
+
+    for (const [k, rem] of b.hitCooldowns.entries()) {
+      if (rem <= dt) b.hitCooldowns.delete(k);
+      else b.hitCooldowns.set(k, rem - dt);
+    }
+
+    if (b.stunnedTimer > 0) {
+      b.stunnedTimer = Math.max(0, b.stunnedTimer - dt);
+      b.action = 'stunned';
+      if (b.stunnedTimer <= 0) {
+        b.action = 'idle';
+        b.actionTimer = 0.9;
+      }
+      return;
+    }
+
+    const standing = this.fighters.filter((f) => f.alive && f.action !== 'downed');
+    if (standing.length > 0) {
+      let closest = standing[0];
+      let minD = Infinity;
+      for (const f of standing) {
+        const d = Math.hypot(f.body.position.x - b.x, f.body.position.z - b.z);
+        if (d < minD) {
+          minD = d;
+          closest = f;
+        }
+      }
+      b.facing = Math.atan2(closest.body.position.x - b.x, closest.body.position.z - b.z);
+    }
+
+    const speedScale = b.phase === 1 ? 1.0 : b.phase === 2 ? 1.18 : 1.35;
+    b.actionTimer = Math.max(0, b.actionTimer - dt);
+
+    if (b.action === 'idle') {
+      if (b.actionTimer <= 0 && standing.length > 0) {
+        b.cycleIdx += 1;
+        b.action = 'telegraph';
+        b.actionTimer = 1.4 / speedScale;
+        b.phaseClock = 1.4 / speedScale;
+        b.telegraphs = [];
+
+        if (b.id === 'magma_rex') {
+          if (b.cycleIdx % 3 === 1) {
+            b.pendingMode = 'circle';
+            b.telegraphs.push({ id: 'tl_rex_slam', kind: 'circle', x: b.x, y: b.y, z: b.z, radius: 5.4, progress: 0, danger: false });
+          } else if (b.cycleIdx % 3 === 2) {
+            b.pendingMode = 'meteors';
+            standing.slice(0, 3).forEach((t, idx) => {
+              b.telegraphs.push({ id: `tl_met_${idx}`, kind: 'circle', x: t.body.position.x, y: 0.1, z: t.body.position.z, radius: 3.0, progress: 0, danger: false });
+            });
+          } else {
+            b.pendingMode = 'roar';
+            b.telegraphs.push({ id: 'tl_rex_roar', kind: 'circle', x: b.x, y: b.y, z: b.z, radius: 6.4, progress: 0, danger: false });
+          }
+        } else if (b.id === 'kraken') {
+          if (b.cycleIdx % 2 === 1) {
+            b.pendingMode = 'lines';
+            b.telegraphs.push(
+              { id: 'tl_kr_w', kind: 'line', x: -7.4, y: 0.05, z: 0, radius: 2.1, angle: 0, length: 13.0, progress: 0, danger: false },
+              { id: 'tl_kr_e', kind: 'line', x: 7.4, y: 0.05, z: 0, radius: 2.1, angle: 0, length: 13.0, progress: 0, danger: false },
+            );
+          } else {
+            b.pendingMode = 'circle';
+            b.telegraphs.push({ id: 'tl_kr_pl', kind: 'circle', x: b.x, y: 0.05, z: b.z, radius: 4.8, progress: 0, danger: false });
+          }
+        } else {
+          if (b.cycleIdx % 2 === 1) {
+            b.pendingMode = 'laser';
+            b.telegraphs.push({ id: 'tl_mv_laser', kind: 'laser', x: 0, y: 0.45, z: 0, radius: 1.25, angle: b.facing, length: 12.0, progress: 0, danger: false });
+          } else {
+            b.pendingMode = 'orbs';
+            b.telegraphs.push({ id: 'tl_mv_orb', kind: 'circle', x: b.x, y: 0.1, z: b.z, radius: 3.4, progress: 0, danger: false });
+          }
+        }
+      }
+      return;
+    }
+
+    if (b.action === 'telegraph') {
+      const p = b.phaseClock > 0 ? Math.min(1, 1 - b.actionTimer / b.phaseClock) : 1;
+      for (const tl of b.telegraphs) tl.progress = p;
+      if (b.actionTimer <= 0) {
+        for (const tl of b.telegraphs) {
+          tl.progress = 1;
+          tl.danger = true;
+        }
+        if (b.pendingMode === 'laser') {
+          b.action = 'laser';
+          b.actionTimer = 2.2;
+        } else if (b.pendingMode === 'roar') {
+          b.action = 'roar';
+          b.actionTimer = 0.7;
+          this.resolveBossTelegraphHits(b);
+        } else if (b.pendingMode === 'orbs') {
+          b.action = 'slam';
+          b.actionTimer = 0.7;
+          for (const tgt of standing.slice(0, b.phase >= 2 ? 2 : 1)) {
+            const dx = tgt.body.position.x - b.x;
+            const dy = tgt.body.position.y + 0.4 - (b.y + 1.2);
+            const dz = tgt.body.position.z - b.z;
+            const d = Math.hypot(dx, dy, dz) || 1;
+            this.projectiles.push({
+              id: `proj_${++this.projectileSeq}`,
+              kind: 'boss_orb',
+              ownerId: '__boss__',
+              x: b.x + (dx / d) * 1.4,
+              y: b.y + 1.2,
+              z: b.z + (dz / d) * 1.4,
+              vx: (dx / d) * 11.5,
+              vy: (dy / d) * 11.5,
+              vz: (dz / d) * 11.5,
+              rotY: 0,
+              armed: true,
+              armTimer: 0,
+              life: 3.5,
+            });
+          }
+        } else {
+          b.action = 'slam';
+          b.actionTimer = 0.7;
+          this.resolveBossTelegraphHits(b);
+        }
+      }
+      return;
+    }
+
+    if (b.action === 'laser') {
+      const tl = b.telegraphs[0];
+      if (tl && tl.kind === 'laser') {
+        const ang = (tl.angle ?? 0) + dt * (b.phase === 3 ? 1.35 : 0.95);
+        tl.angle = ang;
+        const ux = Math.sin(ang);
+        const uz = Math.cos(ang);
+        for (const f of standing) {
+          if (b.hitCooldowns.has(f.id) || f.body.position.y >= 1.35 || f.dodgeTimer > 0) continue;
+          const dx = f.body.position.x - tl.x;
+          const dz = f.body.position.z - tl.z;
+          const along = dx * ux + dz * uz;
+          const perp = Math.abs(-dx * uz + dz * ux);
+          if (along >= 0.4 && along <= (tl.length ?? 12) && perp <= tl.radius) {
+            b.hitCooldowns.set(f.id, 0.55);
+            this.applyHitToTarget(null, f, 28, -uz * 10, 5.2, ux * 10, '⚡ LASER!', undefined, 1.35);
+          }
+        }
+      }
+      if (b.actionTimer <= 0) {
+        b.telegraphs = [];
+        b.action = 'idle';
+        b.actionTimer = 1.6 / speedScale;
+      }
+      return;
+    }
+
+    if (b.actionTimer <= 0) {
+      b.telegraphs = [];
+      b.action = 'idle';
+      b.actionTimer = 1.5 / speedScale;
+    }
+  }
+
+  private resolveBossTelegraphHits(b: BossInternalState): void {
+    for (const tl of b.telegraphs) {
+      this.emitEvent('explosion', tl.x, tl.y + 0.4, tl.z, { text: '💥 BOSS!', intensity: 1.4 });
+      for (const f of this.fighters) {
+        if (!f.alive || f.action === 'downed' || f.dodgeTimer > 0 || f.invulnTimer > 0) continue;
+        let hit = false;
+        if (tl.kind === 'line') {
+          hit = Math.abs(f.body.position.x - tl.x) <= tl.radius && Math.abs(f.body.position.z - tl.z) <= (tl.length ?? 12) * 0.5;
+        } else {
+          hit = Math.hypot(f.body.position.x - tl.x, f.body.position.z - tl.z) <= tl.radius;
+        }
+        if (hit) {
+          const dx = f.body.position.x - tl.x;
+          const dz = f.body.position.z - tl.z;
+          const d = Math.hypot(dx, dz) || 1;
+          this.applyHitToTarget(null, f, 34, (dx / d) * 12.5, 6.8, (dz / d) * 12.5, '💥 TRÙM ĐẬP!', undefined, 1.35);
+        }
+      }
+    }
+  }
+
+  private updatePlazaState(_dt: number): void {
+    if (this.currentMap !== 'plaza' || this.phase !== 'playing') return;
+    const pads = this.arena.getPlazaPads?.();
+    if (!pads || pads.length === 0) return;
+    const counts: Record<string, number> = {};
+    for (const pad of pads) {
+      let c = 0;
+      for (const f of this.fighters) {
+        if (!f.alive) continue;
+        if (Math.hypot(f.body.position.x - pad.x, f.body.position.z - pad.z) <= pad.radius) {
+          c += 1;
+        }
+      }
+      counts[pad.map] = c;
+    }
+    this.arena.setPlazaVoteCounts?.(counts);
+  }
+
+  private updateRaceProgress(): void {
+    if ((this.activeRoundRules !== 'obstacle_race' && this.currentMap !== 'gauntlet') || this.phase !== 'playing') return;
+    for (const f of this.fighters) {
+      if (!f.alive) continue;
+      const pz = f.body.position.z;
+      const pct = Math.max(0, Math.min(100, Math.round(((32 - pz) / 64.5) * 100)));
+      if (pct > f.raceProgress) f.raceProgress = pct;
+
+      if (pz <= 19 && f.raceCheckpoint < 1) {
+        f.raceCheckpoint = 1;
+        f.lastSafePos = [0, 1.2, 19.5];
+        this.emitEvent('raceCheckpoint', f.body.position.x, f.body.position.y + 0.8, pz, { actorId: f.id, text: '🚩 CHECKPOINT 1!' });
+      } else if (pz <= 4 && f.raceCheckpoint < 2) {
+        f.raceCheckpoint = 2;
+        f.lastSafePos = [0, 1.2, 4.5];
+        this.emitEvent('raceCheckpoint', f.body.position.x, f.body.position.y + 0.8, pz, { actorId: f.id, text: '🚩 CHECKPOINT 2!' });
+      } else if (pz <= -7.2 && f.raceCheckpoint < 3) {
+        f.raceCheckpoint = 3;
+        f.lastSafePos = [0, 1.2, -5.0];
+        this.emitEvent('raceCheckpoint', f.body.position.x, f.body.position.y + 0.8, pz, { actorId: f.id, text: '🚩 CẦU KÍNH!' });
+      }
+
+      if (pz <= -32.5 && f.body.position.y > -2.5) {
+        f.raceProgress = 100;
+        this.emitEvent('raceFinish', f.body.position.x, f.body.position.y + 1.0, pz, {
+          actorId: f.id,
+          animal: f.animal,
+          text: '🏁 VỀ ĐÍCH!',
+          intensity: 1.55,
+        });
+        if (this.activeRoundRules === 'obstacle_race') {
+          this.awardFighterRoundWin(f);
+          return;
+        }
+      }
+    }
+  }
+
   resetMatch(newConfig?: Partial<MatchConfig>): void {
     if (this.disposed) return;
     if (newConfig) {
@@ -6484,6 +7812,7 @@ export class GameSimulation {
         roster: newConfig.roster ?? this.config.roster,
       });
       this.customRules = this.resolveCustomRules();
+      this.customMapDef = this.config.customMap ?? null;
       this.botDifficulty = this.sanitizeDifficulty(this.config.botDifficulty);
       this.soloMode = this.config.soloMode ?? 'classic';
       this.effectiveGameMode = this.resolveEffectiveGameMode();
