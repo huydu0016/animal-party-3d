@@ -12,6 +12,7 @@ import type {
   PlayerInput,
   RosterEntry,
   ServerMessage,
+  SkinId,
   TeamId,
   TransportMode,
 } from '../../shared/types';
@@ -201,10 +202,11 @@ export class NetworkClient implements IGameSession {
     name: string,
     animal: AnimalId,
     accessory?: AccessoryId,
-    loadout?: AccessoryLoadout
+    loadout?: AccessoryLoadout,
+    skin?: SkinId
   ): void {
     this.connect();
-    this.send({ type: 'create_room', name, animal, accessory, loadout });
+    this.send({ type: 'create_room', name, animal, accessory, loadout, skin });
   }
 
   joinRoom(
@@ -212,7 +214,8 @@ export class NetworkClient implements IGameSession {
     name: string,
     animal: AnimalId,
     accessory?: AccessoryId,
-    loadout?: AccessoryLoadout
+    loadout?: AccessoryLoadout,
+    skin?: SkinId
   ): void {
     this.connect();
     this.send({
@@ -222,6 +225,7 @@ export class NetworkClient implements IGameSession {
       animal,
       accessory,
       loadout,
+      skin,
     });
   }
 
@@ -235,6 +239,10 @@ export class NetworkClient implements IGameSession {
 
   selectLoadout(loadout: AccessoryLoadout): void {
     this.send({ type: 'select_loadout', loadout });
+  }
+
+  selectSkin(skin: SkinId): void {
+    this.send({ type: 'select_skin', skin });
   }
 
   selectTeam(team: TeamId): void {
@@ -294,6 +302,8 @@ export class NetworkClient implements IGameSession {
       grab: Boolean(input.grab),
       dropkick: Boolean(input.dropkick),
       headbutt: Boolean(input.headbutt),
+      dodge: Boolean(input.dodge),
+      guard: Boolean(input.guard),
       emote: input.emote ?? null,
     };
 
@@ -306,7 +316,9 @@ export class NetworkClient implements IGameSession {
       prev.punch !== quantized.punch ||
       prev.grab !== quantized.grab ||
       prev.dropkick !== quantized.dropkick ||
-      prev.headbutt !== quantized.headbutt;
+      prev.headbutt !== quantized.headbutt ||
+      Boolean(prev.dodge) !== Boolean(quantized.dodge) ||
+      Boolean(prev.guard) !== Boolean(quantized.guard);
 
     const stoppedMoving =
       Boolean(prev) &&

@@ -16,6 +16,7 @@ import type {
   HazardSnapshot,
   MapId,
   PlayerInput,
+  SkinId,
 } from '../../shared/types';
 import { AnimalMeshFactory, type AnimalRig } from './AnimalMeshFactory';
 import { ArenaRenderer } from './ArenaRenderer';
@@ -23,15 +24,11 @@ import { CustomModelLoader } from './CustomModelLoader';
 import { VfxManager } from './VfxManager';
 import {
   WeaponMeshFactory,
-  createProjectileVisual,
   createSoccerBallVisual,
   disposeBallVisual,
   disposeHierarchy,
-  disposeProjectileVisual,
-  updateProjectileVisual,
   updateSoccerBallVisual,
   type BallVisual,
-  type ProjectileVisual,
   type WeaponVisual,
 } from './WeaponMeshFactory';
 
@@ -100,6 +97,7 @@ export class SceneManager {
   private menuAnimalId: AnimalId = 'corgi';
   private menuAccessoryId: AccessoryId = 'none';
   private menuLoadout: AccessoryLoadout = { ...DEFAULT_LOADOUT };
+  private menuSkinId: SkinId = 'classic';
   private menuCelebrateTimer = 0;
   private menuTurntableAngle = -0.2;
   private menuTargetAngle: number | null = null;
@@ -126,10 +124,12 @@ export class SceneManager {
   private readonly fighterRigs = new Map<string, AnimalRig>();
   private readonly fighterInterp = new Map<string, FighterInterp>();
   private readonly weaponVisuals = new Map<string, WeaponVisual>();
-  private readonly projectileVisuals = new Map<string, ProjectileVisual>();
   private ballVisual: BallVisual | null = null;
   private slowMoTimer = 0;
   private readonly slowMoFocus = new THREE.Vector3(0, 0.5, 0);
+  private shutterFlashTimer = 0;
+  private podiumZoomPulse = 0;
+  private readonly shutterPlane: THREE.Mesh;
   private latestHazard: HazardSnapshot | null = null;
   private lastSnapshotRef: GameSnapshot | null = null;
   private snapshotAge = 0;
@@ -295,6 +295,22 @@ export class SceneManager {
     this.scene.add(this.fillLight);
 
     // Root mode containers
+    this.shutterPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(4, 4),
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0,
+        depthTest: false,
+        depthWrite: false,
+      })
+    );
+    this.shutterPlane.position.set(0, 0, -0.5);
+    this.shutterPlane.renderOrder = 999;
+    this.shutterPlane.visible = false;
+    this.camera.add(this.shutterPlane);
+    this.scene.add(this.camera);
+
     this.matchGroup.add(this.arenaRenderer.root, this.weatherGroup);
     this.scene.add(this.menuGroup, this.matchGroup, this.podiumGroup, this.vfx.root);
 
@@ -360,7 +376,8 @@ export class SceneManager {
   public setModeMenu(
     animal: AnimalId,
     accessory?: AccessoryId,
-    loadout?: AccessoryLoadout
+    loadout?: AccessoryLoadout,
+    skin?: SkinId
   ): void {
     this.clearMatchState();
     this.clearPodiumState();
@@ -383,6 +400,9 @@ export class SceneManager {
       this.menuAccessoryId = accessory;
       this.menuLoadout = normalizeLoadout(undefined, accessory);
     }
+    if (skin !== undefined) {
+      this.menuSkinId = skin;
+    }
 
     this.applyLightingForMode('menu');
     this.applySkyPalette(0x52c2ff, 0xe8f9ff, 0x9ce3ff, 38, 98);
@@ -399,7 +419,7 @@ export class SceneManager {
       this.menuTurntable.rotation.y = this.menuTurntableAngle;
     }
 
-    this.setMenuAnimal(animal, false, this.menuAccessoryId, this.menuLoadout);
+    this.setMenuAnimal(animal, false, this.menuAccessoryId, this.menuLoadout, this.menuSkinId);
     this.menuCelebrateTimer = 0;
     this.menuTargetAngle = null;
     this.menuPopScale = 1;
@@ -413,7 +433,8 @@ export class SceneManager {
     animal: AnimalId,
     celebrate = false,
     accessory?: AccessoryId,
-    loadout?: AccessoryLoadout
+    loadout?: AccessoryLoadout,
+    skin?: SkinId
   ): void {
     if (loadout !== undefined) {
       this.menuLoadout = normalizeLoadout(loadout);
@@ -421,6 +442,9 @@ export class SceneManager {
     } else if (accessory !== undefined) {
       this.menuAccessoryId = accessory;
       this.menuLoadout = normalizeLoadout(undefined, accessory);
+    }
+    if (skin !== undefined) {
+      this.menuSkinId = skin;
     }
 
     const changed = !this.menuRig || this.menuAnimalId !== animal;
@@ -442,6 +466,7 @@ export class SceneManager {
         this.customModels,
         this.menuLoadout
       );
+      this.animalFactory.setRigSkin(rig, this.menuSkinId);
       rig.root.position.set(0, 0.55, 0);
       this.menuTurntable?.add(rig.root);
       this.menuRig = rig;
@@ -453,6 +478,7 @@ export class SceneManager {
       }
     } else if (this.menuRig) {
       this.animalFactory.setRigLoadout(this.menuRig, this.menuLoadout);
+      this.animalFactory.setRigSkin(this.menuRig, this.menuSkinId);
     }
 
     if (celebrate) {
@@ -464,6 +490,18 @@ export class SceneManager {
       }
     } else if (changed) {
       this.menuCelebrateTimer = 0;
+    }
+  }
+
+  public setMenuSkin(skin: SkinId): void {
+    const changed = this.menuSkinId !== skin;
+    this.menuSkinId = skin;
+    if (this.menuRig) {
+      this.animalFactory.setRigSkin(this.menuRig, skin);
+      if (changed) {
+        this.menuPopScale = 0.9;
+        this.menuCelebrateTimer = Math.max(this.menuCelebrateTimer, 0.55);
+      }
     }
   }
 
@@ -553,6 +591,10 @@ export class SceneManager {
       this.applySkyPalette(0x29111c, 0xff6a2b, 0x6b281d, 48, 165);
     } else if (map === 'stadium') {
       this.applySkyPalette(0x268bf5, 0xdbf4ff, 0xb9e7ff, 60, 200);
+    } else if (map === 'hotpot') {
+      this.applySkyPalette(0x3a1426, 0xff9a54, 0x6b2824, 50, 175);
+    } else if (map === 'pirate') {
+      this.applySkyPalette(0x168aad, 0xd9f9ff, 0x9be2f5, 56, 190);
     } else {
       this.applySkyPalette(0x227fe0, 0xdbf4ff, 0xb3e2fa, 54, 170);
     }
@@ -673,10 +715,14 @@ export class SceneManager {
           this.customModels,
           f.loadout ?? normalizeLoadout(undefined, f.accessory)
         );
+        this.animalFactory.setRigSkin(rig, f.skin ?? 'classic');
         this.fighterRigs.set(f.id, rig);
         this.matchGroup.add(rig.root);
-      } else if (f.loadout && !rig.hasCustomModel) {
-        this.animalFactory.setRigLoadout(rig, f.loadout);
+      } else {
+        if (f.loadout && !rig.hasCustomModel) {
+          this.animalFactory.setRigLoadout(rig, f.loadout);
+        }
+        this.animalFactory.setRigSkin(rig, f.skin ?? 'classic');
       }
 
       const isLocal = Boolean(localPlayerId && f.id === localPlayerId);
@@ -1020,30 +1066,14 @@ export class SceneManager {
       }
     }
 
-    // Sync active projectiles (freeze bolt, plunger dart, banana trap, spectator tomato)
-    const activeProjIds = new Set<string>();
-    const projectiles = snapshot.projectiles ?? [];
-    for (const p of projectiles) {
-      activeProjIds.add(p.id);
-      let pv = this.projectileVisuals.get(p.id);
-      if (!pv || pv.kind !== p.kind) {
-        if (pv) {
-          this.matchGroup.remove(pv.root);
-          disposeProjectileVisual(pv);
-        }
-        pv = createProjectileVisual(p);
-        this.projectileVisuals.set(p.id, pv);
-        this.matchGroup.add(pv.root);
-      }
-      updateProjectileVisual(pv, p, this.elapsedTime, dt, lead);
-    }
-    for (const [id, pv] of this.projectileVisuals.entries()) {
-      if (!activeProjIds.has(id)) {
-        this.matchGroup.remove(pv.root);
-        disposeProjectileVisual(pv);
-        this.projectileVisuals.delete(id);
-      }
-    }
+    // Sync active projectiles (freeze bolt, plunger dart, banana trap, spectator tomato, cannonball)
+    this.weaponFactory.syncProjectiles(this.matchGroup, snapshot.projectiles, this.elapsedTime, dt, lead);
+
+    // Sync breakable wooden/mystery crates
+    this.weaponFactory.syncCrates(this.matchGroup, snapshot.crates, this.elapsedTime, dt, lead);
+
+    // Sync interactive map props (jump pads, hazard buttons, deck cannons)
+    this.arenaRenderer.syncMapProps(snapshot.mapProps, dt);
 
     // Sync soccer ball visual
     if (snapshot.ball) {
@@ -1065,7 +1095,9 @@ export class SceneManager {
   }
 
   public handleEvents(events: GameEvent[]): void {
-    if (!events || events.length === 0 || this.mode !== 'match') return;
+    if (!events || events.length === 0 || (this.mode !== 'match' && this.mode !== 'podium')) {
+      return;
+    }
     this.actorHintMap.clear();
     for (const [id, interp] of this.fighterInterp.entries()) {
       this.actorHintMap.set(id, {
@@ -1099,6 +1131,25 @@ export class SceneManager {
         this.shakeIntensity = Math.min(0.75, Math.max(this.shakeIntensity, 0.55));
         this.hitstopTimer = Math.max(this.hitstopTimer, 0.055);
         this.slowMoFocus.set(ev.x, Math.max(0.3, ev.y), ev.z);
+      } else if (ev.type === 'parry') {
+        this.shakeIntensity = Math.min(0.55, Math.max(this.shakeIntensity, 0.36));
+        this.hitstopTimer = Math.max(this.hitstopTimer, 0.055);
+      } else if (ev.type === 'clash') {
+        this.shakeIntensity = Math.min(0.5, Math.max(this.shakeIntensity, 0.3));
+        this.hitstopTimer = Math.max(this.hitstopTimer, 0.045);
+      } else if (ev.type === 'chargeHit') {
+        this.shakeIntensity = Math.min(0.75, Math.max(this.shakeIntensity, 0.48 * intensity));
+        this.hitstopTimer = Math.max(this.hitstopTimer, 0.055);
+      } else if (ev.type === 'cannon') {
+        this.shakeIntensity = Math.min(0.65, Math.max(this.shakeIntensity, 0.4));
+      } else if (ev.type === 'chaosEvent') {
+        this.shakeIntensity = Math.min(0.52, Math.max(this.shakeIntensity, 0.32));
+      } else if (ev.type === 'dodge') {
+        this.shakeIntensity = Math.min(0.2, Math.max(this.shakeIntensity, 0.08));
+      } else if (ev.type === 'photoSnap') {
+        this.shutterFlashTimer = 0.22;
+        this.podiumZoomPulse = 1.0;
+        this.shakeIntensity = Math.min(0.35, Math.max(this.shakeIntensity, 0.16));
       } else if (ev.type === 'shock' || ev.type === 'freeze' || ev.type === 'slip') {
         this.shakeIntensity = Math.min(0.45, Math.max(this.shakeIntensity, 0.2));
       } else if (ev.type === 'hit') {
@@ -1163,6 +1214,111 @@ export class SceneManager {
       this.renderPodium(clampedDt);
     }
 
+    if (this.shutterFlashTimer > 0) {
+      this.shutterFlashTimer = Math.max(0, this.shutterFlashTimer - clampedDt);
+      const flashRatio = this.shutterFlashTimer / 0.22;
+      this.shutterPlane.visible = flashRatio > 0.01;
+      (this.shutterPlane.material as THREE.MeshBasicMaterial).opacity = flashRatio * 0.65;
+    } else if (this.shutterPlane.visible) {
+      this.shutterPlane.visible = false;
+    }
+
+    this.renderFrameNow();
+  }
+
+  public capturePolaroidDataUrl(winnerName: string, subtitle: string): string | null {
+    if (this.disposed) return null;
+    try {
+      const prevShutterVisible = this.shutterPlane.visible;
+      this.shutterPlane.visible = false;
+      this.renderFrameNow();
+      this.shutterPlane.visible = prevShutterVisible;
+
+      const src = this.renderer.domElement;
+      if (src.width === 0 || src.height === 0) return null;
+
+      const outCanvas = document.createElement('canvas');
+      outCanvas.width = 1024;
+      outCanvas.height = 768;
+      const ctx = outCanvas.getContext('2d');
+      if (!ctx) return null;
+
+      ctx.fillStyle = '#fcfaf4';
+      ctx.fillRect(0, 0, 1024, 768);
+
+      const padX = 44;
+      const padY = 38;
+      const frameW = 1024 - padX * 2;
+      const frameH = 562;
+
+      ctx.fillStyle = '#1d1b29';
+      ctx.fillRect(padX, padY, frameW, frameH);
+
+      const srcAspect = src.width / src.height;
+      const dstAspect = frameW / frameH;
+      let sx = 0;
+      let sy = 0;
+      let sw = src.width;
+      let sh = src.height;
+      if (srcAspect > dstAspect) {
+        sw = src.height * dstAspect;
+        sx = (src.width - sw) * 0.5;
+      } else {
+        sh = src.width / dstAspect;
+        sy = (src.height - sh) * 0.5;
+      }
+      ctx.drawImage(src, sx, sy, sw, sh, padX, padY, frameW, frameH);
+
+      const vig = ctx.createRadialGradient(
+        padX + frameW * 0.5,
+        padY + frameH * 0.45,
+        frameW * 0.28,
+        padX + frameW * 0.5,
+        padY + frameH * 0.5,
+        frameW * 0.66
+      );
+      vig.addColorStop(0, 'rgba(255, 240, 210, 0.03)');
+      vig.addColorStop(1, 'rgba(35, 22, 18, 0.34)');
+      ctx.fillStyle = vig;
+      ctx.fillRect(padX, padY, frameW, frameH);
+
+      ctx.strokeStyle = '#e5dccb';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(padX, padY, frameW, frameH);
+
+      ctx.fillStyle = '#d97706';
+      ctx.font = '800 20px Fredoka, Nunito, system-ui, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText('ANIMAL PARTY 3D — KỶ NIỆM ĐẤU TRƯỜNG', padX + 6, padY + frameH + 22);
+
+      ctx.fillStyle = '#1f2937';
+      ctx.font = '900 38px Fredoka, Nunito, system-ui, sans-serif';
+      ctx.fillText(`🏆 ${winnerName}`, padX + 4, padY + frameH + 54, frameW - 220);
+
+      if (subtitle) {
+        ctx.fillStyle = '#6b7280';
+        ctx.font = '700 22px Nunito, system-ui, sans-serif';
+        ctx.fillText(subtitle, padX + 6, padY + frameH + 102, frameW - 240);
+      }
+
+      const now = new Date();
+      const stamp = `${now.toLocaleDateString('vi-VN')} · ${now.toLocaleTimeString('vi-VN', {
+        hour: '2-digit',
+        minute: '2-digit',
+      })}`;
+      ctx.fillStyle = '#9ca3af';
+      ctx.font = '700 18px Nunito, system-ui, sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText(`📸 ${stamp}`, padX + frameW - 6, padY + frameH + 104);
+
+      return outCanvas.toDataURL('image/png');
+    } catch {
+      return null;
+    }
+  }
+
+  private renderFrameNow(): void {
     if (this.graphicsQuality === 'high' && this.composer && this.composerEnabled) {
       try {
         this.composer.render();
@@ -1228,6 +1384,7 @@ export class SceneManager {
     this.outputPass = null;
     this.scene.environment = null;
     this.envRenderTarget.dispose();
+    disposeHierarchy(this.shutterPlane);
     disposeHierarchy(this.skyDome);
     this.renderer.dispose();
     if (canvas.parentElement === this.container) {
@@ -1359,14 +1516,25 @@ export class SceneManager {
     for (const entry of this.podiumEntries) {
       this.animalFactory.updatePodiumPose(entry.rig, dt, this.elapsedTime, entry.rank);
     }
+    if (this.podiumZoomPulse > 0) {
+      this.podiumZoomPulse = Math.max(0, this.podiumZoomPulse - dt * 1.4);
+    }
     const wide = this.camera.aspect >= 1.05;
     const baseX = wide ? -0.95 : 0;
     const baseY = wide ? 2.4 : 2.1;
+    const zoomZ = 8.8 - Math.sin(this.podiumZoomPulse * Math.PI * 0.5) * 1.25;
     this.camera.position.set(
       baseX + Math.sin(this.elapsedTime * 0.45) * 0.45,
-      baseY,
-      8.8
+      baseY - this.podiumZoomPulse * 0.18,
+      zoomZ
     );
+    if (this.shakeIntensity > 0.005) {
+      this.camera.position.x += (Math.random() - 0.5) * this.shakeIntensity;
+      this.camera.position.y += (Math.random() - 0.5) * this.shakeIntensity * 0.6;
+      this.shakeIntensity *= Math.exp(-12 * dt);
+    } else {
+      this.shakeIntensity = 0;
+    }
     this.camera.lookAt(baseX, 1.35, 0);
   }
 
@@ -1937,6 +2105,7 @@ export class SceneManager {
         this.customModels,
         fighter.loadout ?? normalizeLoadout(undefined, fighter.accessory)
       );
+      this.animalFactory.setRigSkin(rig, fighter.skin ?? 'classic');
       rig.root.position.set(step.x, step.h + 0.62, 0);
       rig.crownMesh.visible = !rig.hasCustomModel && i === 0;
       this.podiumGroup.add(rig.root);
@@ -2049,6 +2218,26 @@ export class SceneManager {
         this.rimLight.intensity = 0.78;
         this.fillLight.color.setHex(0xdbeeff);
         this.fillLight.intensity = 0.4;
+      } else if (map === 'hotpot') {
+        this.hemiLight.color.setHex(0xffcf9e);
+        this.hemiLight.groundColor.setHex(0xff5a2a);
+        this.hemiLight.intensity = 1.04;
+        this.sunLight.color.setHex(0xffdfb8);
+        this.sunLight.intensity = 1.98;
+        this.rimLight.color.setHex(0xff7b42);
+        this.rimLight.intensity = 0.94;
+        this.fillLight.color.setHex(0xffdfc4);
+        this.fillLight.intensity = 0.42;
+      } else if (map === 'pirate') {
+        this.hemiLight.color.setHex(0xc4f2ff);
+        this.hemiLight.groundColor.setHex(0x2094a8);
+        this.hemiLight.intensity = 1.04;
+        this.sunLight.color.setHex(0xfff6dc);
+        this.sunLight.intensity = 2.14;
+        this.rimLight.color.setHex(0xffe1b5);
+        this.rimLight.intensity = 0.86;
+        this.fillLight.color.setHex(0xd4f6ff);
+        this.fillLight.intensity = 0.4;
       } else {
         this.hemiLight.color.setHex(0xb6ecff);
         this.hemiLight.groundColor.setHex(0x4b87a8);
@@ -2123,11 +2312,8 @@ export class SceneManager {
     }
     this.weaponVisuals.clear();
 
-    for (const pv of this.projectileVisuals.values()) {
-      this.matchGroup.remove(pv.root);
-      disposeProjectileVisual(pv);
-    }
-    this.projectileVisuals.clear();
+    this.weaponFactory.clearProjectiles(this.matchGroup);
+    this.weaponFactory.clearCrates(this.matchGroup);
 
     if (this.ballVisual) {
       this.matchGroup.remove(this.ballVisual.root);
@@ -2138,6 +2324,9 @@ export class SceneManager {
     this.arenaRenderer.updateKothZone(null, 0);
     this.slowMoTimer = 0;
     this.slowMoFocus.set(0, 0.5, 0);
+    this.shutterFlashTimer = 0;
+    this.podiumZoomPulse = 0;
+    this.shutterPlane.visible = false;
     this.latestHazard = null;
     this.lastSnapshotRef = null;
     this.snapshotAge = 0;
@@ -2505,6 +2694,110 @@ export class SceneManager {
       this.weatherPrimaryPoints = new THREE.Points(confGeo, confMat);
       this.weatherPrimarySeeds = confSeeds;
       this.weatherGroup.add(this.weatherPrimaryPoints);
+    } else if (map === 'hotpot') {
+      // Rising aromatic hotpot steam wisps + warm rising chili/spice embers
+      const steamCount = 95;
+      const steamPos = new Float32Array(steamCount * 3);
+      const steamSeeds = new Float32Array(steamCount);
+      for (let i = 0; i < steamCount; i++) {
+        steamPos[i * 3] = (Math.random() - 0.5) * 26;
+        steamPos[i * 3 + 1] = -0.3 + Math.random() * 8.5;
+        steamPos[i * 3 + 2] = (Math.random() - 0.5) * 18;
+        steamSeeds[i] = Math.random() * Math.PI * 2;
+      }
+      const steamGeo = new THREE.BufferGeometry();
+      steamGeo.setAttribute('position', new THREE.BufferAttribute(steamPos, 3));
+      const steamMat = new THREE.PointsMaterial({
+        color: 0xfff7eb,
+        map: softTex,
+        size: 0.72,
+        transparent: true,
+        opacity: 0.34,
+        depthWrite: false,
+      });
+      this.weatherPrimaryPoints = new THREE.Points(steamGeo, steamMat);
+      this.weatherPrimarySeeds = steamSeeds;
+      this.weatherGroup.add(this.weatherPrimaryPoints);
+
+      const spiceCount = 70;
+      const spicePos = new Float32Array(spiceCount * 3);
+      const spiceCol = new Float32Array(spiceCount * 3);
+      const spiceSeeds = new Float32Array(spiceCount);
+      const cChili = new THREE.Color(0xff5a1f);
+      const cGold = new THREE.Color(0xffd166);
+      for (let i = 0; i < spiceCount; i++) {
+        spicePos[i * 3] = (Math.random() - 0.5) * 24;
+        spicePos[i * 3 + 1] = -0.5 + Math.random() * 9.5;
+        spicePos[i * 3 + 2] = (Math.random() - 0.5) * 16;
+        spiceSeeds[i] = Math.random() * Math.PI * 2;
+        const c = i % 2 === 0 ? cChili : cGold;
+        spiceCol[i * 3] = c.r;
+        spiceCol[i * 3 + 1] = c.g;
+        spiceCol[i * 3 + 2] = c.b;
+      }
+      const spiceGeo = new THREE.BufferGeometry();
+      spiceGeo.setAttribute('position', new THREE.BufferAttribute(spicePos, 3));
+      spiceGeo.setAttribute('color', new THREE.BufferAttribute(spiceCol, 3));
+      const spiceMat = new THREE.PointsMaterial({
+        vertexColors: true,
+        map: softTex,
+        size: 0.16,
+        transparent: true,
+        opacity: 0.85,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      this.weatherSecondaryPoints = new THREE.Points(spiceGeo, spiceMat);
+      this.weatherSecondarySeeds = spiceSeeds;
+      this.weatherGroup.add(this.weatherSecondaryPoints);
+    } else if (map === 'pirate') {
+      // Drifting ocean sea-spray mist + tropical sunlit breeze motes
+      const sprayCount = 85;
+      const sprayPos = new Float32Array(sprayCount * 3);
+      const spraySeeds = new Float32Array(sprayCount);
+      for (let i = 0; i < sprayCount; i++) {
+        sprayPos[i * 3] = (Math.random() - 0.5) * 34;
+        sprayPos[i * 3 + 1] = -0.5 + Math.random() * 5.8;
+        sprayPos[i * 3 + 2] = (Math.random() - 0.5) * 22;
+        spraySeeds[i] = Math.random() * Math.PI * 2;
+      }
+      const sprayGeo = new THREE.BufferGeometry();
+      sprayGeo.setAttribute('position', new THREE.BufferAttribute(sprayPos, 3));
+      const sprayMat = new THREE.PointsMaterial({
+        color: 0xe6fbff,
+        map: softTex,
+        size: 0.44,
+        transparent: true,
+        opacity: 0.34,
+        depthWrite: false,
+      });
+      this.weatherPrimaryPoints = new THREE.Points(sprayGeo, sprayMat);
+      this.weatherPrimarySeeds = spraySeeds;
+      this.weatherGroup.add(this.weatherPrimaryPoints);
+
+      const glintCount = 80;
+      const glintPos = new Float32Array(glintCount * 3);
+      const glintSeeds = new Float32Array(glintCount);
+      for (let i = 0; i < glintCount; i++) {
+        glintPos[i * 3] = (Math.random() - 0.5) * 32;
+        glintPos[i * 3 + 1] = 0.2 + Math.random() * 8.5;
+        glintPos[i * 3 + 2] = (Math.random() - 0.5) * 20;
+        glintSeeds[i] = Math.random() * Math.PI * 2;
+      }
+      const glintGeo = new THREE.BufferGeometry();
+      glintGeo.setAttribute('position', new THREE.BufferAttribute(glintPos, 3));
+      const glintMat = new THREE.PointsMaterial({
+        color: 0xfff5c0,
+        map: softTex,
+        size: 0.16,
+        transparent: true,
+        opacity: 0.72,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      this.weatherSecondaryPoints = new THREE.Points(glintGeo, glintMat);
+      this.weatherSecondarySeeds = glintSeeds;
+      this.weatherGroup.add(this.weatherSecondaryPoints);
     }
   }
 
@@ -2717,6 +3010,67 @@ export class SceneManager {
           if (y < 2.2) {
             y = 11.0;
           }
+          pos.setXYZ(i, x, y, z);
+        }
+        pos.needsUpdate = true;
+      }
+    } else if (map === 'hotpot') {
+      const hazard = this.latestHazard?.map === 'hotpot' ? this.latestHazard : null;
+      const steamBoost = hazard ? 0.8 + hazard.steamIntensity * 0.7 : 1.0;
+
+      if (this.weatherPrimaryPoints && this.weatherPrimarySeeds) {
+        const pos = this.weatherPrimaryPoints.geometry.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < pos.count; i++) {
+          const seed = this.weatherPrimarySeeds[i];
+          const x = pos.getX(i) + Math.sin(t * 1.1 + seed) * 0.65 * dt;
+          let y = pos.getY(i) + (1.1 + (seed % 0.8)) * steamBoost * dt;
+          const z = pos.getZ(i) + Math.cos(t * 0.9 + seed) * 0.55 * dt;
+          if (y > 8.6) {
+            y = -0.4;
+          }
+          pos.setXYZ(i, x, y, z);
+        }
+        pos.needsUpdate = true;
+        const steamMat = this.weatherPrimaryPoints.material as THREE.PointsMaterial;
+        steamMat.opacity = Math.min(0.46, 0.24 + (hazard?.steamIntensity ?? 0.5) * 0.18);
+      }
+
+      if (this.weatherSecondaryPoints && this.weatherSecondarySeeds) {
+        const pos = this.weatherSecondaryPoints.geometry.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < pos.count; i++) {
+          const seed = this.weatherSecondarySeeds[i];
+          const x = pos.getX(i) + Math.sin(t * 2.1 + seed) * 0.8 * dt;
+          let y = pos.getY(i) + (1.9 + (seed % 1.4)) * dt;
+          const z = pos.getZ(i) + Math.cos(t * 1.8 + seed) * 0.7 * dt;
+          if (y > 9.2) {
+            y = -0.5;
+          }
+          pos.setXYZ(i, x, y, z);
+        }
+        pos.needsUpdate = true;
+      }
+    } else if (map === 'pirate') {
+      if (this.weatherPrimaryPoints && this.weatherPrimarySeeds) {
+        const pos = this.weatherPrimaryPoints.geometry.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < pos.count; i++) {
+          const seed = this.weatherPrimarySeeds[i];
+          let x = pos.getX(i) + (2.4 + Math.sin(seed) * 0.8) * dt;
+          const y = pos.getY(i) + Math.sin(t * 1.3 + seed) * 0.35 * dt;
+          const z = pos.getZ(i) + Math.cos(t * 1.0 + seed) * 0.45 * dt;
+          if (x > 17) x = -17;
+          pos.setXYZ(i, x, y, z);
+        }
+        pos.needsUpdate = true;
+      }
+
+      if (this.weatherSecondaryPoints && this.weatherSecondarySeeds) {
+        const pos = this.weatherSecondaryPoints.geometry.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < pos.count; i++) {
+          const seed = this.weatherSecondarySeeds[i];
+          let x = pos.getX(i) + (1.8 + Math.sin(t * 1.2 + seed) * 0.4) * dt;
+          const y = pos.getY(i) + Math.sin(t * 1.5 + seed) * 0.35 * dt;
+          const z = pos.getZ(i) + Math.cos(t * 1.1 + seed) * 0.4 * dt;
+          if (x > 16) x = -16;
           pos.setXYZ(i, x, y, z);
         }
         pos.needsUpdate = true;

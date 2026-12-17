@@ -8,12 +8,18 @@ import type {
   BotDifficultyMetadata,
   BotPersonality,
   BotPersonalityMetadata,
+  CalloutBubble,
+  ChaosMutatorId,
+  ChaosMutatorMetadata,
+  EmoteType,
   GameMode,
   GameModeMetadata,
   LobbySticker,
   MapId,
   MapMetadata,
   PlayerInput,
+  SkinId,
+  SkinMetadata,
   SoloMode,
   SoloModeMetadata,
   WeaponMetadata,
@@ -163,8 +169,10 @@ export const ACCESSORY_IDS: AccessoryId[] = [
   'goggles',
   'sunglasses',
   'beanie',
+  'crown',
   'scarf',
   'cape',
+  'angel_wings',
 ];
 
 export const ACCESSORIES: Record<AccessoryId, AccessoryMetadata> = {
@@ -192,6 +200,13 @@ export const ACCESSORIES: Record<AccessoryId, AccessoryMetadata> = {
     emoji: '🧶',
     description: 'Mũ len quả bông ấm áp giữa mùa đông cực Bắc!',
   },
+  crown: {
+    id: 'crown',
+    name: 'Vương Miện',
+    emoji: '👑',
+    description: 'Vương miện vàng ròng tỏa sáng của nhà vô địch!',
+    unlockRule: 'Thắng 3 trận',
+  },
   scarf: {
     id: 'scarf',
     name: 'Khăn Choàng',
@@ -203,6 +218,53 @@ export const ACCESSORIES: Record<AccessoryId, AccessoryMetadata> = {
     name: 'Áo Choàng',
     emoji: '🦸',
     description: 'Áo choàng siêu anh hùng tung bay trên sàn đấu!',
+  },
+  angel_wings: {
+    id: 'angel_wings',
+    name: 'Cánh Thiên Thần',
+    emoji: '🪽',
+    description: 'Đôi cánh lông vũ trắng muốt bay bổng trên không!',
+    unlockRule: 'Hạ đo ván 10 lần',
+  },
+};
+
+export const SKIN_IDS: SkinId[] = ['classic', 'golden', 'sakura', 'obsidian'];
+
+export const SKINS: Record<SkinId, SkinMetadata> = {
+  classic: {
+    id: 'classic',
+    name: 'Nguyên Bản',
+    emoji: '🧸',
+    swatch: '#f4f1ea',
+    secondarySwatch: '#d9d0c1',
+    unlockRule: 'Mở khóa mặc định',
+  },
+  golden: {
+    id: 'golden',
+    name: 'Hoàng Kim',
+    emoji: '✨',
+    swatch: '#ffd23f',
+    secondarySwatch: '#ff9f1c',
+    unlockRule: 'Thắng 5 trận',
+    minWins: 5,
+  },
+  sakura: {
+    id: 'sakura',
+    name: 'Hoa Anh Đào',
+    emoji: '🌸',
+    swatch: '#ffb7d5',
+    secondarySwatch: '#ff70a6',
+    unlockRule: 'Hạ đo ván 15 lần',
+    minKos: 15,
+  },
+  obsidian: {
+    id: 'obsidian',
+    name: 'Hắc Ám',
+    emoji: '🖤',
+    swatch: '#2b2d42',
+    secondarySwatch: '#8d99ae',
+    unlockRule: 'Thắng 10 trận',
+    minWins: 10,
   },
 };
 
@@ -217,19 +279,27 @@ export function normalizeLoadout(
   fallbackAcc?: AccessoryId,
 ): AccessoryLoadout {
   const base: AccessoryLoadout = { ...DEFAULT_LOADOUT };
-  if (fallbackAcc === 'beanie') base.head = 'beanie';
+  if (fallbackAcc === 'beanie' || fallbackAcc === 'crown') base.head = fallbackAcc;
   else if (fallbackAcc === 'goggles' || fallbackAcc === 'sunglasses') base.eyes = fallbackAcc;
-  else if (fallbackAcc === 'scarf' || fallbackAcc === 'cape') base.back = fallbackAcc;
+  else if (fallbackAcc === 'scarf' || fallbackAcc === 'cape' || fallbackAcc === 'angel_wings') {
+    base.back = fallbackAcc;
+  }
 
   if (!loadout) return base;
   return {
-    head: loadout.head === 'beanie' || loadout.head === 'none' ? loadout.head : base.head,
+    head:
+      loadout.head === 'beanie' || loadout.head === 'crown' || loadout.head === 'none'
+        ? loadout.head
+        : base.head,
     eyes:
       loadout.eyes === 'goggles' || loadout.eyes === 'sunglasses' || loadout.eyes === 'none'
         ? loadout.eyes
         : base.eyes,
     back:
-      loadout.back === 'scarf' || loadout.back === 'cape' || loadout.back === 'none'
+      loadout.back === 'scarf' ||
+      loadout.back === 'cape' ||
+      loadout.back === 'angel_wings' ||
+      loadout.back === 'none'
         ? loadout.back
         : base.back,
   };
@@ -243,7 +313,16 @@ export function loadoutPrimaryAccessory(loadout?: AccessoryLoadout): AccessoryId
   return 'none';
 }
 
-export const MAP_IDS: MapId[] = ['submarine', 'iceberg', 'skywing', 'train', 'volcano', 'stadium'];
+export const MAP_IDS: MapId[] = [
+  'submarine',
+  'iceberg',
+  'skywing',
+  'train',
+  'volcano',
+  'stadium',
+  'hotpot',
+  'pirate',
+];
 
 export const MAPS: Record<MapId, MapMetadata> = {
   submarine: {
@@ -346,6 +425,40 @@ export const MAPS: Record<MapId, MapMetadata> = {
       [4.2, 1.2, -3.5],
       [-4.2, 1.2, 3.5],
       [4.2, 1.2, 3.5],
+    ],
+  },
+  hotpot: {
+    id: 'hotpot',
+    name: 'Đại Tiệc Nồi Lẩu',
+    description: 'Đấu trên nồi lẩu uyên ương hai ngăn cay & xương với đảo đậu phụ, ngó sen và cầu đũa!',
+    hazardLabel: 'Nước lẩu sôi sùng sục & cầu đũa',
+    friction: 0.56,
+    killY: -2.2,
+    roundDuration: 90,
+    spawnPoints: [
+      [-4.6, 1.2, -2.2],
+      [4.6, 1.2, -2.2],
+      [-4.6, 1.2, 2.2],
+      [4.6, 1.2, 2.2],
+      [0, 1.2, -3.2],
+      [0, 1.2, 3.2],
+    ],
+  },
+  pirate: {
+    id: 'pirate',
+    name: 'Đại Chiến Hải Tặc',
+    description: 'Đụng độ giữa hai chiến thuyền hải tặc với boong đuôi cao, cầu ván nối và đại bác!',
+    hazardLabel: 'Sóng cuộn nghiêng tàu & đại bác',
+    friction: 0.58,
+    killY: -3.2,
+    roundDuration: 90,
+    spawnPoints: [
+      [-6.0, 1.2, -2.4],
+      [-6.0, 1.2, 2.4],
+      [-4.6, 1.2, 0],
+      [6.0, 1.2, -2.4],
+      [6.0, 1.2, 2.4],
+      [4.6, 1.2, 0],
     ],
   },
 };
@@ -518,7 +631,7 @@ export const BOT_PERSONALITIES: Record<BotPersonality, BotPersonalityMetadata> =
   },
 };
 
-export const GAME_MODE_IDS: GameMode[] = ['brawl', 'teams', 'soccer', 'koth'];
+export const GAME_MODE_IDS: GameMode[] = ['brawl', 'teams', 'soccer', 'koth', 'party_cup'];
 
 export const GAME_MODES: Record<GameMode, GameModeMetadata> = {
   brawl: {
@@ -545,6 +658,12 @@ export const GAME_MODES: Record<GameMode, GameModeMetadata> = {
     emoji: '🏰',
     description: 'Giữ vòng ánh sáng trung tâm đủ 100% để chiến thắng!',
   },
+  party_cup: {
+    id: 'party_cup',
+    name: 'Cúp Hỗn Chiến',
+    emoji: '🏆',
+    description: 'Đấu 3 hiệp luân phiên chế độ + hiệu ứng Hỗn Loạn bất ngờ!',
+  },
 };
 
 export const SOLO_MODE_IDS: SoloMode[] = [
@@ -554,6 +673,7 @@ export const SOLO_MODE_IDS: SoloMode[] = [
   'teams',
   'soccer',
   'koth',
+  'party_cup',
 ];
 
 export const SOLO_MODES: Record<SoloMode, SoloModeMetadata> = {
@@ -592,6 +712,65 @@ export const SOLO_MODES: Record<SoloMode, SoloModeMetadata> = {
     name: 'Giữ Vòng',
     emoji: '🏰',
     description: 'Chiếm giữ vùng Vương Miện trung tâm tới 100%!',
+  },
+  party_cup: {
+    id: 'party_cup',
+    name: 'Cúp Hỗn Chiến',
+    emoji: '🏆',
+    description: 'Xoay vòng chế độ mỗi hiệp kèm biến cố Hỗn Loạn!',
+  },
+};
+
+export const CALLOUT_BUBBLES: Record<EmoteType, CalloutBubble> = {
+  wave: { emoji: '👋', text: '👋 Chào nha!' },
+  dance: { emoji: '😂', text: '😂 Quá đã!' },
+  angry: { emoji: '💢', text: '💢 Né ra!' },
+  help: { emoji: '🆘', text: '🆘 Cứu tui!' },
+};
+
+export const CHAOS_MUTATOR_IDS: ChaosMutatorId[] = [
+  'low_gravity',
+  'giant',
+  'turbo',
+  'banana_rain',
+  'bomb_rain',
+];
+
+export const CHAOS_MUTATORS: Record<ChaosMutatorId, ChaosMutatorMetadata> = {
+  low_gravity: {
+    id: 'low_gravity',
+    name: 'Không Trọng Lực',
+    icon: '🌙',
+    description: 'Nhảy cao tít mù, lơ lửng như trên Mặt Trăng!',
+    duration: 12,
+  },
+  giant: {
+    id: 'giant',
+    name: 'Thú Khổng Lồ',
+    icon: '🦖',
+    description: 'Tất cả to gấp rưỡi — một đấm bay nửa sàn!',
+    duration: 12,
+  },
+  turbo: {
+    id: 'turbo',
+    name: 'Siêu Tốc Độ',
+    icon: '⚡',
+    description: 'Chạy nhanh gấp bội và hồi thể lực cực tốc!',
+    duration: 12,
+  },
+  banana_rain: {
+    id: 'banana_rain',
+    name: 'Mưa Vỏ Chuối',
+    icon: '🍌',
+    description: 'Vỏ chuối rơi rợp trời — bước nhầm là trượt ngay!',
+    duration: 12,
+  },
+  bomb_rain: {
+    id: 'bomb_rain',
+    name: 'Mưa Bom Hẹn Giờ',
+    icon: '💣',
+    description: 'Bom nổ rơi liên tục từ trên trời xuống đấu trường!',
+    duration: 12,
   },
 };
 

@@ -205,9 +205,14 @@ export class BotAI {
     let grab = false;
     let dropkick = false;
     let headbutt = false;
+    let dodge = false;
+    let guard = false;
     let emote: EmoteType | null = null;
 
-    if (nearbyHeavyOutcome && mem.emoteCooldown <= 0 && this.nextRand(mem) < 0.65) {
+    if (bot.hp < 35 && mem.emoteCooldown <= 0 && this.nextRand(mem) < 0.35) {
+      emote = 'help';
+      mem.emoteCooldown = 7.0 + this.nextRand(mem) * 4.0;
+    } else if (nearbyHeavyOutcome && mem.emoteCooldown <= 0 && this.nextRand(mem) < 0.65) {
       const choices: EmoteType[] = ['dance', 'wave', 'angry'];
       emote = choices[Math.floor(this.nextRand(mem) * choices.length)];
       mem.emoteCooldown = 7.0 + this.nextRand(mem) * 4.0;
@@ -456,6 +461,23 @@ export class BotAI {
           break;
         }
       }
+    } else if (snapshot.hazard.map === 'hotpot') {
+      const h = snapshot.hazard;
+      if (h.boilSide && h.steamIntensity > 0.45 && !arena.isOverSafeGround(bot.x, bot.z, 0.55)) {
+        const onSide =
+          h.boilSide === 'both' ||
+          (h.boilSide === 'left' && bot.x < -0.5) ||
+          (h.boilSide === 'right' && bot.x > 0.5);
+        if (onSide) {
+          hazardUrgent = true;
+          const dx = safeAnchor.x - bot.x;
+          const dz = safeAnchor.z - bot.z;
+          const len = Math.hypot(dx, dz) || 1;
+          moveX = dx / len;
+          moveZ = dz / len;
+          sprint = bot.stamina > 18;
+        }
+      }
     }
 
     // 5b. Ticking Bomb & Armed Banana Trap Evasion
@@ -505,9 +527,10 @@ export class BotAI {
     }
 
     // 6. Mode-specific Goals: Soccer / KOTH / KO toss / weapon pickup / combat
+    const activeMode = snapshot.cupRoundMode ?? snapshot.gameMode;
     if (!hazardUrgent && !bombDanger) {
-      const ball = snapshot.gameMode === 'soccer' ? snapshot.ball : null;
-      const koth = snapshot.gameMode === 'koth' ? snapshot.koth : null;
+      const ball = activeMode === 'soccer' ? snapshot.ball : null;
+      const koth = activeMode === 'koth' ? snapshot.koth : null;
 
       if (ball) {
         const oppGoalX = bot.team === 'blue' ? -12.8 : 12.8;
@@ -654,9 +677,58 @@ export class BotAI {
           grab = true;
         } else if (nearestEnemy) {
           const chaseTarget = bruisedEnemy ?? nearestEnemy;
-          const dx = chaseTarget.x - bot.x;
-          const dz = chaseTarget.z - bot.z;
+          let targetX = chaseTarget.x;
+          let targetZ = chaseTarget.z;
+
+          // Bridge-aware pathing across Twin Pirate Ships or Hotpot Islands
+          if (snapshot.map === 'pirate' && bot.x * chaseTarget.x < -4.0) {
+            const useSouth = Math.abs(bot.z - 3.6) < Math.abs(bot.z + 2.6);
+            targetX = 0;
+            targetZ = useSouth ? 3.6 : -2.6;
+          } else if (
+            snapshot.map === 'hotpot' &&
+            !arena.isOverSafeGround((bot.x + chaseTarget.x) * 0.5, (bot.z + chaseTarget.z) * 0.5, 0)
+          ) {
+            const bridgeZ = bot.z >= 0 ? 3.6 : -3.6;
+            const bridgeX = bot.x < 0 ? -2.2 : 2.2;
+            targetX = Math.abs(bot.x) > 7.5 ? (bot.x < 0 ? -8.2 : 8.2) : bridgeX;
+            targetZ = Math.abs(bot.x) > 7.5 ? 0 : bridgeZ;
+          }
+
+          const dx = targetX - bot.x;
+          const dz = targetZ - bot.z;
           const dist = Math.hypot(dx, dz) || 1;
+          const enemyDist = Math.hypot(chaseTarget.x - bot.x, chaseTarget.z - bot.z) || 1;
+
+          // Interactive cannon / hazard button near bot
+          if (snapshot.mapProps && mem.actionCooldown <= 0) {
+            for (const prop of snapshot.mapProps) {
+              if (prop.cooldown > 0 || prop.kind === 'jump_pad') continue;
+              if (Math.hypot(prop.x - bot.x, prop.z - bot.z) < 1.65) {
+                if (prop.kind === 'cannon' || (prop.kind === 'hazard_button' && difficulty !== 'chill')) {
+                  punch = true;
+                  mem.actionCooldown = tuning.attackMin + 0.3;
+                  break;
+                }
+              }
+            }
+          }
+
+          // Smart defensive dodge/guard against enemy heavy charges or dropkicks
+          if (
+            !bot.weaponId &&
+            enemyDist < 2.8 &&
+            (chaseTarget.action === 'charge' ||
+              chaseTarget.action === 'dropkick' ||
+              chaseTarget.action === 'headbutt')
+          ) {
+            if (personality === 'acrobat' && bot.stamina > 18 && mem.actionCooldown <= 0) {
+              dodge = true;
+              mem.actionCooldown = 0.55;
+            } else if ((bot.guardHp ?? 100) > 20 && difficulty === 'chaos' && this.nextRand(mem) < 0.45) {
+              guard = true;
+            }
+          }
 
           const strafeWeight =
             personality === 'acrobat'
@@ -721,9 +793,11 @@ export class BotAI {
                 : 1.75;
 
           if (mem.actionCooldown <= 0) {
+            const edx = chaseTarget.x - bot.x;
+            const edz = chaseTarget.z - bot.z;
             const fx = Math.sin(bot.facing);
             const fz = Math.cos(bot.facing);
-            const alignDot = (fx * dx + fz * dz) / dist;
+            const alignDot = (fx * edx + fz * edz) / enemyDist;
             const aligned = alignDot > (isRangedWeapon ? 0.72 : 0.35);
 
             const headbuttWeight =
@@ -739,10 +813,10 @@ export class BotAI {
                 ? tuning.dropkickCd * 0.65
                 : tuning.dropkickCd;
 
-            if (bot.weaponType === 'banana' && dist <= 3.6) {
+            if (bot.weaponType === 'banana' && enemyDist <= 3.6) {
               punch = true;
               mem.actionCooldown = 0.75 + this.nextRand(mem) * 0.45;
-            } else if (dist <= attackRange && aligned) {
+            } else if (enemyDist <= attackRange && aligned) {
               const roll = this.nextRand(mem);
               const wantsHeadbutt =
                 !bot.weaponType &&
@@ -769,8 +843,8 @@ export class BotAI {
             } else if (
               !bot.weaponType &&
               mem.dropkickCooldown <= 0 &&
-              dist > 2.3 &&
-              dist < 3.6 &&
+              enemyDist > 2.3 &&
+              enemyDist < 3.6 &&
               aligned &&
               bot.stamina > 35 &&
               arena.isOverSafeGround(bot.x + fx * 4.5, bot.z + fz * 4.5, 0.55) &&
@@ -831,6 +905,8 @@ export class BotAI {
       grab,
       dropkick,
       headbutt,
+      dodge,
+      guard,
       emote,
     };
   }
@@ -892,11 +968,39 @@ export class BotAI {
   }
 
   private getSafeAnchor(bot: FighterSnapshot, snapshot: GameSnapshot): { x: number; z: number } {
-    if (snapshot.gameMode === 'koth' && snapshot.koth) {
+    const activeMode = snapshot.cupRoundMode ?? snapshot.gameMode;
+    if (activeMode === 'koth' && snapshot.koth) {
       return { x: snapshot.koth.x, z: snapshot.koth.z };
     }
     if (snapshot.hazard.map === 'submarine' || snapshot.hazard.map === 'stadium') {
       return { x: 0, z: 0 };
+    }
+    if (snapshot.hazard.map === 'pirate') {
+      if (Math.abs(bot.x) < 3.0) {
+        return Math.abs(bot.z - 3.6) < Math.abs(bot.z + 2.6) ? { x: 0, z: 3.6 } : { x: 0, z: -2.6 };
+      }
+      return { x: bot.x < 0 ? -7.4 : 7.4, z: 0 };
+    }
+    if (snapshot.hazard.map === 'hotpot') {
+      const islands = [
+        { x: 0, z: 0 },
+        { x: -5.6, z: -3.6 },
+        { x: 5.6, z: 3.6 },
+        { x: -5.6, z: 3.6 },
+        { x: 5.6, z: -3.6 },
+        { x: -10.6, z: 0 },
+        { x: 10.6, z: 0 },
+      ];
+      let best = islands[0];
+      let bestD = Infinity;
+      for (const isl of islands) {
+        const d = Math.hypot(isl.x - bot.x, isl.z - bot.z);
+        if (d < bestD) {
+          bestD = d;
+          best = isl;
+        }
+      }
+      return best;
     }
     if (snapshot.hazard.map === 'iceberg') {
       let best = { x: 0, z: 0 };

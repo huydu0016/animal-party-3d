@@ -1,5 +1,11 @@
 import * as THREE from 'three';
-import type { BallSnapshot, ProjectileSnapshot, WeaponSnapshot, WeaponType } from '../../shared/types';
+import type {
+  BallSnapshot,
+  CrateSnapshot,
+  ProjectileSnapshot,
+  WeaponSnapshot,
+  WeaponType,
+} from '../../shared/types';
 
 export interface WeaponVisual {
   id: string;
@@ -33,6 +39,17 @@ export interface BallVisual {
   renderPos: THREE.Vector3;
 }
 
+export interface CrateVisual {
+  id: string;
+  kind: CrateSnapshot['kind'];
+  root: THREE.Group;
+  bodyGroup: THREE.Group;
+  bodyMat: THREE.MeshStandardMaterial;
+  glowMat: THREE.MeshStandardMaterial | null;
+  baseColor: THREE.Color;
+  renderPos: THREE.Vector3;
+}
+
 interface WeaponTextureCache {
   panBumpMap: THREE.CanvasTexture;
   panRoughnessMap: THREE.CanvasTexture;
@@ -50,6 +67,9 @@ interface WeaponTextureCache {
   soccerBallMap: THREE.CanvasTexture;
   soccerBallBumpMap: THREE.CanvasTexture;
   softShadowMap: THREE.CanvasTexture;
+  woodCrateMap: THREE.CanvasTexture;
+  woodCrateBumpMap: THREE.CanvasTexture;
+  mysteryCrateMap: THREE.CanvasTexture;
 }
 
 let cachedTextures: WeaponTextureCache | null = null;
@@ -475,6 +495,56 @@ function getWeaponTextureCache(): WeaponTextureCache {
   shadowCtx.fillStyle = sGrad;
   shadowCtx.fillRect(0, 0, 128, 128);
 
+  // 12. Wooden cargo crate plank & bump maps
+  const [crateCanvas, crateCtx] = createCanvas(256, 256);
+  const [crateBumpCanvas, crateBumpCtx] = createCanvas(256, 256);
+  crateCtx.fillStyle = '#c48347';
+  crateCtx.fillRect(0, 0, 256, 256);
+  crateBumpCtx.fillStyle = '#909090';
+  crateBumpCtx.fillRect(0, 0, 256, 256);
+  for (let p = 0; p < 4; p++) {
+    const py = p * 64;
+    crateCtx.fillStyle = p % 2 === 0 ? '#ca894b' : '#bc7b3e';
+    crateCtx.fillRect(0, py + 2, 256, 60);
+    for (let g = 0; g < 14; g++) {
+      const gy = py + 6 + (g / 14) * 52;
+      crateCtx.strokeStyle = 'rgba(92, 50, 18, 0.22)';
+      crateCtx.lineWidth = 1.4;
+      crateCtx.beginPath();
+      crateCtx.moveTo(0, gy);
+      crateCtx.bezierCurveTo(85, gy + (pseudoNoise(g * 3.1 + p) - 0.5) * 6, 170, gy - (pseudoNoise(g * 5.7 + p) - 0.5) * 6, 256, gy);
+      crateCtx.stroke();
+    }
+    crateCtx.fillStyle = '#5c3314';
+    crateCtx.fillRect(0, py, 256, 3);
+    crateBumpCtx.fillStyle = '#383838';
+    crateBumpCtx.fillRect(0, py, 256, 4);
+  }
+
+  // 13. Mystery gold/cyan glowing ? crate panel texture
+  const [mysteryCanvas, mysteryCtx] = createCanvas(256, 256);
+  const mGrad = mysteryCtx.createRadialGradient(128, 128, 14, 128, 128, 148);
+  mGrad.addColorStop(0, '#5ce1e6');
+  mGrad.addColorStop(0.55, '#1982c4');
+  mGrad.addColorStop(1, '#113059');
+  mysteryCtx.fillStyle = mGrad;
+  mysteryCtx.fillRect(0, 0, 256, 256);
+  mysteryCtx.strokeStyle = '#ffd23f';
+  mysteryCtx.lineWidth = 22;
+  mysteryCtx.strokeRect(11, 11, 234, 234);
+  mysteryCtx.strokeStyle = '#ffe699';
+  mysteryCtx.lineWidth = 4;
+  mysteryCtx.strokeRect(28, 28, 200, 200);
+  mysteryCtx.font = '900 156px Fredoka, Nunito, system-ui, sans-serif';
+  mysteryCtx.textAlign = 'center';
+  mysteryCtx.textBaseline = 'middle';
+  mysteryCtx.lineJoin = 'round';
+  mysteryCtx.lineWidth = 14;
+  mysteryCtx.strokeStyle = '#14213d';
+  mysteryCtx.strokeText('?', 128, 136);
+  mysteryCtx.fillStyle = '#ffd23f';
+  mysteryCtx.fillText('?', 128, 136);
+
   cachedTextures = {
     panBumpMap: makeTexture(panBumpCanvas, false, 2, 2),
     panRoughnessMap: makeTexture(panRoughCanvas, false, 2, 2),
@@ -492,6 +562,9 @@ function getWeaponTextureCache(): WeaponTextureCache {
     soccerBallMap: makeTexture(soccerCanvas, true, 1, 1),
     soccerBallBumpMap: makeTexture(soccerBumpCanvas, false, 1, 1),
     softShadowMap: makeTexture(shadowCanvas, true, 1, 1),
+    woodCrateMap: makeTexture(crateCanvas, true, 1, 1),
+    woodCrateBumpMap: makeTexture(crateBumpCanvas, false, 1, 1),
+    mysteryCrateMap: makeTexture(mysteryCanvas, true, 1, 1),
   };
   return cachedTextures;
 }
@@ -1459,6 +1532,91 @@ export function createWeaponModel(type: WeaponType): {
  * Manages ground & parachuting weapon visuals in the arena.
  */
 export class WeaponMeshFactory {
+  private readonly crateVisuals = new Map<string, CrateVisual>();
+  private readonly projectileVisuals = new Map<string, ProjectileVisual>();
+
+  public syncCrates(
+    parent: THREE.Object3D,
+    crates: CrateSnapshot[] | undefined,
+    time: number,
+    dt = 1 / 60,
+    leadTime = 0
+  ): void {
+    const activeIds = new Set<string>();
+    const list = crates ?? [];
+    for (const c of list) {
+      activeIds.add(c.id);
+      let cv = this.crateVisuals.get(c.id);
+      if (!cv || cv.kind !== c.kind) {
+        if (cv) {
+          parent.remove(cv.root);
+          disposeCrateVisual(cv);
+        }
+        cv = createCrateVisual(c);
+        this.crateVisuals.set(c.id, cv);
+        parent.add(cv.root);
+      }
+      updateCrateVisual(cv, c, time, dt, leadTime);
+    }
+
+    for (const [id, cv] of this.crateVisuals.entries()) {
+      if (!activeIds.has(id)) {
+        parent.remove(cv.root);
+        disposeCrateVisual(cv);
+        this.crateVisuals.delete(id);
+      }
+    }
+  }
+
+  public clearCrates(parent?: THREE.Object3D): void {
+    for (const cv of this.crateVisuals.values()) {
+      parent?.remove(cv.root);
+      disposeCrateVisual(cv);
+    }
+    this.crateVisuals.clear();
+  }
+
+  public syncProjectiles(
+    parent: THREE.Object3D,
+    projectiles: ProjectileSnapshot[] | undefined,
+    time: number,
+    dt = 1 / 60,
+    leadTime = 0
+  ): void {
+    const activeIds = new Set<string>();
+    const list = projectiles ?? [];
+    for (const p of list) {
+      activeIds.add(p.id);
+      let pv = this.projectileVisuals.get(p.id);
+      if (!pv || pv.kind !== p.kind) {
+        if (pv) {
+          parent.remove(pv.root);
+          disposeProjectileVisual(pv);
+        }
+        pv = createProjectileVisual(p);
+        this.projectileVisuals.set(p.id, pv);
+        parent.add(pv.root);
+      }
+      updateProjectileVisual(pv, p, time, dt, leadTime);
+    }
+
+    for (const [id, pv] of this.projectileVisuals.entries()) {
+      if (!activeIds.has(id)) {
+        parent.remove(pv.root);
+        disposeProjectileVisual(pv);
+        this.projectileVisuals.delete(id);
+      }
+    }
+  }
+
+  public clearProjectiles(parent?: THREE.Object3D): void {
+    for (const pv of this.projectileVisuals.values()) {
+      parent?.remove(pv.root);
+      disposeProjectileVisual(pv);
+    }
+    this.projectileVisuals.clear();
+  }
+
   public createWeaponVisual(snapshot: WeaponSnapshot): WeaponVisual {
     const root = new THREE.Group();
     const bodyGroup = new THREE.Group();
@@ -1860,6 +2018,56 @@ export function createProjectileVisual(p: ProjectileSnapshot): ProjectileVisual 
       bodyGroup.add(stem);
       break;
     }
+
+    case 'cannonball': {
+      const ironMat = new THREE.MeshPhysicalMaterial({
+        color: 0x202530,
+        roughness: 0.34,
+        metalness: 0.78,
+        clearcoat: 0.32,
+      });
+      const seamMat = new THREE.MeshStandardMaterial({
+        color: 0x3b4252,
+        roughness: 0.36,
+        metalness: 0.82,
+      });
+      const emberCoreMat = new THREE.MeshBasicMaterial({ color: 0xfff3b0 });
+      const emberTailMat = new THREE.MeshBasicMaterial({
+        color: 0xff6a00,
+        transparent: true,
+        opacity: 0.88,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+
+      const ball = new THREE.Mesh(new THREE.SphereGeometry(0.35, 20, 16), ironMat);
+      ball.castShadow = true;
+      bodyGroup.add(ball);
+
+      const band = new THREE.Mesh(new THREE.TorusGeometry(0.352, 0.018, 6, 22), seamMat);
+      bodyGroup.add(band);
+
+      // Glowing hot fuse ember tail trailing along -Z
+      const tailGroup = new THREE.Group();
+      tailGroup.name = 'emberTail';
+      tailGroup.position.set(0, 0, -0.34);
+
+      const emberSphere = new THREE.Mesh(new THREE.OctahedronGeometry(0.11, 0), emberCoreMat);
+      tailGroup.add(emberSphere);
+
+      const flameCone = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.56, 10), emberTailMat);
+      flameCone.rotation.x = -Math.PI / 2;
+      flameCone.position.z = -0.26;
+      tailGroup.add(flameCone);
+
+      const innerCone = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.34, 8), emberCoreMat);
+      innerCone.rotation.x = -Math.PI / 2;
+      innerCone.position.z = -0.15;
+      tailGroup.add(innerCone);
+
+      bodyGroup.add(tailGroup);
+      break;
+    }
   }
 
   const visual: ProjectileVisual = {
@@ -1900,7 +2108,7 @@ export function updateProjectileVisual(
 
   v.bodyGroup.position.copy(v.renderPos);
 
-  if (p.kind === 'freeze_bolt' || p.kind === 'plunger_dart') {
+  if (p.kind === 'freeze_bolt' || p.kind === 'plunger_dart' || p.kind === 'cannonball') {
     const speedSq = p.vx * p.vx + p.vy * p.vy + p.vz * p.vz;
     if (speedSq > 0.05) {
       v.bodyGroup.lookAt(
@@ -1913,6 +2121,13 @@ export function updateProjectileVisual(
     }
     if (p.kind === 'freeze_bolt') {
       v.bodyGroup.rotateZ(time * 14);
+    } else if (p.kind === 'cannonball') {
+      const tail = v.bodyGroup.getObjectByName('emberTail');
+      if (tail) {
+        const flicker = 0.85 + Math.sin(time * 28) * 0.18 + Math.cos(time * 41) * 0.1;
+        tail.scale.set(flicker, flicker, 0.9 + Math.sin(time * 32) * 0.25);
+        tail.rotation.z = time * 15;
+      }
     }
   } else if (p.kind === 'banana_trap') {
     v.bodyGroup.rotation.set(0, p.rotY, 0);
@@ -2012,6 +2227,186 @@ export function updateSoccerBallVisual(
 }
 
 export function disposeBallVisual(v: BallVisual): void {
+  disposeHierarchy(v.root);
+}
+
+export function createCrateVisual(crate: CrateSnapshot): CrateVisual {
+  const tex = getWeaponTextureCache();
+  const root = new THREE.Group();
+  const bodyGroup = new THREE.Group();
+  root.add(bodyGroup);
+
+  const isMystery = crate.kind === 'mystery';
+  const baseColor = new THREE.Color(0xffffff);
+  const bodyMat = new THREE.MeshStandardMaterial({
+    map: isMystery ? tex.mysteryCrateMap : tex.woodCrateMap,
+    bumpMap: isMystery ? null : tex.woodCrateBumpMap,
+    bumpScale: isMystery ? 0 : 0.015,
+    color: 0xffffff,
+    roughness: isMystery ? 0.35 : 0.72,
+    metalness: isMystery ? 0.25 : 0.05,
+    emissive: isMystery ? new THREE.Color(0x0088aa) : new THREE.Color(0x000000),
+    emissiveIntensity: isMystery ? 0.42 : 0,
+  });
+
+  const coreBox = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.9, 0.9), bodyMat);
+  coreBox.castShadow = true;
+  coreBox.receiveShadow = true;
+  bodyGroup.add(coreBox);
+
+  let glowMat: THREE.MeshStandardMaterial | null = null;
+  if (isMystery) {
+    const trimMat = new THREE.MeshStandardMaterial({
+      color: 0xf4c44e,
+      roughness: 0.24,
+      metalness: 0.85,
+    });
+    glowMat = bodyMat;
+
+    // 12 metallic gold corner rails framing the mystery box
+    const railH = new THREE.BoxGeometry(0.96, 0.08, 0.08);
+    const railV = new THREE.BoxGeometry(0.08, 0.96, 0.08);
+    const railD = new THREE.BoxGeometry(0.08, 0.08, 0.96);
+    for (const sy of [-0.44, 0.44]) {
+      for (const sz of [-0.44, 0.44]) {
+        const rh = new THREE.Mesh(railH, trimMat);
+        rh.position.set(0, sy, sz);
+        bodyGroup.add(rh);
+      }
+      for (const sx of [-0.44, 0.44]) {
+        const rd = new THREE.Mesh(railD, trimMat);
+        rd.position.set(sx, sy, 0);
+        bodyGroup.add(rd);
+      }
+    }
+    for (const sx of [-0.44, 0.44]) {
+      for (const sz of [-0.44, 0.44]) {
+        const rv = new THREE.Mesh(railV, trimMat);
+        rv.position.set(sx, 0, sz);
+        bodyGroup.add(rv);
+      }
+    }
+  } else {
+    const slatMat = new THREE.MeshStandardMaterial({
+      color: 0x9b5d2b,
+      roughness: 0.78,
+      metalness: 0.04,
+    });
+    const bracketMat = new THREE.MeshStandardMaterial({
+      color: 0x4b5563,
+      roughness: 0.45,
+      metalness: 0.65,
+    });
+
+    // Raised outer wooden frame & diagonal cross-brace timber slats on 4 sides
+    const edgeH = new THREE.BoxGeometry(0.96, 0.09, 0.09);
+    const edgeV = new THREE.BoxGeometry(0.09, 0.96, 0.09);
+    const edgeD = new THREE.BoxGeometry(0.09, 0.09, 0.96);
+    for (const sy of [-0.43, 0.43]) {
+      for (const sz of [-0.43, 0.43]) {
+        const eh = new THREE.Mesh(edgeH, slatMat);
+        eh.position.set(0, sy, sz);
+        bodyGroup.add(eh);
+      }
+      for (const sx of [-0.43, 0.43]) {
+        const ed = new THREE.Mesh(edgeD, slatMat);
+        ed.position.set(sx, sy, 0);
+        bodyGroup.add(ed);
+      }
+    }
+    for (const sx of [-0.43, 0.43]) {
+      for (const sz of [-0.43, 0.43]) {
+        const ev = new THREE.Mesh(edgeV, slatMat);
+        ev.position.set(sx, 0, sz);
+        bodyGroup.add(ev);
+      }
+    }
+
+    const diagGeo = new THREE.BoxGeometry(0.98, 0.095, 0.04);
+    for (const side of [-1, 1]) {
+      const braceZ = new THREE.Mesh(diagGeo, slatMat);
+      braceZ.position.set(0, 0, side * 0.455);
+      braceZ.rotation.z = side * (Math.PI / 4);
+      bodyGroup.add(braceZ);
+
+      const braceX = new THREE.Mesh(diagGeo, slatMat);
+      braceX.position.set(side * 0.455, 0, 0);
+      braceX.rotation.y = Math.PI / 2;
+      braceX.rotation.x = side * (Math.PI / 4);
+      bodyGroup.add(braceX);
+    }
+
+    const cornerGeo = new THREE.BoxGeometry(0.14, 0.14, 0.14);
+    for (const sx of [-0.43, 0.43]) {
+      for (const sy of [-0.43, 0.43]) {
+        for (const sz of [-0.43, 0.43]) {
+          const corner = new THREE.Mesh(cornerGeo, bracketMat);
+          corner.position.set(sx, sy, sz);
+          bodyGroup.add(corner);
+        }
+      }
+    }
+  }
+
+  const visual: CrateVisual = {
+    id: crate.id,
+    kind: crate.kind,
+    root,
+    bodyGroup,
+    bodyMat,
+    glowMat,
+    baseColor,
+    renderPos: new THREE.Vector3(crate.x, crate.y, crate.z),
+  };
+  updateCrateVisual(visual, crate, 0, 1 / 60, 0);
+  return visual;
+}
+
+export function updateCrateVisual(
+  v: CrateVisual,
+  crate: CrateSnapshot,
+  time: number,
+  dt = 1 / 60,
+  leadTime = 0
+): void {
+  const targetX = crate.x + crate.vx * leadTime;
+  const targetY = crate.y + crate.vy * leadTime;
+  const targetZ = crate.z + crate.vz * leadTime;
+  const dx = targetX - v.renderPos.x;
+  const dy = targetY - v.renderPos.y;
+  const dz = targetZ - v.renderPos.z;
+  const distSq = dx * dx + dy * dy + dz * dz;
+
+  if (distSq > 25) {
+    v.renderPos.set(targetX, targetY, targetZ);
+  } else {
+    const alpha = 1 - Math.exp(-22 * dt);
+    v.renderPos.x += dx * alpha;
+    v.renderPos.y += dy * alpha;
+    v.renderPos.z += dz * alpha;
+  }
+
+  const hpRatio = Math.max(0, Math.min(1, crate.hp / Math.max(1, crate.maxHp)));
+  const dmg = 1 - hpRatio;
+  const wobbleAmp = dmg > 0.02 ? 0.03 + dmg * 0.08 : 0;
+  const wobbleFreq = 12 + dmg * 18;
+
+  v.bodyGroup.position.copy(v.renderPos);
+  v.bodyGroup.rotation.set(
+    Math.sin(time * wobbleFreq) * wobbleAmp,
+    crate.yaw,
+    Math.cos(time * wobbleFreq * 1.15) * wobbleAmp
+  );
+
+  // Darken slightly as crate takes damage
+  const darkTint = 1 - dmg * 0.42;
+  v.bodyMat.color.setRGB(darkTint, darkTint, darkTint);
+  if (v.glowMat) {
+    v.glowMat.emissiveIntensity = (0.38 + Math.sin(time * 4.5) * 0.14) * (0.65 + 0.35 * hpRatio);
+  }
+}
+
+export function disposeCrateVisual(v: CrateVisual): void {
   disposeHierarchy(v.root);
 }
 

@@ -52,6 +52,20 @@ function assertFiniteSnapshot(snap: GameSnapshot, context: string): void {
       assert.ok(Number.isFinite(n), `${context}: Non-finite value on ball`);
     }
   }
+  if (snap.crates) {
+    for (const c of snap.crates) {
+      for (const n of [c.x, c.y, c.z, c.vx, c.vy, c.vz, c.hp, c.yaw]) {
+        assert.ok(Number.isFinite(n), `${context}: Non-finite value on crate ${c.id}`);
+      }
+    }
+  }
+  if (snap.mapProps) {
+    for (const mp of snap.mapProps) {
+      for (const n of [mp.x, mp.y, mp.z, mp.rotY, mp.cooldown]) {
+        assert.ok(Number.isFinite(n), `${context}: Non-finite value on mapProp ${mp.id}`);
+      }
+    }
+  }
 }
 
 function makeInput(overrides: Partial<PlayerInput> = {}): PlayerInput {
@@ -336,6 +350,8 @@ function verifyMapSimulation(mapId: MapId): void {
   let sawTrainTunnel = false;
   let sawVolcanoGeyser = false;
   let sawVolcanoLavaRise = false;
+  let sawHotpotBoil = false;
+  let sawPirateWave = false;
   let sawElimination = false;
 
   // First 600 ticks: required baseline check with scripted player inputs + 5 bots
@@ -394,6 +410,10 @@ function verifyMapSimulation(mapId: MapId): void {
     } else if (snap.hazard.map === 'volcano') {
       if (snap.hazard.lavaLevel > -3.4) sawVolcanoLavaRise = true;
       if (snap.hazard.geysers.some((g) => g.state === 'erupting')) sawVolcanoGeyser = true;
+    } else if (snap.hazard.map === 'hotpot') {
+      if (snap.hazard.boilSide !== null && snap.hazard.steamIntensity > 0.4) sawHotpotBoil = true;
+    } else if (snap.hazard.map === 'pirate') {
+      if (Math.abs(snap.hazard.waveRoll) > 0.01) sawPirateWave = true;
     }
 
     if (tick === 599) {
@@ -411,6 +431,8 @@ function verifyMapSimulation(mapId: MapId): void {
       if (mapId === 'skywing' && sawSkyWindGust && sawSkyTilt) break;
       if (mapId === 'train' && sawTrainSway && sawTrainTunnel) break;
       if (mapId === 'volcano' && sawVolcanoGeyser && sawVolcanoLavaRise) break;
+      if (mapId === 'hotpot' && sawHotpotBoil) break;
+      if (mapId === 'pirate' && sawPirateWave) break;
     }
     if (tick >= 600 && mapId === 'stadium') break;
   }
@@ -523,6 +545,10 @@ function verifyMapSimulation(mapId: MapId): void {
   } else if (mapId === 'volcano') {
     assert.ok(sawVolcanoGeyser, 'volcano: geysers should erupt');
     assert.ok(sawVolcanoLavaRise, 'volcano: lavaLevel should rise');
+  } else if (mapId === 'hotpot') {
+    assert.ok(sawHotpotBoil, 'hotpot: broth sides should boil');
+  } else if (mapId === 'pirate') {
+    assert.ok(sawPirateWave, 'pirate: waveRoll should oscillate');
   } else if (mapId === 'stadium') {
     const lastSnap = sim.getSnapshot();
     assert.equal(lastSnap.hazard.map, 'stadium', 'stadium: hazard map must be stadium');
@@ -986,6 +1012,329 @@ function verifyNewModesAndMechanics(): void {
   );
 }
 
+function verifyWave1BProCombatPropsCratesCup(): void {
+  console.log('2d) Testing Pro Combat (dodge/charge/parry/clash/combo), Crates, MapProps, Mutators, party_cup, and PhotoBooth...');
+
+  // 1) Pro Combat: dodge, hold-to-charge smash, perfect parry, clash, comboCount
+  const proSim = new GameSimulation({
+    map: 'stadium',
+    targetScore: 5,
+    roster: [
+      { id: 'p1', name: 'P1', animal: 'corgi', skin: 'golden', isBot: false, color: '#ff595e' },
+      { id: 'p2', name: 'P2', animal: 'cat', skin: 'sakura', isBot: false, color: '#ffca3a' },
+      { id: 'p3', name: 'P3', animal: 'duck', skin: 'obsidian', isBot: false, color: '#8ac926' },
+    ],
+  });
+
+  const proEvents = new Set<GameEventType>();
+  let sawDodge = false;
+  let sawCharging = false;
+  let sawParry = false;
+  let sawClash = false;
+  let sawCombo = false;
+
+  // Step 1a: Walk p1 -> (-0.8, 0) & p2 -> (0.5, 0), test dodge roll
+  for (let t = 0; t < 180; t++) {
+    const s = proSim.getSnapshot();
+    const f1 = s.fighters.find((f) => f.id === 'p1')!;
+    const f2 = s.fighters.find((f) => f.id === 'p2')!;
+    const f3 = s.fighters.find((f) => f.id === 'p3')!;
+    assert.equal(f1.skin, 'golden');
+    assert.equal(f2.skin, 'sakura');
+    assert.equal(f3.skin, 'obsidian');
+
+    proSim.setInput('p1', makeInput({
+      moveX: f1.x < -0.8 ? 1 : 0,
+      moveZ: -f1.z * 0.5,
+      dodge: t === 10,
+    }));
+    proSim.setInput('p2', makeInput({
+      moveX: f2.x > 0.5 ? -1 : 0,
+      moveZ: -f2.z * 0.5,
+    }));
+    proSim.setInput('p3', makeInput({ moveX: -0.5, moveZ: 1 }));
+    proSim.step(PHYSICS.FIXED_DT);
+    const out = proSim.flushSnapshot();
+    assertFiniteSnapshot(out, `pro-prep@${t}`);
+    for (const ev of out.events) proEvents.add(ev.type);
+    const f1Out = out.fighters.find((f) => f.id === 'p1')!;
+    if (f1Out.action === 'dodge' || (f1Out.dodgeTimer ?? 0) > 0) sawDodge = true;
+  }
+  assert.ok(sawDodge && proEvents.has('dodge'), 'Expected dodge roll action and dodge event');
+
+  // Step 1b: Hold-to-Charge Heavy Smash on p2 -> check action='charge', chargeRatio > 0, release -> 'chargeHit' & comboCount >= 1
+  for (let t = 0; t < 95; t++) {
+    const s = proSim.getSnapshot();
+    const f1 = s.fighters.find((f) => f.id === 'p1')!;
+    const f2 = s.fighters.find((f) => f.id === 'p2')!;
+    const dx = f2.x - f1.x;
+    const dz = f2.z - f1.z;
+    const d = Math.hypot(dx, dz) || 1;
+    const chargingWindow = t >= 15 && t < 58; // ~0.72s hold
+    proSim.setInput('p1', makeInput({
+      moveX: t < 15 || chargingWindow ? (dx / d) * 0.5 : 0,
+      moveZ: t < 15 || chargingWindow ? (dz / d) * 0.5 : 0,
+      punch: chargingWindow,
+    }));
+    proSim.setInput('p2', makeInput());
+    proSim.step(PHYSICS.FIXED_DT);
+    const out = proSim.flushSnapshot();
+    assertFiniteSnapshot(out, `pro-charge@${t}`);
+    for (const ev of out.events) proEvents.add(ev.type);
+    const f1Out = out.fighters.find((f) => f.id === 'p1')!;
+    if (f1Out.action === 'charge' && (f1Out.chargeRatio ?? 0) > 0.25) sawCharging = true;
+    if ((f1Out.comboCount ?? 0) >= 1) sawCombo = true;
+  }
+  assert.ok(sawCharging, 'Expected fighter to enter charge action with chargeRatio > 0.25');
+  assert.ok(proEvents.has('chargeHit'), 'Expected releasing charged smash to emit chargeHit');
+  assert.ok(sawCombo, 'Expected comboCount >= 1 after landing hits');
+
+  // Step 1c: Bubble Guard & Perfect Parry (bring p1 and p2 close, p2 raises guard just before p1 punches)
+  for (let t = 0; t < 120; t++) {
+    const s = proSim.getSnapshot();
+    const f1 = s.fighters.find((f) => f.id === 'p1')!;
+    const f2 = s.fighters.find((f) => f.id === 'p2')!;
+    const dx = f2.x - f1.x;
+    const dz = f2.z - f1.z;
+    const d = Math.hypot(dx, dz) || 1;
+    // Walk together for 50 ticks, then p2 taps guard at tick 60 while p1 punches at tick 61/62
+    const walk = t < 55;
+    proSim.setInput('p1', makeInput({
+      moveX: walk ? dx / d : dx / d * 0.3,
+      moveZ: walk ? dz / d : dz / d * 0.3,
+      punch: t === 61,
+    }));
+    proSim.setInput('p2', makeInput({
+      moveX: walk ? -dx / d : -dx / d * 0.3,
+      moveZ: walk ? -dz / d : -dz / d * 0.3,
+      guard: t >= 58 && t <= 72,
+    }));
+    proSim.step(PHYSICS.FIXED_DT);
+    const out = proSim.flushSnapshot();
+    assertFiniteSnapshot(out, `pro-parry@${t}`);
+    for (const ev of out.events) {
+      proEvents.add(ev.type);
+      if (ev.type === 'parry') sawParry = true;
+    }
+    if (sawParry) break;
+  }
+  assert.ok(sawParry, 'Expected guard rising edge (<0.18s) to Perfect Parry incoming punch');
+
+  // Step 1d: Attack Clash (wait for stagger/guard clear, walk into melee range & punch simultaneously)
+  let clashStartTick = -1;
+  for (let t = 0; t < 240; t++) {
+    const s = proSim.getSnapshot();
+    const f1 = s.fighters.find((f) => f.id === 'p1')!;
+    const f2 = s.fighters.find((f) => f.id === 'p2')!;
+    const dx = f2.x - f1.x;
+    const dz = f2.z - f1.z;
+    const d = Math.hypot(dx, dz) || 1;
+    const ready =
+      d <= 1.45 &&
+      f1.statusEffect !== 'shocked' &&
+      f2.statusEffect !== 'shocked' &&
+      f1.action !== 'ko' &&
+      f2.action !== 'ko' &&
+      f1.action !== 'guard' &&
+      f2.action !== 'guard';
+    if (clashStartTick === -1 && ready) {
+      clashStartTick = t;
+    } else if (clashStartTick !== -1 && t > clashStartTick + 32) {
+      clashStartTick = -1;
+    }
+    const pressNow = clashStartTick !== -1 && t === clashStartTick;
+    proSim.setInput('p1', makeInput({
+      moveX: (dx / d) * (d > 0.9 ? 1 : 0.35),
+      moveZ: (dz / d) * (d > 0.9 ? 1 : 0.35),
+      punch: pressNow,
+    }));
+    proSim.setInput('p2', makeInput({
+      moveX: (-dx / d) * (d > 0.9 ? 1 : 0.35),
+      moveZ: (-dz / d) * (d > 0.9 ? 1 : 0.35),
+      punch: pressNow,
+    }));
+    proSim.step(PHYSICS.FIXED_DT);
+    const out = proSim.flushSnapshot();
+    assertFiniteSnapshot(out, `pro-clash@${t}`);
+    if (out.events.some((e) => e.type === 'clash')) {
+      sawClash = true;
+      break;
+    }
+  }
+  assert.ok(sawClash, 'Expected simultaneous mutual punches to emit clash event');
+
+  // Step 1e: Wait for crate spawn + mutator activation + break a crate on stadium
+  let sawCrate = false;
+  let sawCrateBreak = false;
+  let sawMutator = false;
+  for (let t = 0; t < 1100; t++) {
+    const s = proSim.getSnapshot();
+    const f1 = s.fighters.find((f) => f.id === 'p1')!;
+    if (s.crates && s.crates.length > 0) {
+      sawCrate = true;
+      const c = s.crates[0];
+      const dx = c.x - f1.x;
+      const dz = c.z - f1.z;
+      const d = Math.hypot(dx, dz) || 1;
+      proSim.setInput('p1', makeInput({
+        moveX: d > 0.4 ? dx / d : 0,
+        moveZ: d > 0.4 ? dz / d : 0,
+        punch: d < 1.9 && t % 22 === 1,
+      }));
+    } else {
+      proSim.setInput('p1', makeInput());
+    }
+    proSim.setInput('p2', makeInput());
+    proSim.setInput('p3', makeInput());
+    proSim.step(PHYSICS.FIXED_DT);
+    const out = proSim.flushSnapshot();
+    assertFiniteSnapshot(out, `crates-mutator@${t}`);
+    if (out.events.some((e) => e.type === 'crateBreak')) sawCrateBreak = true;
+    if (out.activeMutator) sawMutator = true;
+    if (sawCrate && sawCrateBreak && sawMutator) break;
+  }
+  proSim.dispose();
+  assert.ok(sawCrate && sawCrateBreak, 'Expected crate to spawn and break with crateBreak event');
+  assert.ok(sawMutator, 'Expected Chaos Mutator to activate automatically');
+
+  // 2) Interactive Map Props: submarine jump_pad, hotpot hazard_button, pirate cannon
+  const padSim = new GameSimulation({ map: 'submarine', targetScore: 3, roster: makeRoster(2, 0) });
+  let sawJumpPad = false;
+  for (let t = 0; t < 150; t++) {
+    const s = padSim.getSnapshot();
+    const f1 = s.fighters.find((f) => f.id === 'human_1')!;
+    const pad = s.mapProps?.find((p) => p.kind === 'jump_pad' && p.x < 0)!;
+    assert.ok(pad, 'Submarine must expose left jump_pad in mapProps');
+    const dx = pad.x - f1.x;
+    const dz = pad.z - f1.z;
+    const d = Math.hypot(dx, dz) || 1;
+    padSim.setInput('human_1', makeInput({ moveX: dx / d, moveZ: dz / d }));
+    padSim.step(PHYSICS.FIXED_DT);
+    const out = padSim.flushSnapshot();
+    if (out.events.some((e) => e.type === 'jumpPad')) {
+      sawJumpPad = true;
+      break;
+    }
+  }
+  padSim.dispose();
+  assert.ok(sawJumpPad, 'Expected walking onto submarine jump_pad to emit jumpPad event');
+
+  const btnSim = new GameSimulation({ map: 'hotpot', targetScore: 3, roster: makeRoster(2, 0) });
+  let sawButtonSurge = false;
+  for (let t = 0; t < 280; t++) {
+    const s = btnSim.getSnapshot();
+    const f1 = s.fighters.find((f) => f.id === 'human_1')!;
+    const btn = s.mapProps?.find((p) => p.kind === 'hazard_button')!;
+    assert.ok(btn, 'Hotpot must expose hazard_button in mapProps');
+    // Spawn[0] is on the NW tofu island (-4.6, -2.2); cross the chopstick bridge (z = -3.6) onto the center divider first
+    const navX = f1.x < -0.6 ? 0 : btn.x;
+    const navZ = f1.x < -0.6 ? -3.6 : btn.z;
+    const dx = navX - f1.x;
+    const dz = navZ - f1.z;
+    const dNav = Math.hypot(dx, dz) || 1;
+    const dBtn = Math.hypot(btn.x - f1.x, btn.z - f1.z);
+    btnSim.setInput('human_1', makeInput({
+      moveX: dBtn > 0.35 ? dx / dNav : 0,
+      moveZ: dBtn > 0.35 ? dz / dNav : 0,
+      grab: dBtn < 1.5 && t % 2 === 0,
+    }));
+    btnSim.step(PHYSICS.FIXED_DT);
+    const out = btnSim.flushSnapshot();
+    if (
+      out.events.some((e) => e.type === 'chaosEvent') &&
+      out.hazard.map === 'hotpot' &&
+      out.hazard.boilSide === 'both'
+    ) {
+      sawButtonSurge = true;
+      break;
+    }
+  }
+  btnSim.dispose();
+  assert.ok(sawButtonSurge, 'Expected pressing hotpot hazard_button to trigger both-sides boil');
+
+  const canSim = new GameSimulation({ map: 'pirate', targetScore: 3, roster: makeRoster(2, 0) });
+  let sawCannonFire = false;
+  for (let t = 0; t < 160; t++) {
+    const s = canSim.getSnapshot();
+    const f1 = s.fighters.find((f) => f.id === 'human_1')!;
+    const cannon = s.mapProps?.find((p) => p.kind === 'cannon' && p.x < 0)!;
+    assert.ok(cannon, 'Pirate must expose West cannon in mapProps');
+    const dx = cannon.x - f1.x;
+    const dz = cannon.z - f1.z;
+    const d = Math.hypot(dx, dz) || 1;
+    canSim.setInput('human_1', makeInput({
+      moveX: d > 0.35 ? dx / d : 0,
+      moveZ: d > 0.35 ? dz / d : 0,
+      grab: d < 1.55 && t % 2 === 0,
+    }));
+    canSim.step(PHYSICS.FIXED_DT);
+    const out = canSim.flushSnapshot();
+    if (
+      out.events.some((e) => e.type === 'cannon') &&
+      out.projectiles?.some((p) => p.kind === 'cannonball')
+    ) {
+      sawCannonFire = true;
+      break;
+    }
+  }
+  canSim.dispose();
+  assert.ok(sawCannonFire, 'Expected firing pirate cannon to emit cannon event and cannonball projectile');
+
+  // 3) party_cup mode rotation + match_end Podium Photo Booth (podiumBrawlTimer -> photoSnap)
+  const cupSim = new GameSimulation({
+    map: 'submarine',
+    gameMode: 'party_cup',
+    targetScore: 2,
+    roster: makeRoster(2, 0),
+  });
+  const r1Snap = cupSim.getSnapshot();
+  assert.equal(r1Snap.gameMode, 'party_cup');
+  assert.equal(r1Snap.cupRoundMode, 'brawl');
+  cupSim.startNextRound();
+  const r2Snap = cupSim.getSnapshot();
+  assert.equal(r2Snap.cupRoundMode, 'koth');
+  assert.ok(r2Snap.koth, 'Party cup round 2 (koth) must initialize KOTH zone');
+
+  // Force match_end from 2 round wins and verify podiumBrawlTimer -> photoSnap
+  cupSim.resetMatch();
+  let sawPhotoSnap = false;
+  for (let roundPlay = 0; roundPlay < 2; roundPlay++) {
+    for (let t = 0; t < 600; t++) {
+      const snap = cupSim.getSnapshot();
+      const f2 = snap.fighters.find((f) => f.id === 'human_2');
+      const dirZ = f2 && f2.z < 0 ? -1 : 1;
+      cupSim.setInput('human_1', makeInput());
+      cupSim.setInput('human_2', makeInput({ moveX: 0, moveZ: dirZ, sprint: true }));
+      cupSim.step(PHYSICS.FIXED_DT);
+      const out = cupSim.flushSnapshot();
+      if (out.phase === 'round_end') {
+        // Fast-forward round_end
+        for (let w = 0; w < 260; w++) {
+          cupSim.step(PHYSICS.FIXED_DT);
+          if (cupSim.getPhase() !== 'round_end') break;
+        }
+        break;
+      }
+      if (out.phase === 'match_end') break;
+    }
+  }
+  assert.equal(cupSim.getPhase(), 'match_end', 'Expected party_cup match to reach match_end');
+  for (let t = 0; t < 340; t++) {
+    cupSim.step(PHYSICS.FIXED_DT);
+    const out = cupSim.flushSnapshot();
+    if (out.events.some((e) => e.type === 'photoSnap') && out.photoSnapped === true) {
+      sawPhotoSnap = true;
+      break;
+    }
+  }
+  cupSim.dispose();
+  assert.ok(sawPhotoSnap, 'Expected podiumBrawlTimer countdown in match_end to trigger photoSnap');
+
+  console.log(
+    '   ✓ Pro Combat (dodge/chargeHit/parry/clash/combo), crates, props (jump_pad/button/cannon), mutator, party_cup, and photoSnap verified.',
+  );
+}
+
 class WsTestClient {
   readonly ws: WebSocket;
   readonly messages: ServerMessage[] = [];
@@ -1160,15 +1509,17 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
     assert.equal(joined2.roomCode, roomCode);
     await client1.waitFor((m) => m.type === 'lobby_state' && m.lobby.players.length === 2);
 
-    // Switch animals + multi-slot loadout + team + sticker chat + ready + update settings
+    // Switch animals + multi-slot loadout + skin + team + sticker chat + ready + update settings
     client1.send({ type: 'select_animal', animal: 'panda' });
     client1.send({
       type: 'select_loadout',
-      loadout: { head: 'beanie', eyes: 'sunglasses', back: 'scarf' },
+      loadout: { head: 'crown', eyes: 'sunglasses', back: 'angel_wings' },
     });
+    client1.send({ type: 'select_skin', skin: 'golden' });
     client1.send({ type: 'select_team', team: 'red' });
     client2.send({ type: 'select_animal', animal: 'duck' });
     client2.send({ type: 'select_accessory', accessory: 'cape' });
+    client2.send({ type: 'select_skin', skin: 'sakura' });
     client2.send({ type: 'select_team', team: 'blue' });
     client2.send({ type: 'toggle_ready' });
     client1.send({ type: 'lobby_chat', stickerId: 'soccer' });
@@ -1192,9 +1543,10 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
           (p) =>
             p.id === client1.playerId &&
             p.animal === 'panda' &&
-            p.accessory === 'beanie' &&
+            p.accessory === 'crown' &&
+            p.skin === 'golden' &&
             p.loadout?.eyes === 'sunglasses' &&
-            p.loadout?.back === 'scarf' &&
+            p.loadout?.back === 'angel_wings' &&
             p.team === 'red',
         ) &&
         m.lobby.players.some(
@@ -1202,6 +1554,7 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
             p.id === client2.playerId &&
             p.animal === 'duck' &&
             p.accessory === 'cape' &&
+            p.skin === 'sakura' &&
             p.team === 'blue' &&
             p.ready,
         ),
@@ -1219,13 +1572,23 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
     assert.equal(firstSnapMsg1.snapshot.fighters.length, 4, 'Expected 2 players + 2 bots = 4 fighters');
     assert.equal(
       firstSnapMsg1.snapshot.fighters.find((f) => f.id === client1.playerId)?.accessory,
-      'beanie',
+      'crown',
       'Player 1 accessory should carry into match snapshot'
+    );
+    assert.equal(
+      firstSnapMsg1.snapshot.fighters.find((f) => f.id === client1.playerId)?.skin,
+      'golden',
+      'Player 1 skin should carry into match snapshot'
     );
     assert.equal(
       firstSnapMsg1.snapshot.fighters.find((f) => f.id === client2.playerId)?.accessory,
       'cape',
       'Player 2 accessory should carry into match snapshot'
+    );
+    assert.equal(
+      firstSnapMsg1.snapshot.fighters.find((f) => f.id === client2.playerId)?.skin,
+      'sakura',
+      'Player 2 skin should carry into match snapshot'
     );
 
     const initialPos = new Map<string, { x: number; z: number }>();
@@ -1378,7 +1741,7 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
 
 async function main(): Promise<void> {
   assert.equal(ANIMAL_IDS.length, 12, 'Expected 12 animals in ANIMAL_IDS');
-  assert.equal(MAP_IDS.length, 6, 'Expected 6 maps in MAP_IDS');
+  assert.equal(MAP_IDS.length, 8, 'Expected 8 maps in MAP_IDS');
   assert.equal(WEAPON_TYPES.length, 9, 'Expected 9 weapon types in WEAPON_TYPES');
   verifyScriptedCombatAndWeapons();
   for (const mapId of MAP_IDS) {
@@ -1386,6 +1749,7 @@ async function main(): Promise<void> {
   }
   verifyBotDifficultiesAndModes();
   verifyNewModesAndMechanics();
+  verifyWave1BProCombatPropsCratesCup();
   await verifyMultiplayerServerE2E();
   console.log('\nALL AUTOMATED VERIFICATION CHECKS PASSED!');
 }

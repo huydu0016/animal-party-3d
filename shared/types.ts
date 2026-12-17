@@ -12,7 +12,15 @@ export type AnimalId =
   | 'otter'
   | 'dino';
 
-export type MapId = 'submarine' | 'iceberg' | 'skywing' | 'train' | 'volcano' | 'stadium';
+export type MapId =
+  | 'submarine'
+  | 'iceberg'
+  | 'skywing'
+  | 'train'
+  | 'volcano'
+  | 'stadium'
+  | 'hotpot'
+  | 'pirate';
 
 export type MapChoice = MapId | 'random';
 
@@ -37,29 +45,57 @@ export type FighterAction =
   | 'grabbing'
   | 'carrying'
   | 'ledge_grab'
+  | 'dodge'
+  | 'charge'
+  | 'guard'
+  | 'parry'
   | 'ko'
   | 'eliminated'
   | 'celebrate';
 
-export type EmoteType = 'wave' | 'dance' | 'angry';
+export type EmoteType = 'wave' | 'dance' | 'angry' | 'help';
 
-export type AccessoryId = 'none' | 'goggles' | 'sunglasses' | 'beanie' | 'scarf' | 'cape';
+export type AccessoryId =
+  | 'none'
+  | 'goggles'
+  | 'sunglasses'
+  | 'beanie'
+  | 'scarf'
+  | 'cape'
+  | 'crown'
+  | 'angel_wings';
+
+export type SkinId = 'classic' | 'golden' | 'sakura' | 'obsidian';
+
+export type ChaosMutatorId =
+  | 'low_gravity'
+  | 'giant'
+  | 'turbo'
+  | 'banana_rain'
+  | 'bomb_rain';
 
 export interface AccessoryLoadout {
-  head: 'none' | 'beanie';
+  head: 'none' | 'beanie' | 'crown';
   eyes: 'none' | 'goggles' | 'sunglasses';
-  back: 'none' | 'scarf' | 'cape';
+  back: 'none' | 'scarf' | 'cape' | 'angel_wings';
 }
 
 export type TeamId = 'red' | 'blue';
 
-export type GameMode = 'brawl' | 'teams' | 'soccer' | 'koth';
+export type GameMode = 'brawl' | 'teams' | 'soccer' | 'koth' | 'party_cup';
 
 export type BotDifficulty = 'chill' | 'normal' | 'chaos';
 
 export type BotPersonality = 'brawler' | 'acrobat' | 'trickster' | 'grappler';
 
-export type SoloMode = 'classic' | 'weapons' | 'duel' | 'teams' | 'soccer' | 'koth';
+export type SoloMode =
+  | 'classic'
+  | 'weapons'
+  | 'duel'
+  | 'teams'
+  | 'soccer'
+  | 'koth'
+  | 'party_cup';
 
 export type GraphicsQuality = 'high' | 'smooth';
 
@@ -82,6 +118,31 @@ export interface AccessoryMetadata {
   name: string;
   emoji: string;
   description: string;
+  unlockRule?: string;
+}
+
+export interface SkinMetadata {
+  id: SkinId;
+  name: string;
+  emoji: string;
+  swatch: string;
+  secondarySwatch: string;
+  unlockRule: string;
+  minWins?: number;
+  minKos?: number;
+}
+
+export interface ChaosMutatorMetadata {
+  id: ChaosMutatorId;
+  name: string;
+  icon: string;
+  description: string;
+  duration: number;
+}
+
+export interface CalloutBubble {
+  emoji: string;
+  text: string;
 }
 
 export interface BotDifficultyMetadata {
@@ -126,6 +187,8 @@ export interface PlayerInput {
   grab: boolean;
   dropkick: boolean;
   headbutt: boolean;
+  dodge?: boolean;
+  guard?: boolean;
   emote?: EmoteType | null;
   seq?: number;
 }
@@ -138,6 +201,7 @@ export interface RosterEntry {
   color: string;
   accessory?: AccessoryId;
   loadout?: AccessoryLoadout;
+  skin?: SkinId;
   team?: TeamId;
   personality?: BotPersonality;
   lastInputSeq?: number;
@@ -190,6 +254,7 @@ export interface FighterSnapshot {
   invulnTimer: number;
   accessory?: AccessoryId;
   loadout?: AccessoryLoadout;
+  skin?: SkinId;
   team?: TeamId;
   personality?: BotPersonality;
   lastInputSeq?: number;
@@ -197,6 +262,13 @@ export interface FighterSnapshot {
   shockedTimer?: number;
   struggleProgress?: number;
   ledgeGrabbing?: boolean;
+  chargeRatio?: number;
+  guarding?: boolean;
+  guardHp?: number;
+  dodgeTimer?: number;
+  comboCount?: number;
+  sizeScale?: number;
+  speechText?: string;
 }
 
 export interface WeaponSnapshot {
@@ -260,6 +332,22 @@ export type HazardSnapshot =
       lastGoalTeam: TeamId | null;
       goalFlashTimer: number;
       warning: string | null;
+    }
+  | {
+      map: 'hotpot';
+      mapId?: 'hotpot';
+      time: number;
+      boilSide: 'left' | 'right' | 'both' | null;
+      steamIntensity: number;
+      warning: string | null;
+    }
+  | {
+      map: 'pirate';
+      mapId?: 'pirate';
+      time: number;
+      waveRoll: number;
+      cannonCooldown: number;
+      warning: string | null;
     };
 
 export type GameEventType =
@@ -286,7 +374,16 @@ export type GameEventType =
   | 'slip'
   | 'goal'
   | 'ledge'
-  | 'spectatorThrow';
+  | 'spectatorThrow'
+  | 'dodge'
+  | 'parry'
+  | 'clash'
+  | 'chargeHit'
+  | 'crateBreak'
+  | 'cannon'
+  | 'jumpPad'
+  | 'chaosEvent'
+  | 'photoSnap';
 
 export interface GameEvent {
   id: string;
@@ -304,7 +401,7 @@ export interface GameEvent {
 
 export interface ProjectileSnapshot {
   id: string;
-  kind: 'freeze_bolt' | 'plunger_dart' | 'banana_trap' | 'tomato';
+  kind: 'freeze_bolt' | 'plunger_dart' | 'banana_trap' | 'tomato' | 'cannonball';
   ownerId: string;
   x: number;
   y: number;
@@ -314,6 +411,32 @@ export interface ProjectileSnapshot {
   vz: number;
   rotY: number;
   armed?: boolean;
+}
+
+export interface CrateSnapshot {
+  id: string;
+  kind: 'wooden' | 'mystery';
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  hp: number;
+  maxHp: number;
+  yaw: number;
+  grabbedBy?: string;
+}
+
+export interface MapPropSnapshot {
+  id: string;
+  kind: 'jump_pad' | 'hazard_button' | 'cannon';
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+  cooldown: number;
+  activeTimer?: number;
 }
 
 export interface BallSnapshot {
@@ -378,6 +501,12 @@ export interface GameSnapshot {
   koth?: KothZoneSnapshot | null;
   slowMoTimer?: number;
   awards?: MatchAward[];
+  activeMutator?: { id: ChaosMutatorId; timeLeft: number; duration: number } | null;
+  crates?: CrateSnapshot[];
+  mapProps?: MapPropSnapshot[];
+  cupRoundMode?: GameMode;
+  podiumBrawlTimer?: number;
+  photoSnapped?: boolean;
 }
 
 export interface LobbyPlayer {
@@ -389,6 +518,7 @@ export interface LobbyPlayer {
   ready: boolean;
   accessory?: AccessoryId;
   loadout?: AccessoryLoadout;
+  skin?: SkinId;
   team?: TeamId;
   p2pReady?: boolean;
 }
@@ -423,6 +553,7 @@ export type ClientMessage =
       animal: AnimalId;
       accessory?: AccessoryId;
       loadout?: AccessoryLoadout;
+      skin?: SkinId;
     }
   | {
       type: 'join_room';
@@ -431,10 +562,12 @@ export type ClientMessage =
       animal: AnimalId;
       accessory?: AccessoryId;
       loadout?: AccessoryLoadout;
+      skin?: SkinId;
     }
   | { type: 'select_animal'; animal: AnimalId }
   | { type: 'select_accessory'; accessory: AccessoryId }
   | { type: 'select_loadout'; loadout: AccessoryLoadout }
+  | { type: 'select_skin'; skin: SkinId }
   | { type: 'select_team'; team: TeamId }
   | { type: 'lobby_chat'; stickerId: string }
   | { type: 'update_settings'; settings: Partial<LobbySettings> }

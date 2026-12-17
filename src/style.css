@@ -245,10 +245,10 @@
   left: 16px;
   top: 6px;
   bottom: 6px;
-  width: min(568px, 45.5vw);
+  width: min(600px, 47.5vw);
   display: flex;
   flex-direction: column;
-  gap: 3.5px;
+  gap: 3px;
   overflow-y: auto;
   padding-right: 3px;
   scrollbar-width: thin;
@@ -323,10 +323,10 @@
 }
 
 .ap-menu-section {
-  padding: 5px 10px;
+  padding: 4.5px 10px;
   display: flex;
   flex-direction: column;
-  gap: 2.5px;
+  gap: 2px;
   flex-shrink: 0;
 }
 
@@ -341,16 +341,56 @@
   gap: 6px;
 }
 
-.ap-name-row {
+.ap-name-row,
+.ap-name-skin-row {
   display: grid;
-  grid-template-columns: auto 1fr;
+  grid-template-columns: auto 1fr auto;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
 }
 
-.ap-name-row .ap-label {
+.ap-name-row .ap-label,
+.ap-name-skin-row .ap-label {
   margin-bottom: 0;
   white-space: nowrap;
+}
+
+.ap-skin-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.ap-skin-swatch {
+  pointer-events: auto;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2px solid var(--ap-border);
+  box-shadow: 0 2px 0 rgba(44, 33, 64, 0.25);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.1s ease, box-shadow 0.1s ease;
+}
+
+.ap-skin-swatch:hover {
+  transform: translateY(-1px) scale(1.06);
+}
+
+.ap-skin-swatch.is-selected {
+  box-shadow: 0 0 0 2.5px #fff, 0 0 0 4.5px var(--ap-orange-deep);
+  transform: scale(1.08);
+}
+
+.ap-skin-swatch.is-locked {
+  opacity: 0.58;
+  filter: grayscale(0.25);
 }
 
 .ap-inline-row {
@@ -363,19 +403,19 @@
 .ap-inline-row .ap-label {
   margin-bottom: 0;
   white-space: nowrap;
-  min-width: 44px;
+  min-width: 42px;
   flex-shrink: 0;
 }
 
 .ap-inline-row .ap-pill-choice {
-  font-size: 9.8px;
-  padding: 2px 5px;
+  font-size: 9.4px;
+  padding: 1.5px 4.8px;
 }
 
 .ap-animal-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 3.5px;
+  gap: 3px;
 }
 
 .ap-animal-card {
@@ -386,9 +426,9 @@
   align-items: center;
   justify-content: center;
   gap: 1px;
-  padding: 2px 3px;
+  padding: 1.5px 3px;
   border: 2px solid var(--ap-border);
-  border-radius: 10px;
+  border-radius: 9px;
   background: #fffdf8;
   box-shadow: 0 2px 0 rgba(44, 33, 64, 0.25);
   cursor: pointer;
@@ -420,16 +460,16 @@
 }
 
 .ap-animal-emoji {
-  font-size: 15px;
+  font-size: 14px;
   line-height: 1.02;
 }
 
 .ap-animal-name {
   font-family: var(--ap-font-display);
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 700;
   color: var(--ap-ink);
-  line-height: 1.08;
+  line-height: 1.06;
   max-width: 100%;
   white-space: nowrap;
   overflow: hidden;
@@ -437,14 +477,14 @@
 }
 
 .ap-animal-tagline {
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 700;
   color: #5c4312;
   background: #fff6dc;
   border: 1.5px dashed rgba(211, 84, 18, 0.35);
   border-radius: 8px;
-  padding: 2px 7px;
-  line-height: 1.2;
+  padding: 1.5px 7px;
+  line-height: 1.18;
   text-align: center;
 }
 
@@ -494,15 +534,29 @@
 .ap-pill-group {
   display: flex;
   flex-wrap: wrap;
+  gap: 2.5px;
+}
+
+.ap-acc-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 3px;
+}
+
+.ap-acc-grid .ap-pill-choice {
+  font-size: 9.6px;
+  padding: 1.5px 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: center;
 }
 
 .ap-pill-choice {
   pointer-events: auto;
   font-family: var(--ap-font-display);
-  font-size: 10.5px;
+  font-size: 9.8px;
   font-weight: 600;
-  padding: 2px 6px;
+  padding: 1.5px 5.2px;
   border-radius: 8px;
   border: 2px solid var(--ap-border);
   background: #fff;
@@ -513,9 +567,14 @@
   white-space: nowrap;
 }
 
+.ap-pill-choice.is-locked {
+  opacity: 0.62;
+  background: #f5f2ec;
+}
+
 .ap-wardrobe-block .ap-pill-choice {
-  font-size: 10px;
-  padding: 2px 5.5px;
+  font-size: 9.6px;
+  padding: 1.5px 4px;
 }
 
 .ap-pill-choice:hover:not(:disabled) {
@@ -590,13 +649,31 @@
 }
 
 .ap-lobby-panel {
-  width: min(990px, 96vw);
+  width: min(1040px, 97vw);
   max-height: 96vh;
   overflow-y: auto;
-  padding: 10px 15px;
+  padding: 9px 15px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
+}
+
+.ap-lobby-wardrobe-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.ap-lobby-wardrobe-head .ap-label {
+  margin-bottom: 0;
+}
+
+.ap-lobby-wardrobe-head .ap-skin-swatch {
+  width: 21px;
+  height: 21px;
+  font-size: 10px;
 }
 
 .ap-lobby-top {
@@ -1241,6 +1318,42 @@
   animation: apPulse 0.65s ease-in-out infinite;
 }
 
+.ap-chaos-banner {
+  width: min(290px, 78vw);
+  padding: 4px 11px;
+  border-radius: 14px;
+  background: linear-gradient(90deg, #5f27cd 0%, #ff4757 100%);
+  color: #fff;
+  border: 2.5px solid var(--ap-border);
+  box-shadow: 0 3px 0 var(--ap-border);
+  display: flex;
+  flex-direction: column;
+  gap: 2.5px;
+}
+
+.ap-chaos-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-family: var(--ap-font-display);
+  font-size: 12px;
+  font-weight: 700;
+  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.25);
+}
+
+.ap-chaos-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.24);
+  overflow: hidden;
+}
+
+.ap-chaos-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #ffe26b 0%, #5ce690 100%);
+  transition: width 0.1s linear;
+}
+
 .ap-hazard-banner {
   padding: 7px 16px;
   border-radius: 999px;
@@ -1319,7 +1432,62 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 8px;
+  gap: 7px;
+}
+
+.ap-combat-hud {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.ap-combo-pill {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ff6b6b 0%, #ff9f1c 100%);
+  color: #fff;
+  border: 2.5px solid var(--ap-border);
+  box-shadow: 0 3px 0 var(--ap-border);
+  font-family: var(--ap-font-display);
+  font-size: 13px;
+  font-weight: 700;
+  animation: apPopIn 0.16s ease-out;
+}
+
+.ap-combat-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(36, 27, 53, 0.84);
+  color: #fffdf6;
+  border: 2px solid var(--ap-border);
+  font-family: var(--ap-font-display);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.ap-combat-track {
+  width: 72px;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.2);
+  overflow: hidden;
+}
+
+.ap-combat-fill {
+  height: 100%;
+  transition: width 0.05s linear;
+}
+
+.ap-combat-meter.is-charge .ap-combat-fill {
+  background: linear-gradient(90deg, #ffd23f 0%, #ff4757 100%);
+}
+
+.ap-combat-meter.is-guard .ap-combat-fill {
+  background: linear-gradient(90deg, #38b6ff 0%, #5ce690 100%);
 }
 
 .ap-match-screen.is-touch-active .ap-controls-pill {
@@ -1544,8 +1712,8 @@
   position: absolute;
   right: 18px;
   bottom: 18px;
-  width: 204px;
-  height: 170px;
+  width: 244px;
+  height: 184px;
 }
 
 .ap-touch-btn {
@@ -1588,13 +1756,13 @@
 
 .ap-touch-btn.btn-grab {
   right: 84px;
-  bottom: 54px;
+  bottom: 52px;
   background: linear-gradient(180deg, #ffe26b 0%, #ffd23f 100%);
 }
 
 .ap-touch-btn.btn-kick {
   right: 76px;
-  bottom: 116px;
+  bottom: 118px;
   width: 48px;
   height: 48px;
   font-size: 20px;
@@ -1603,11 +1771,61 @@
 
 .ap-touch-btn.btn-head {
   right: 138px;
-  bottom: 10px;
+  bottom: 6px;
   width: 48px;
   height: 48px;
   font-size: 20px;
   background: linear-gradient(180deg, #b298ff 0%, #9d7dff 100%);
+}
+
+.ap-touch-btn.btn-dodge {
+  right: 146px;
+  bottom: 70px;
+  width: 44px;
+  height: 44px;
+  font-size: 18px;
+  background: linear-gradient(180deg, #ffb84d 0%, #ff7b00 100%);
+}
+
+.ap-touch-btn.btn-guard {
+  right: 138px;
+  bottom: 126px;
+  width: 44px;
+  height: 44px;
+  font-size: 18px;
+  background: linear-gradient(180deg, #8ce0ff 0%, #2596ff 100%);
+}
+
+.ap-polaroid-box {
+  background: #fffdf8;
+  border: 2px solid var(--ap-border);
+  border-radius: 13px;
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.ap-polaroid-status {
+  font-family: var(--ap-font-display);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ap-purple-deep);
+  text-align: center;
+}
+
+.ap-polaroid-img {
+  width: 100%;
+  max-width: 240px;
+  border-radius: 8px;
+  border: 2px solid var(--ap-border);
+  box-shadow: 0 3px 0 rgba(44, 33, 64, 0.22);
+  display: block;
+}
+
+.ap-polaroid-dl {
+  text-decoration: none;
 }
 
 .ap-champion-header {

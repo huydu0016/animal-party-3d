@@ -333,6 +333,42 @@ export class SoundManager {
           this.playSpectatorThrow(ctx);
           break;
         }
+        case 'dodge': {
+          this.playDodge(ctx);
+          break;
+        }
+        case 'parry': {
+          this.playParry(ctx);
+          break;
+        }
+        case 'clash': {
+          this.playClash(ctx);
+          break;
+        }
+        case 'chargeHit': {
+          this.playChargeHit(ctx, intensity);
+          break;
+        }
+        case 'crateBreak': {
+          this.playCrateBreak(ctx);
+          break;
+        }
+        case 'cannon': {
+          this.playCannon(ctx);
+          break;
+        }
+        case 'jumpPad': {
+          this.playJumpPad(ctx);
+          break;
+        }
+        case 'chaosEvent': {
+          this.playChaosEvent(ctx);
+          break;
+        }
+        case 'photoSnap': {
+          this.playPhotoSnap(ctx);
+          break;
+        }
       }
     }
   }
@@ -855,6 +891,78 @@ export class SoundManager {
     this.noiseBurst(ctx, t + 0.02, 0.12, 1450, 'bandpass', 0.25, 420);
   }
 
+  private playDodge(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    this.noiseBurst(ctx, t, 0.14, 1100, 'bandpass', 0.2, 2800);
+    this.tone(ctx, t, 'sine', 380, 720, 0.1, 0.14);
+  }
+
+  private playParry(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    this.tone(ctx, t, 'triangle', 880, 1760, 0.18, 0.24);
+    this.tone(ctx, t + 0.02, 'sine', 1318.5, 1975, 0.24, 0.22);
+    this.noiseBurst(ctx, t, 0.08, 3400, 'bandpass', 0.26, 1400);
+  }
+
+  private playClash(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    this.tone(ctx, t, 'triangle', 920, 640, 0.12, 0.22);
+    this.tone(ctx, t, 'triangle', 1180, 810, 0.12, 0.18);
+    this.noiseBurst(ctx, t, 0.07, 3600, 'bandpass', 0.24, 1600);
+  }
+
+  private playChargeHit(ctx: AudioContext, intensity: number): void {
+    const t = ctx.currentTime;
+    this.tone(ctx, t, 'sine', 180, 34, 0.28, 0.44 * intensity);
+    this.tone(ctx, t, 'triangle', 320, 90, 0.18, 0.28 * intensity);
+    this.noiseBurst(ctx, t, 0.22, 2200, 'lowpass', 0.34 * intensity, 260);
+  }
+
+  private playCrateBreak(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    this.noiseBurst(ctx, t, 0.07, 1500, 'bandpass', 0.28, 480);
+    this.noiseBurst(ctx, t + 0.04, 0.09, 2100, 'bandpass', 0.22, 620);
+    this.tone(ctx, t, 'triangle', 220, 90, 0.1, 0.2);
+  }
+
+  private playCannon(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    this.tone(ctx, t, 'sine', 115, 28, 0.42, 0.48);
+    this.noiseBurst(ctx, t, 0.38, 920, 'lowpass', 0.4, 120);
+  }
+
+  private playJumpPad(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    this.tonePitchCurve(
+      ctx,
+      t,
+      'sine',
+      [
+        [0, 240],
+        [0.05, 520],
+        [0.11, 360],
+        [0.18, 980],
+      ],
+      0.22,
+      0.26
+    );
+  }
+
+  private playChaosEvent(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    const notes = [440, 587.33, 783.99, 1046.5];
+    notes.forEach((f, idx) => {
+      this.tone(ctx, t + idx * 0.055, 'triangle', f, f * 1.05, 0.14, 0.19);
+    });
+  }
+
+  private playPhotoSnap(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    this.noiseBurst(ctx, t, 0.028, 3200, 'highpass', 0.26);
+    this.noiseBurst(ctx, t + 0.045, 0.032, 2600, 'highpass', 0.2);
+    this.tone(ctx, t + 0.06, 'sine', 1567.98, 2093.0, 0.16, 0.14);
+  }
+
   private syncAmbient(): void {
     const shouldPlay =
       !this.disposed &&
@@ -1005,6 +1113,18 @@ export class SoundManager {
       case 'stadium': {
         addNoiseLoop('bandpass', 540, 1.3, 0.032, 0.22, 130);
         addNoiseLoop('bandpass', 1150, 1.3, 0.022, 0.16, 180);
+        break;
+      }
+      case 'hotpot': {
+        addNoiseLoop('lowpass', 480, 1.8, 0.045, 1.4, 150);
+        addNoiseLoop('bandpass', 2400, 1.5, 0.012, 0.8, 320);
+        addDrone('sine', 68, 0.012);
+        break;
+      }
+      case 'pirate': {
+        addNoiseLoop('lowpass', 380, 0.9, 0.048, 0.16, 140);
+        addNoiseLoop('bandpass', 620, 1.4, 0.022, 0.24, 160);
+        addDrone('triangle', 84, 0.01, 180);
         break;
       }
     }

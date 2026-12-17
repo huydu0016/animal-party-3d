@@ -16,6 +16,7 @@ import type {
   PlayerInput,
   RosterEntry,
   ServerMessage,
+  SkinId,
   TeamId,
 } from '../shared/types';
 import {
@@ -31,6 +32,7 @@ import {
   normalizeLoadout,
   PHYSICS,
   PLAYER_COLORS,
+  SKIN_IDS,
 } from '../shared/constants';
 import { GameSimulation } from '../shared/simulation/GameSimulation';
 
@@ -82,6 +84,21 @@ function compactHazard(h: HazardSnapshot): HazardSnapshot {
       goalFlashTimer: r2(h.goalFlashTimer),
     };
   }
+  if (h.map === 'hotpot') {
+    return {
+      ...h,
+      time: r2(h.time),
+      steamIntensity: r2(h.steamIntensity),
+    };
+  }
+  if (h.map === 'pirate') {
+    return {
+      ...h,
+      time: r2(h.time),
+      waveRoll: r2(h.waveRoll),
+      cannonCooldown: r2(h.cannonCooldown),
+    };
+  }
   return {
     ...h,
     windX: r2(h.windX),
@@ -103,6 +120,13 @@ function compactSnapshot(s: GameSnapshot): GameSnapshot {
     roundTimer: r2(s.roundTimer),
     phaseTimer: r2(s.phaseTimer),
     slowMoTimer: s.slowMoTimer !== undefined ? r2(s.slowMoTimer) : undefined,
+    podiumBrawlTimer: s.podiumBrawlTimer !== undefined ? r2(s.podiumBrawlTimer) : undefined,
+    activeMutator: s.activeMutator
+      ? {
+          ...s.activeMutator,
+          timeLeft: r2(s.activeMutator.timeLeft),
+        }
+      : s.activeMutator,
     fighters: s.fighters.map((f) => ({
       ...f,
       x: r2(f.x),
@@ -125,6 +149,10 @@ function compactSnapshot(s: GameSnapshot): GameSnapshot {
       frozenTimer: f.frozenTimer !== undefined ? r2(f.frozenTimer) : undefined,
       shockedTimer: f.shockedTimer !== undefined ? r2(f.shockedTimer) : undefined,
       struggleProgress: f.struggleProgress !== undefined ? r2(f.struggleProgress) : undefined,
+      chargeRatio: f.chargeRatio !== undefined ? r2(f.chargeRatio) : undefined,
+      guardHp: f.guardHp !== undefined ? r2(f.guardHp) : undefined,
+      dodgeTimer: f.dodgeTimer !== undefined ? r2(f.dodgeTimer) : undefined,
+      sizeScale: f.sizeScale !== undefined ? r2(f.sizeScale) : undefined,
     })),
     weapons: s.weapons.map((w) => ({
       ...w,
@@ -149,6 +177,30 @@ function compactSnapshot(s: GameSnapshot): GameSnapshot {
           vy: r2(p.vy),
           vz: r2(p.vz),
           rotY: r2(p.rotY),
+        }))
+      : undefined,
+    crates: s.crates
+      ? s.crates.map((c) => ({
+          ...c,
+          x: r2(c.x),
+          y: r2(c.y),
+          z: r2(c.z),
+          vx: r2(c.vx),
+          vy: r2(c.vy),
+          vz: r2(c.vz),
+          hp: r2(c.hp),
+          yaw: r2(c.yaw),
+        }))
+      : undefined,
+    mapProps: s.mapProps
+      ? s.mapProps.map((mp) => ({
+          ...mp,
+          x: r2(mp.x),
+          y: r2(mp.y),
+          z: r2(mp.z),
+          rotY: r2(mp.rotY),
+          cooldown: r2(mp.cooldown),
+          activeTimer: mp.activeTimer !== undefined ? r2(mp.activeTimer) : undefined,
         }))
       : undefined,
     ball: s.ball
@@ -190,6 +242,7 @@ function compactSnapshot(s: GameSnapshot): GameSnapshot {
 interface RoomPlayer extends LobbyPlayer {
   ws: WebSocket;
   loadout: AccessoryLoadout;
+  skin: SkinId;
   team: TeamId;
   p2pReady: boolean;
 }
@@ -287,12 +340,14 @@ export class RoomManager {
         const animal = this.sanitizeAnimal(msg.animal);
         const accessory = this.sanitizeAccessory(msg.accessory);
         const loadout = normalizeLoadout(msg.loadout, accessory);
+        const skin = this.sanitizeSkin(msg.skin);
         const hostPlayer: RoomPlayer = {
           id: session.playerId,
           name,
           animal,
           accessory: loadoutPrimaryAccessory(loadout),
           loadout,
+          skin,
           team: 'red',
           color: PLAYER_COLORS[0],
           isHost: true,
@@ -368,6 +423,7 @@ export class RoomManager {
 
         const accessory = this.sanitizeAccessory(msg.accessory);
         const loadout = normalizeLoadout(msg.loadout, accessory);
+        const skin = this.sanitizeSkin(msg.skin);
         const redCount = room.players.filter((p) => p.team === 'red').length;
         const blueCount = room.players.filter((p) => p.team === 'blue').length;
 
@@ -377,6 +433,7 @@ export class RoomManager {
           animal: this.sanitizeAnimal(msg.animal),
           accessory: loadoutPrimaryAccessory(loadout),
           loadout,
+          skin,
           team: redCount <= blueCount ? 'red' : 'blue',
           color,
           isHost: false,
@@ -432,6 +489,16 @@ export class RoomManager {
         if (!player) return;
         player.loadout = normalizeLoadout(msg.loadout);
         player.accessory = loadoutPrimaryAccessory(player.loadout);
+        this.broadcastLobby(room);
+        break;
+      }
+
+      case 'select_skin': {
+        const room = this.getRoomForSession(session);
+        if (!room || room.phase !== 'lobby') return;
+        const player = room.players.find((p) => p.id === session.playerId);
+        if (!player) return;
+        player.skin = this.sanitizeSkin(msg.skin);
         this.broadcastLobby(room);
         break;
       }
@@ -709,6 +776,7 @@ export class RoomManager {
       animal: p.animal,
       accessory: p.accessory ?? loadoutPrimaryAccessory(p.loadout),
       loadout: { ...p.loadout },
+      skin: p.skin,
       team: isTeamMode ? (p.team ?? (idx % 2 === 0 ? 'red' : 'blue')) : p.team,
       isBot: false,
       color: p.color,
@@ -778,6 +846,7 @@ export class RoomManager {
         animal: p.animal,
         accessory: p.accessory ?? 'none',
         loadout: { ...p.loadout },
+        skin: p.skin,
         team: p.team,
         color: p.color,
         isHost: p.isHost,
@@ -866,6 +935,13 @@ export class RoomManager {
       return mode as GameMode;
     }
     return 'brawl';
+  }
+
+  private sanitizeSkin(skin: unknown): SkinId {
+    if (typeof skin === 'string' && SKIN_IDS.includes(skin as SkinId)) {
+      return skin as SkinId;
+    }
+    return 'classic';
   }
 
   dispose(): void {

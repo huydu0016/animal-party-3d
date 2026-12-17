@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { HazardSnapshot, KothZoneSnapshot, MapId } from '../../shared/types';
+import type { HazardSnapshot, KothZoneSnapshot, MapId, MapPropSnapshot } from '../../shared/types';
 import { disposeHierarchy } from './WeaponMeshFactory';
 
 interface IceTileVisual {
@@ -61,6 +61,26 @@ interface FlameVisual {
   outer: THREE.Mesh;
   inner: THREE.Mesh;
   phase: number;
+}
+
+interface HotpotSteamPuff {
+  mesh: THREE.Mesh;
+  side: 'left' | 'right';
+  x: number;
+  z: number;
+  phase: number;
+  speed: number;
+}
+
+interface MapPropVisual {
+  id: string;
+  kind: MapPropSnapshot['kind'];
+  group: THREE.Group;
+  springMesh?: THREE.Mesh;
+  capMesh?: THREE.Mesh;
+  glowMat?: THREE.MeshStandardMaterial;
+  barrelMesh?: THREE.Mesh;
+  sparkMesh?: THREE.Mesh;
 }
 
 const OCT_SIN = Math.sin(Math.PI / 8); // ~0.3826834324
@@ -154,6 +174,24 @@ export class ArenaRenderer {
   private kothSpinnerRing: THREE.Mesh | null = null;
   private kothBeacon: THREE.Mesh | null = null;
 
+  // Hotpot refs
+  private hotpotSpicyShader: THREE.ShaderMaterial | null = null;
+  private hotpotBoneShader: THREE.ShaderMaterial | null = null;
+  private hotpotSteamPuffs: HotpotSteamPuff[] = [];
+  private hotpotFloaters: BobbingProp[] = [];
+
+  // Pirate refs
+  private pirateShipsGroup: THREE.Group | null = null;
+  private piratePortShip: THREE.Group | null = null;
+  private pirateStarboardShip: THREE.Group | null = null;
+  private pirateWaterShader: THREE.ShaderMaterial | null = null;
+  private pirateSails: THREE.Mesh[] = [];
+  private pirateBarrels: BobbingProp[] = [];
+
+  // Interactive Map Props
+  private mapPropVisuals = new Map<string, MapPropVisual>();
+  private propClock = 0;
+
   public loadMap(map: MapId): void {
     this.clear();
     this.currentMap = map;
@@ -168,6 +206,10 @@ export class ArenaRenderer {
       this.buildTrain();
     } else if (map === 'stadium') {
       this.buildStadium();
+    } else if (map === 'hotpot') {
+      this.buildHotpot();
+    } else if (map === 'pirate') {
+      this.buildPirate();
     } else {
       this.buildVolcano();
     }
@@ -237,6 +279,33 @@ export class ArenaRenderer {
       return null;
     }
 
+    if (map === 'hotpot') {
+      const ax = Math.abs(x);
+      const az = Math.abs(z);
+      if (ax <= 1.35 && az <= 7.55) return 0;
+      if (Math.abs(x + 5.6) <= 2.65 && Math.abs(z + 3.6) <= 2.35) return 0;
+      if (Math.abs(x - 5.6) <= 2.65 && Math.abs(z - 3.6) <= 2.35) return 0;
+      if (Math.hypot(x + 5.6, z - 3.6) <= 3.15) return 0;
+      if (Math.hypot(x - 5.6, z + 3.6) <= 3.15) return 0;
+      if (Math.hypot(ax - 10.6, z) <= 3.35) return 0;
+      if (
+        (Math.abs(ax - 2.2) <= 1.75 && Math.abs(az - 3.6) <= 1.15) ||
+        (Math.abs(ax - 8.2) <= 1.75 && az <= 1.15)
+      ) {
+        return -0.02;
+      }
+      return null;
+    }
+
+    if (map === 'pirate') {
+      const ax = Math.abs(x);
+      if (Math.abs(ax - 7.4) <= 3.95 && z >= -8.35 && z <= -4.05) return 1.0;
+      if (Math.abs(ax - 7.4) <= 1.95 && z >= -4.1 && z <= -2.75) return 0.5;
+      if (Math.abs(ax - 7.4) <= 4.25 && Math.abs(z) <= 8.45) return 0;
+      if (ax <= 3.55 && (Math.abs(z + 2.6) <= 1.35 || Math.abs(z - 3.6) <= 1.35)) return 0;
+      return null;
+    }
+
     // volcano
     if (isPointInOctagon(x, z, 0, 0, 3.2)) return 0.9;
     if (isPointInOctagon(x, z, 0, 0, 8.8)) return 0;
@@ -277,8 +346,84 @@ export class ArenaRenderer {
       this.updateTrain(hazard, dt, time);
     } else if (this.currentMap === 'stadium') {
       this.updateStadium(hazard, dt, time);
+    } else if (this.currentMap === 'hotpot') {
+      this.updateHotpot(hazard, dt, time);
+    } else if (this.currentMap === 'pirate') {
+      this.updatePirate(hazard, dt, time);
     } else if (this.currentMap === 'volcano') {
       this.updateVolcano(hazard, dt, time);
+    }
+  }
+
+  public syncMapProps(props?: MapPropSnapshot[], dt = 1 / 60): void {
+    this.propClock += dt;
+    const list = props ?? [];
+    const activeIds = new Set<string>();
+
+    for (const p of list) {
+      activeIds.add(p.id);
+      let visual = this.mapPropVisuals.get(p.id);
+      if (!visual || visual.kind !== p.kind) {
+        if (visual) {
+          this.root.remove(visual.group);
+          disposeHierarchy(visual.group);
+        }
+        visual = this.createMapPropVisual(p);
+        this.mapPropVisuals.set(p.id, visual);
+        this.root.add(visual.group);
+      }
+
+      visual.group.position.set(p.x, p.y, p.z);
+      visual.group.rotation.y = p.rotY;
+      const activeT = p.activeTimer ?? 0;
+
+      if (p.kind === 'jump_pad' && visual.springMesh && visual.capMesh && visual.glowMat) {
+        if (activeT > 0) {
+          const bounce = Math.sin((1 - Math.min(1, activeT / 0.45)) * Math.PI);
+          visual.springMesh.scale.y = 1 + bounce * 1.5;
+          visual.capMesh.position.y = 0.22 + bounce * 0.42;
+          visual.glowMat.emissiveIntensity = 2.1;
+        } else if (p.cooldown > 0) {
+          visual.springMesh.scale.y = 0.65;
+          visual.capMesh.position.y = 0.14;
+          visual.glowMat.emissiveIntensity = 0.35;
+        } else {
+          const pulse = 0.5 + 0.5 * Math.sin(this.propClock * 4.5);
+          visual.springMesh.scale.y = 1 + pulse * 0.12;
+          visual.capMesh.position.y = 0.2 + pulse * 0.03;
+          visual.glowMat.emissiveIntensity = 1.0 + pulse * 0.65;
+        }
+      } else if (p.kind === 'hazard_button' && visual.capMesh && visual.glowMat) {
+        if (p.cooldown > 0) {
+          visual.capMesh.position.y = 0.22;
+          visual.glowMat.emissiveIntensity = 0.25;
+        } else {
+          const pulse = 0.5 + 0.5 * Math.sin(this.propClock * 6.0);
+          visual.capMesh.position.y = 0.31;
+          visual.glowMat.emissiveIntensity = 0.95 + pulse * 0.95;
+        }
+      } else if (p.kind === 'cannon' && visual.barrelMesh && visual.sparkMesh) {
+        if (activeT > 0) {
+          const recoil = Math.min(1, activeT / 0.6);
+          visual.barrelMesh.position.z = 0.16 - 0.32 * recoil;
+          visual.sparkMesh.visible = true;
+          visual.sparkMesh.scale.setScalar(1.4 + recoil * 0.8);
+        } else {
+          visual.barrelMesh.position.z = 0.16;
+          visual.sparkMesh.visible = p.cooldown <= 0;
+          if (visual.sparkMesh.visible) {
+            visual.sparkMesh.scale.setScalar(0.85 + 0.35 * Math.sin(this.propClock * 22));
+          }
+        }
+      }
+    }
+
+    for (const [id, visual] of this.mapPropVisuals.entries()) {
+      if (!activeIds.has(id)) {
+        this.root.remove(visual.group);
+        disposeHierarchy(visual.group);
+        this.mapPropVisuals.delete(id);
+      }
     }
   }
 
@@ -416,6 +561,10 @@ export class ArenaRenderer {
         return 0x5c1d18;
       case 'stadium':
         return 0x5ec8ff;
+      case 'hotpot':
+        return 0x3a1410;
+      case 'pirate':
+        return 0x63d2ff;
     }
   }
 
@@ -498,6 +647,21 @@ export class ArenaRenderer {
     this.kothInnerDisc = null;
     this.kothSpinnerRing = null;
     this.kothBeacon = null;
+
+    this.hotpotSpicyShader = null;
+    this.hotpotBoneShader = null;
+    this.hotpotSteamPuffs = [];
+    this.hotpotFloaters = [];
+
+    this.pirateShipsGroup = null;
+    this.piratePortShip = null;
+    this.pirateStarboardShip = null;
+    this.pirateWaterShader = null;
+    this.pirateSails = [];
+    this.pirateBarrels = [];
+
+    this.mapPropVisuals.clear();
+    this.propClock = 0;
   }
 
   public dispose(): void {
@@ -551,7 +715,7 @@ export class ArenaRenderer {
 
         void main() {
           vec3 pos = position;
-          float flow = uMode > 1.5 ? uTime * 22.0 : 0.0;
+          float flow = (uMode > 1.5 && uMode < 2.5) ? uTime * 22.0 : 0.0;
           float wx = pos.x + flow;
           float wz = pos.z;
 
@@ -594,7 +758,7 @@ export class ArenaRenderer {
         #include <fog_pars_fragment>
 
         void main() {
-          float flow = uMode > 1.5 ? uTime * 24.0 : 0.0;
+          float flow = (uMode > 1.5 && uMode < 2.5) ? uTime * 24.0 : 0.0;
           vec2 p = vec2(vWorldPos.x + flow, vWorldPos.z);
 
           // Non-axis-aligned multi-directional organic ripples (zero Cartesian grid artifacts)
@@ -655,11 +819,19 @@ export class ArenaRenderer {
             float ringD = abs(length(vWorldPos.xz) - 10.2);
             float iceBand = exp(-centerD * 1.9) + exp(-abs(ringD - 3.9) * 1.35) * 0.65;
             foam = clamp(iceBand * (0.45 + 0.55 * rippleNoise), 0.0, 0.85);
-          } else {
+          } else if (uMode < 2.5) {
             // Fast rushing canyon river foam streaks centered on z = -24
             float streak = smoothstep(0.56, 0.94, rippleNoise);
             float bankFoam = smoothstep(6.8, 10.8, abs(vWorldPos.z + 24.0));
             foam = clamp(streak * 0.28 + bankFoam * 0.42 * rippleNoise, 0.0, 0.72);
+          } else {
+            // Pirate twin galleon shoreline foam around (±7.4, 0)
+            float leftHull = length(vec2((vWorldPos.x + 7.4) / 4.8, vWorldPos.z / 9.2));
+            float rightHull = length(vec2((vWorldPos.x - 7.4) / 4.8, vWorldPos.z / 9.2));
+            float hullD = min(leftHull, rightHull);
+            float hullDelta = (hullD - 1.0) * 7.5;
+            float hullBand = exp(-(hullDelta * hullDelta));
+            foam = clamp(hullBand * (0.45 + 0.55 * rippleNoise) + smoothstep(0.76, 0.97, rippleNoise + vWaveHeight * 1.3) * 0.22, 0.0, 0.92);
           }
 
           col = mix(col, uFoamColor, clamp(foam, 0.0, 1.0));
@@ -2249,6 +2421,361 @@ export class ArenaRenderer {
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
     return this.trackTexture(tex);
+  }
+
+  private createHotpotSoupShaderMaterial(isSpicy: boolean): THREE.ShaderMaterial {
+    return new THREE.ShaderMaterial({
+      uniforms: THREE.UniformsUtils.merge([
+        THREE.UniformsLib.fog,
+        {
+          uTime: { value: 0 },
+          uBoil: { value: 0 },
+          uSteam: { value: 0.4 },
+          uIsSpicy: { value: isSpicy ? 1.0 : 0.0 },
+        },
+      ]),
+      fog: true,
+      vertexShader: `
+        uniform float uTime;
+        uniform float uBoil;
+        varying vec3 vWorldPos;
+        varying float vBubble;
+        #include <fog_pars_vertex>
+
+        void main() {
+          vec3 pos = position;
+          float speed = 2.6 + uBoil * 3.8;
+          float amp = 0.04 + uBoil * 0.12;
+          float b1 = sin(dot(pos.xz, vec2(0.82, 0.57)) * 1.8 + uTime * speed);
+          float b2 = cos(dot(pos.xz, vec2(-0.54, 0.84)) * 2.4 - uTime * (speed * 0.85));
+          float h = (b1 * 0.55 + b2 * 0.45) * amp;
+          pos.y += h;
+          vBubble = h / max(amp, 0.001);
+
+          vec4 worldPos = modelMatrix * vec4(pos, 1.0);
+          vWorldPos = worldPos.xyz;
+          vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+          gl_Position = projectionMatrix * mvPosition;
+          #include <fog_vertex>
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform float uBoil;
+        uniform float uSteam;
+        uniform float uIsSpicy;
+        varying vec3 vWorldPos;
+        varying float vBubble;
+        #include <fog_pars_fragment>
+
+        float hpHash(vec2 p) {
+          p = fract(p * vec2(127.1, 311.7));
+          p += dot(p, p + 34.5);
+          return fract(p.x * p.y);
+        }
+
+        float hpNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(hpHash(i), hpHash(i + vec2(1.0, 0.0)), u.x),
+            mix(hpHash(i + vec2(0.0, 1.0)), hpHash(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }
+
+        void main() {
+          // Keep soup cleanly bounded inside the elliptical brass cauldron interior
+          float ellipseD = length(vec2(vWorldPos.x / 15.65, vWorldPos.z / 9.65));
+          if (ellipseD > 1.0) discard;
+
+          vec2 uv = vWorldPos.xz * 0.34;
+          float t = uTime * (0.45 + uBoil * 0.75);
+          float n1 = hpNoise(uv * 2.2 + vec2(t * 0.4, -t * 0.3));
+          float n2 = hpNoise(uv * 4.6 + vec2(-t * 0.6, t * 0.5) + n1 * 1.4);
+          float boilRing = smoothstep(0.56 - uBoil * 0.16, 0.88, n2 + vBubble * 0.18);
+
+          vec3 col;
+          if (uIsSpicy > 0.5) {
+            vec3 deepChili = vec3(0.58, 0.07, 0.04);
+            vec3 brightOil = vec3(0.95, 0.28, 0.05);
+            vec3 goldRing = vec3(1.0, 0.64, 0.12);
+            col = mix(deepChili, brightOil, clamp(n1 * 0.8 + 0.15, 0.0, 1.0));
+            col = mix(col, goldRing, boilRing * (0.65 + uBoil * 0.35));
+          } else {
+            vec3 creamBroth = vec3(0.86, 0.76, 0.56);
+            vec3 milkyGold = vec3(0.98, 0.93, 0.81);
+            vec3 foamCream = vec3(1.0, 0.99, 0.94);
+            float herb = smoothstep(0.86, 0.96, hpNoise(uv * 7.5 + 3.1));
+            col = mix(creamBroth, milkyGold, clamp(n1 * 0.85 + 0.1, 0.0, 1.0));
+            col = mix(col, vec3(0.24, 0.62, 0.22), herb * 0.65);
+            col = mix(col, foamCream, boilRing * (0.55 + uBoil * 0.4));
+          }
+
+          // Rim glow near brass pot wall & active boiling surge
+          float rimWarm = smoothstep(0.86, 1.0, ellipseD) * 0.15;
+          col += vec3(0.18, 0.08, 0.02) * (uBoil * 0.6 + uSteam * 0.25 + rimWarm);
+          gl_FragColor = vec4(col, 1.0);
+          #include <fog_fragment>
+        }
+      `,
+    });
+  }
+
+  private createTofuTextures(): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } {
+    const size = 512;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+
+    const bumpCanvas = document.createElement('canvas');
+    bumpCanvas.width = size;
+    bumpCanvas.height = size;
+    const bCtx = bumpCanvas.getContext('2d')!;
+
+    ctx.fillStyle = '#fbf4df';
+    ctx.fillRect(0, 0, size, size);
+    bCtx.fillStyle = '#8e8e8e';
+    bCtx.fillRect(0, 0, size, size);
+
+    let seed = 19;
+    const rand = (): number => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < 1200; i++) {
+      const x = rand() * size;
+      const y = rand() * size;
+      const r = 1.2 + rand() * 3.5;
+      ctx.fillStyle = rand() > 0.4 ? 'rgba(235, 214, 165, 0.24)' : 'rgba(255, 255, 250, 0.45)';
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+      bCtx.fillStyle = 'rgba(58, 58, 58, 0.32)';
+      bCtx.beginPath();
+      bCtx.arc(x, y, r * 0.75, 0, Math.PI * 2);
+      bCtx.fill();
+    }
+
+    // Scored grid lines like culinary silken tofu blocks
+    ctx.strokeStyle = 'rgba(205, 172, 118, 0.48)';
+    ctx.lineWidth = 4;
+    bCtx.strokeStyle = '#383838';
+    bCtx.lineWidth = 5;
+    for (let i = 128; i < size; i += 128) {
+      ctx.beginPath();
+      ctx.moveTo(i, 0);
+      ctx.lineTo(i, size);
+      ctx.moveTo(0, i);
+      ctx.lineTo(size, i);
+      ctx.stroke();
+
+      bCtx.beginPath();
+      bCtx.moveTo(i, 0);
+      bCtx.lineTo(i, size);
+      bCtx.moveTo(0, i);
+      bCtx.lineTo(size, i);
+      bCtx.stroke();
+    }
+
+    const map = new THREE.CanvasTexture(canvas);
+    map.colorSpace = THREE.SRGBColorSpace;
+    const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+    return { map: this.trackTexture(map), bumpMap: this.trackTexture(bumpMap) };
+  }
+
+  private createLotusTextures(): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } {
+    const size = 512;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+
+    const bumpCanvas = document.createElement('canvas');
+    bumpCanvas.width = size;
+    bumpCanvas.height = size;
+    const bCtx = bumpCanvas.getContext('2d')!;
+
+    const cx = 256;
+    const cy = 256;
+    const grad = ctx.createRadialGradient(cx, cy, 18, cx, cy, 246);
+    grad.addColorStop(0, '#f5e8cc');
+    grad.addColorStop(0.84, '#e6cea0');
+    grad.addColorStop(0.95, '#be8e58');
+    grad.addColorStop(1, '#9c6c3b');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+
+    bCtx.fillStyle = '#a4a4a4';
+    bCtx.fillRect(0, 0, size, size);
+
+    // Center pinhole + 9 signature radial lotus root holes
+    const drawHole = (hx: number, hy: number, rx: number, ry: number, ang: number) => {
+      ctx.save();
+      ctx.translate(hx, hy);
+      ctx.rotate(ang);
+      ctx.fillStyle = '#472515';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#c59660';
+      ctx.lineWidth = 4;
+      ctx.stroke();
+      ctx.restore();
+
+      bCtx.save();
+      bCtx.translate(hx, hy);
+      bCtx.rotate(ang);
+      bCtx.fillStyle = '#181818';
+      bCtx.beginPath();
+      bCtx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+      bCtx.fill();
+      bCtx.restore();
+    };
+
+    drawHole(cx, cy, 15, 15, 0);
+    for (let i = 0; i < 9; i++) {
+      const a = (i / 9) * Math.PI * 2;
+      drawHole(cx + Math.cos(a) * 116, cy + Math.sin(a) * 116, 40, 29, a);
+    }
+
+    const map = new THREE.CanvasTexture(canvas);
+    map.colorSpace = THREE.SRGBColorSpace;
+    const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+    return { map: this.trackTexture(map), bumpMap: this.trackTexture(bumpMap) };
+  }
+
+  private createMushroomTextures(): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } {
+    const size = 512;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+
+    const bumpCanvas = document.createElement('canvas');
+    bumpCanvas.width = size;
+    bumpCanvas.height = size;
+    const bCtx = bumpCanvas.getContext('2d')!;
+
+    const cx = 256;
+    const cy = 256;
+    const grad = ctx.createRadialGradient(cx, cy, 24, cx, cy, 250);
+    grad.addColorStop(0, '#784426');
+    grad.addColorStop(0.65, '#59301a');
+    grad.addColorStop(1, '#3b1c0e');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+
+    bCtx.fillStyle = '#9a9a9a';
+    bCtx.fillRect(0, 0, size, size);
+
+    // Classic culinary X-shaped cross-cut carved into shiitake mushroom cap
+    for (const ang of [Math.PI / 4, -Math.PI / 4]) {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(ang);
+      ctx.fillStyle = '#f5dfb2';
+      ctx.beginPath();
+      ctx.moveTo(-165, 0);
+      ctx.quadraticCurveTo(0, -34, 165, 0);
+      ctx.quadraticCurveTo(0, 34, -165, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#9b6438';
+      ctx.lineWidth = 4;
+      ctx.stroke();
+      ctx.restore();
+
+      bCtx.save();
+      bCtx.translate(cx, cy);
+      bCtx.rotate(ang);
+      bCtx.fillStyle = '#323232';
+      bCtx.beginPath();
+      bCtx.ellipse(0, 0, 162, 22, 0, 0, Math.PI * 2);
+      bCtx.fill();
+      bCtx.restore();
+    }
+
+    const map = new THREE.CanvasTexture(canvas);
+    map.colorSpace = THREE.SRGBColorSpace;
+    const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+    return { map: this.trackTexture(map), bumpMap: this.trackTexture(bumpMap) };
+  }
+
+  private createPlankTextures(): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } {
+    const size = 512;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+
+    const bumpCanvas = document.createElement('canvas');
+    bumpCanvas.width = size;
+    bumpCanvas.height = size;
+    const bCtx = bumpCanvas.getContext('2d')!;
+
+    ctx.fillStyle = '#8d5b34';
+    ctx.fillRect(0, 0, size, size);
+    bCtx.fillStyle = '#848484';
+    bCtx.fillRect(0, 0, size, size);
+
+    let seed = 419;
+    const rand = (): number => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+
+    const plankW = 64;
+    for (let px = 0; px < size; px += plankW) {
+      const shade = (rand() - 0.5) * 26;
+      ctx.fillStyle = shade > 0 ? `rgba(255,215,165,${shade / 240})` : `rgba(38,20,8,${-shade / 180})`;
+      ctx.fillRect(px + 2, 0, plankW - 4, size);
+
+      // Wood grain streaks
+      for (let g = 0; g < 18; g++) {
+        ctx.fillStyle = g % 2 === 0 ? 'rgba(54, 30, 14, 0.14)' : 'rgba(235, 195, 145, 0.1)';
+        ctx.fillRect(px + 4 + rand() * (plankW - 10), rand() * size, 2.5, 42 + rand() * 88);
+      }
+
+      // Dark caulking seam
+      ctx.fillStyle = '#2d1a0e';
+      ctx.fillRect(px, 0, 3, size);
+      bCtx.fillStyle = '#222222';
+      bCtx.fillRect(px, 0, 4, size);
+
+      // Staggered plank butt-joints + iron nail studs
+      const jointY = ((px / plankW) % 2) * 256 + 128;
+      ctx.fillRect(px, jointY, plankW, 3);
+      bCtx.fillRect(px, jointY, plankW, 4);
+
+      for (const ny of [jointY - 10, jointY + 12]) {
+        for (const nx of [px + 14, px + plankW - 14]) {
+          ctx.fillStyle = '#1b1d21';
+          ctx.beginPath();
+          ctx.arc(nx, ny, 3, 0, Math.PI * 2);
+          ctx.fill();
+          bCtx.fillStyle = '#dedede';
+          bCtx.beginPath();
+          bCtx.arc(nx, ny, 3, 0, Math.PI * 2);
+          bCtx.fill();
+        }
+      }
+    }
+
+    const map = new THREE.CanvasTexture(canvas);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.wrapS = THREE.RepeatWrapping;
+    map.wrapT = THREE.RepeatWrapping;
+    map.repeat.set(2, 4);
+
+    const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+    bumpMap.wrapS = THREE.RepeatWrapping;
+    bumpMap.wrapT = THREE.RepeatWrapping;
+    bumpMap.repeat.set(2, 4);
+
+    return { map: this.trackTexture(map), bumpMap: this.trackTexture(bumpMap) };
   }
 
   // =========================================================================
@@ -5380,5 +5907,665 @@ export class ArenaRenderer {
       const sc = rightScored ? 1 + Math.sin(time * 28) * 0.045 : 1;
       this.stadiumGoalRight.scale.set(sc, 1, sc);
     }
+  }
+
+  // =========================================================================
+  // MAP 7: HOTPOT ("Đại Tiệc Nồi Lẩu" — Yuan-Yang Cauldron + Food Islands)
+  // =========================================================================
+  private buildHotpot(): void {
+    const { map: tofuTex, bumpMap: tofuBump } = this.createTofuTextures();
+    const { map: lotusTex, bumpMap: lotusBump } = this.createLotusTextures();
+    const { map: mushTex, bumpMap: mushBump } = this.createMushroomTextures();
+
+    const brassMat = new THREE.MeshStandardMaterial({ color: 0xd99b38, roughness: 0.28, metalness: 0.82 });
+    const copperDarkMat = new THREE.MeshStandardMaterial({ color: 0x8d4a22, roughness: 0.36, metalness: 0.72 });
+    const dividerMat = new THREE.MeshStandardMaterial({ color: 0xc5892f, roughness: 0.32, metalness: 0.76 });
+    const tofuMat = new THREE.MeshStandardMaterial({
+      map: tofuTex,
+      bumpMap: tofuBump,
+      bumpScale: 0.022,
+      roughness: 0.52,
+      metalness: 0.02,
+    });
+    const lotusTopMat = new THREE.MeshStandardMaterial({
+      map: lotusTex,
+      bumpMap: lotusBump,
+      bumpScale: 0.025,
+      roughness: 0.56,
+      metalness: 0.02,
+    });
+    const lotusSideMat = new THREE.MeshStandardMaterial({ color: 0xc49562, roughness: 0.68 });
+    const mushTopMat = new THREE.MeshStandardMaterial({
+      map: mushTex,
+      bumpMap: mushBump,
+      bumpScale: 0.028,
+      roughness: 0.62,
+    });
+    const mushGillMat = new THREE.MeshStandardMaterial({ color: 0xe6d4af, roughness: 0.78 });
+    const bambooMat = new THREE.MeshStandardMaterial({ color: 0xdba95a, roughness: 0.45, metalness: 0.08 });
+    const redCordMat = new THREE.MeshStandardMaterial({ color: 0xc92a2a, roughness: 0.68 });
+
+    // 1) Giant Hammered Brass Yuan-Yang Cauldron Rim enclosing the arena (rx=15.8, rz=9.8)
+    const potWall = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.0, 0.9, 3.2, 48, 1, true),
+      copperDarkMat
+    );
+    potWall.scale.set(15.8, 1, 9.8);
+    potWall.position.set(0, -1.7, 0);
+    this.root.add(potWall);
+
+    const potRim = new THREE.Mesh(new THREE.TorusGeometry(1.0, 0.042, 10, 48), brassMat);
+    potRim.rotation.x = -Math.PI / 2;
+    potRim.scale.set(15.8, 9.8, 14);
+    potRim.position.set(0, -0.08, 0);
+    this.root.add(potRim);
+
+    const potBelly = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.65, 1.4, 36), copperDarkMat);
+    potBelly.scale.set(15.8, 1, 9.8);
+    potBelly.position.set(0, -3.5, 0);
+    this.root.add(potBelly);
+
+    // Twin ornate brass cauldron ring handles on West & East
+    for (const side of [-1, 1]) {
+      const mount = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.65, 1.4), brassMat);
+      mount.position.set(side * 16.0, -0.55, 0);
+      const handle = new THREE.Mesh(new THREE.TorusGeometry(0.65, 0.12, 8, 18), brassMat);
+      handle.rotation.y = Math.PI / 2;
+      handle.rotation.x = side * 0.35;
+      handle.position.set(side * 16.45, -0.75, 0);
+      this.root.add(mount, handle);
+    }
+
+    // 2) Dual Custom GLSL Bubbling Soup Broth Planes (y = -0.78)
+    const soupHalfGeo = new THREE.PlaneGeometry(16.2, 20.2, 28, 28);
+    soupHalfGeo.rotateX(-Math.PI / 2);
+
+    this.hotpotSpicyShader = this.createHotpotSoupShaderMaterial(true);
+    const spicyMesh = new THREE.Mesh(soupHalfGeo, this.hotpotSpicyShader);
+    spicyMesh.position.set(-8.1, -0.78, 0);
+    this.root.add(spicyMesh);
+
+    this.hotpotBoneShader = this.createHotpotSoupShaderMaterial(false);
+    const boneMesh = new THREE.Mesh(soupHalfGeo, this.hotpotBoneShader);
+    boneMesh.position.set(8.1, -0.78, 0);
+    this.root.add(boneMesh);
+
+    // 3) Center Divider: Box(2.6, 1.0, 15.0) at (0, -0.5, 0) (top y = 0)
+    const divider = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.0, 15.0), dividerMat);
+    divider.position.set(0, -0.5, 0);
+    divider.receiveShadow = true;
+    divider.castShadow = true;
+    this.root.add(divider);
+    this.floorMeshes.push(divider);
+
+    for (const side of [-1, 1]) {
+      const divTrim = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.03, 14.9), brassMat);
+      divTrim.position.set(side * 1.24, 0.008, 0);
+      this.root.add(divTrim);
+    }
+
+    // 4) Carved Tofu Cubes: Box(5.2, 1.2, 4.6) at (-5.6, -0.6, -3.6) and (5.6, -0.6, 3.6)
+    const tofuGeo = new THREE.BoxGeometry(5.2, 1.2, 4.6);
+    for (const [tx, tz] of [
+      [-5.6, -3.6],
+      [5.6, 3.6],
+    ]) {
+      const tofu = new THREE.Mesh(tofuGeo, tofuMat);
+      tofu.position.set(tx, -0.6, tz);
+      tofu.castShadow = true;
+      tofu.receiveShadow = true;
+      this.root.add(tofu);
+      this.floorMeshes.push(tofu);
+    }
+
+    // 5) Sliced Lotus Root Cylinders: r=3.1, h=1.2 at (-5.6, -0.6, 3.6) and (5.6, -0.6, -3.6)
+    const lotusGeo = new THREE.CylinderGeometry(3.1, 3.05, 1.2, 24);
+    const lotusMats = [lotusSideMat, lotusTopMat, lotusSideMat];
+    for (const [lx, lz] of [
+      [-5.6, 3.6],
+      [5.6, -3.6],
+    ]) {
+      const lotus = new THREE.Mesh(lotusGeo, lotusMats);
+      lotus.position.set(lx, -0.6, lz);
+      lotus.castShadow = true;
+      lotus.receiveShadow = true;
+      this.root.add(lotus);
+      this.floorMeshes.push(lotus);
+    }
+
+    // 6) Shiitake Mushroom Caps: r=3.3, h=1.2 at (±10.6, -0.6, 0)
+    const mushGeo = new THREE.CylinderGeometry(3.3, 3.0, 1.2, 24);
+    const mushMats = [mushGillMat, mushTopMat, mushGillMat];
+    const stemGeo = new THREE.CylinderGeometry(1.15, 1.4, 1.4, 14);
+    for (const mx of [-10.6, 10.6]) {
+      const mush = new THREE.Mesh(mushGeo, mushMats);
+      mush.position.set(mx, -0.6, 0);
+      mush.castShadow = true;
+      mush.receiveShadow = true;
+      this.root.add(mush);
+      this.floorMeshes.push(mush);
+
+      const stem = new THREE.Mesh(stemGeo, mushGillMat);
+      stem.position.set(mx, -1.75, 0);
+      this.root.add(stem);
+    }
+
+    // 7) 6 Bamboo Chopstick Bridges: Box(3.4, 0.4, 2.2) at (±2.2, -0.228, ±3.6) & (±8.2, -0.228, 0)
+    const bridgeGeo = new THREE.BoxGeometry(3.4, 0.4, 2.2);
+    const chopstickGeo = new THREE.CylinderGeometry(0.16, 0.13, 3.45, 8);
+    const bindGeo = new THREE.BoxGeometry(0.24, 0.42, 2.24);
+    const bridgeCoords: Array<[number, number]> = [
+      [-2.2, -3.6],
+      [2.2, -3.6],
+      [-2.2, 3.6],
+      [2.2, 3.6],
+      [-8.2, 0],
+      [8.2, 0],
+    ];
+    for (const [bx, bz] of bridgeCoords) {
+      const bridge = new THREE.Mesh(bridgeGeo, bambooMat);
+      bridge.position.set(bx, -0.228, bz);
+      bridge.castShadow = true;
+      bridge.receiveShadow = true;
+      this.root.add(bridge);
+      this.floorMeshes.push(bridge);
+
+      for (const offZ of [-0.75, -0.25, 0.25, 0.75]) {
+        const stick = new THREE.Mesh(chopstickGeo, bambooMat);
+        stick.rotation.z = Math.PI / 2;
+        stick.position.set(bx, -0.09, bz + offZ);
+        this.root.add(stick);
+      }
+      for (const offX of [-1.25, 1.25]) {
+        const cord = new THREE.Mesh(bindGeo, redCordMat);
+        cord.position.set(bx + offX, -0.225, bz);
+        this.root.add(cord);
+      }
+    }
+
+    // Floating broth ingredients (chili peppers, bok choy, corn wheels) outside walkable zones
+    const chiliMat = new THREE.MeshStandardMaterial({ color: 0xe02418, roughness: 0.35 });
+    const cornMat = new THREE.MeshStandardMaterial({ color: 0xffd23f, roughness: 0.48 });
+    const choyMat = new THREE.MeshStandardMaterial({ color: 0x52b788, roughness: 0.65 });
+    const floaterSpecs: Array<{ x: number; z: number; kind: 'chili' | 'corn' | 'choy' }> = [
+      { x: -11.5, z: -5.4, kind: 'chili' },
+      { x: -2.4, z: -6.8, kind: 'chili' },
+      { x: -8.8, z: 5.8, kind: 'chili' },
+      { x: 11.5, z: 5.4, kind: 'corn' },
+      { x: 2.5, z: 6.6, kind: 'choy' },
+      { x: 9.2, z: -5.6, kind: 'corn' },
+    ];
+    floaterSpecs.forEach((f, idx) => {
+      const geo =
+        f.kind === 'chili'
+          ? new THREE.CapsuleGeometry(0.18, 0.65, 4, 8)
+          : f.kind === 'corn'
+            ? new THREE.CylinderGeometry(0.45, 0.45, 0.35, 12)
+            : new THREE.SphereGeometry(0.42, 8, 6);
+      const mesh = new THREE.Mesh(geo, f.kind === 'chili' ? chiliMat : f.kind === 'corn' ? cornMat : choyMat);
+      if (f.kind === 'chili') mesh.rotation.z = Math.PI / 2;
+      mesh.position.set(f.x, -0.76, f.z);
+      this.root.add(mesh);
+      this.hotpotFloaters.push({
+        group: mesh,
+        baseY: -0.76,
+        phase: idx * 1.3,
+        bobAmp: 0.08,
+        bobSpeed: 2.8,
+        tiltAmp: 0.14,
+      });
+    });
+
+    // Banquet table, stove ring, Chinese paper lanterns & giant resting chopsticks/ladle
+    const table = new THREE.Mesh(
+      new THREE.PlaneGeometry(240, 240),
+      new THREE.MeshStandardMaterial({ color: 0x26110e, roughness: 0.45, metalness: 0.12 })
+    );
+    table.rotation.x = -Math.PI / 2;
+    table.position.y = -4.2;
+    this.root.add(table);
+
+    const stoveGlow = new THREE.Mesh(
+      new THREE.TorusGeometry(11.5, 0.32, 8, 36),
+      new THREE.MeshStandardMaterial({ color: 0xff6b2b, emissive: 0xff4500, emissiveIntensity: 1.6 })
+    );
+    stoveGlow.rotation.x = -Math.PI / 2;
+    stoveGlow.scale.set(1, 0.65, 1);
+    stoveGlow.position.y = -4.08;
+    this.root.add(stoveGlow);
+
+    // Paper lanterns along background banquet rail
+    const lanternMat = new THREE.MeshStandardMaterial({
+      color: 0xff4d4d,
+      emissive: 0xff3b22,
+      emissiveIntensity: 1.4,
+      roughness: 0.4,
+    });
+    for (const [lx, ly, lz] of [
+      [-14, 5.8, -13],
+      [-5, 6.8, -15],
+      [5, 6.8, -15],
+      [14, 5.8, -13],
+    ]) {
+      const lg = new THREE.Group();
+      lg.position.set(lx, ly, lz);
+      const body = new THREE.Mesh(new THREE.SphereGeometry(1.05, 12, 10), lanternMat);
+      body.scale.set(1, 1.2, 1);
+      const capTop = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 0.2, 10), brassMat);
+      capTop.position.y = 1.22;
+      const capBot = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.4, 0.2, 10), brassMat);
+      capBot.position.y = -1.22;
+      lg.add(body, capTop, capBot);
+      this.root.add(lg);
+    }
+
+    // Giant resting soup ladle & chopsticks leaning outside far-right rim
+    const ladleStick = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.16, 12.0, 10), brassMat);
+    ladleStick.position.set(14.8, 3.2, -7.8);
+    ladleStick.rotation.set(0.32, 0, -0.45);
+    this.root.add(ladleStick);
+
+    // Rising broth steam wisp puffs
+    const steamGeo = new THREE.SphereGeometry(0.65, 8, 6);
+    const steamMat = new THREE.MeshStandardMaterial({
+      color: 0xfff8f0,
+      roughness: 0.95,
+      transparent: true,
+      opacity: 0.28,
+      depthWrite: false,
+    });
+    for (let i = 0; i < 12; i++) {
+      const side = i < 6 ? 'left' : 'right';
+      const sx = (side === 'left' ? -1 : 1) * (3.2 + (i % 3) * 3.4);
+      const sz = ((i % 2) * 2 - 1) * (1.8 + (i % 3) * 1.4);
+      const puff = new THREE.Mesh(steamGeo, steamMat.clone());
+      puff.position.set(sx, 0.2, sz);
+      this.root.add(puff);
+      this.hotpotSteamPuffs.push({
+        mesh: puff,
+        side,
+        x: sx,
+        z: sz,
+        phase: (i % 6) / 6,
+        speed: 0.48 + (i % 3) * 0.12,
+      });
+    }
+    steamMat.dispose();
+  }
+
+  private updateHotpot(hazard: HazardSnapshot | null, _dt: number, time: number): void {
+    const boilSide = hazard?.map === 'hotpot' ? hazard.boilSide : null;
+    const steamInt = hazard?.map === 'hotpot' ? hazard.steamIntensity : 0.35;
+    const leftBoil = boilSide === 'left' || boilSide === 'both' ? 1.0 : 0.0;
+    const rightBoil = boilSide === 'right' || boilSide === 'both' ? 1.0 : 0.0;
+
+    if (this.hotpotSpicyShader) {
+      this.hotpotSpicyShader.uniforms.uTime.value = time;
+      this.hotpotSpicyShader.uniforms.uBoil.value = leftBoil;
+      this.hotpotSpicyShader.uniforms.uSteam.value = steamInt;
+    }
+    if (this.hotpotBoneShader) {
+      this.hotpotBoneShader.uniforms.uTime.value = time;
+      this.hotpotBoneShader.uniforms.uBoil.value = rightBoil;
+      this.hotpotBoneShader.uniforms.uSteam.value = steamInt;
+    }
+
+    for (const fl of this.hotpotFloaters) {
+      fl.group.position.y = fl.baseY + Math.sin(time * fl.bobSpeed + fl.phase) * fl.bobAmp;
+      fl.group.rotation.z = Math.sin(time * 2.1 + fl.phase) * fl.tiltAmp;
+    }
+
+    for (const sp of this.hotpotSteamPuffs) {
+      const sideBoost = (sp.side === 'left' ? leftBoil : rightBoil) * 0.8 + steamInt * 0.5;
+      const p = (sp.phase + time * sp.speed * (1 + sideBoost * 0.6)) % 1;
+      sp.mesh.position.set(
+        sp.x + Math.sin(time * 1.8 + sp.phase * 6) * 0.35,
+        -0.3 + p * (3.6 + sideBoost * 2.4),
+        sp.z
+      );
+      sp.mesh.scale.setScalar(0.65 + p * (1.2 + sideBoost * 0.6));
+      (sp.mesh.material as THREE.MeshStandardMaterial).opacity =
+        Math.sin(p * Math.PI) * Math.min(0.45, 0.16 + sideBoost * 0.24);
+    }
+  }
+
+  // =========================================================================
+  // MAP 8: PIRATE ("Đại Chiến Hải Tặc" — Twin Galleons + Gangplanks + Ocean)
+  // =========================================================================
+  private buildPirate(): void {
+    const { map: plankTex, bumpMap: plankBump } = this.createPlankTextures();
+
+    const deckMat = new THREE.MeshStandardMaterial({
+      map: plankTex,
+      bumpMap: plankBump,
+      bumpScale: 0.028,
+      roughness: 0.68,
+      metalness: 0.06,
+    });
+    const hullWoodMat = new THREE.MeshStandardMaterial({ color: 0x5c361d, roughness: 0.72, metalness: 0.06 });
+    const trimGoldMat = new THREE.MeshStandardMaterial({ color: 0xeeb344, roughness: 0.32, metalness: 0.65 });
+    const darkIronMat = new THREE.MeshStandardMaterial({ color: 0x262a32, roughness: 0.45, metalness: 0.6 });
+    const sailMat = new THREE.MeshStandardMaterial({
+      color: 0xfaf0dc,
+      roughness: 0.82,
+      metalness: 0.02,
+      side: THREE.DoubleSide,
+    });
+    const ropeMat = new THREE.MeshStandardMaterial({ color: 0xd3b079, roughness: 0.9 });
+    const lanternMat = new THREE.MeshStandardMaterial({
+      color: 0xffd166,
+      emissive: 0xff9f1c,
+      emissiveIntensity: 1.5,
+    });
+
+    const shipsGroup = new THREE.Group();
+    this.root.add(shipsGroup);
+    this.pirateShipsGroup = shipsGroup;
+
+    // 1) Twin Galleon Main Decks (Box 8.4x1.6x16.8 at ±7.4, -0.8, 0), Poop Decks (7.8x1.0x4.2 at ±7.4, 0.5, -6.2) & Steps
+    const buildGalleon = (side: -1 | 1): THREE.Group => {
+      const sg = new THREE.Group();
+      sg.position.set(side * 7.4, 0, 0);
+
+      const mainDeck = new THREE.Mesh(new THREE.BoxGeometry(8.4, 1.6, 16.8), deckMat);
+      mainDeck.position.set(0, -0.8, 0);
+      mainDeck.castShadow = true;
+      mainDeck.receiveShadow = true;
+      sg.add(mainDeck);
+      this.floorMeshes.push(mainDeck);
+
+      const poopDeck = new THREE.Mesh(new THREE.BoxGeometry(7.8, 1.0, 4.2), deckMat);
+      poopDeck.position.set(0, 0.5, -6.2);
+      poopDeck.castShadow = true;
+      poopDeck.receiveShadow = true;
+      sg.add(poopDeck);
+      this.floorMeshes.push(poopDeck);
+
+      const poopStep = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.5, 1.3), deckMat);
+      poopStep.position.set(0, 0.25, -3.45);
+      poopStep.castShadow = true;
+      poopStep.receiveShadow = true;
+      sg.add(poopStep);
+      this.floorMeshes.push(poopStep);
+
+      const stepTrim = new THREE.Mesh(new THREE.BoxGeometry(3.84, 0.1, 1.34), trimGoldMat);
+      stepTrim.position.set(0, 0.43, -3.45);
+      sg.add(stepTrim);
+
+      // Gold trim around poop deck
+      const poopTrim = new THREE.Mesh(new THREE.BoxGeometry(7.9, 0.14, 4.3), trimGoldMat);
+      poopTrim.position.set(0, 0.92, -6.2);
+      sg.add(poopTrim);
+
+      // Lower curved hull belly & prow/bowsprit strictly below y = -0.06
+      const lowerHull = new THREE.Mesh(new THREE.CylinderGeometry(4.1, 3.1, 16.4, 16), hullWoodMat);
+      lowerHull.rotation.x = Math.PI / 2;
+      lowerHull.scale.set(1, 1, 0.34);
+      lowerHull.position.set(0, -1.6, 0);
+      sg.add(lowerHull);
+
+      const prow = new THREE.Mesh(new THREE.ConeGeometry(4.0, 4.4, 6), hullWoodMat);
+      prow.rotation.x = Math.PI / 2;
+      prow.scale.set(1, 1, 0.34);
+      prow.position.set(0, -1.1, 10.2);
+      sg.add(prow);
+
+      const bowsprit = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.28, 4.2, 10), hullWoodMat);
+      bowsprit.rotation.x = Math.PI / 2 - 0.22;
+      bowsprit.position.set(0, -0.35, 10.8);
+      sg.add(bowsprit);
+
+      // Ornate stern cabin transom & glowing lanterns at z = -8.45
+      const sternWall = new THREE.Mesh(new THREE.BoxGeometry(7.9, 2.2, 0.35), hullWoodMat);
+      sternWall.position.set(0, 0.0, -8.48);
+      sg.add(sternWall);
+
+      const sternGild = new THREE.Mesh(new THREE.BoxGeometry(8.05, 0.24, 0.42), trimGoldMat);
+      sternGild.position.set(0, 1.05, -8.48);
+      sg.add(sternGild);
+
+      for (const lzOff of [-2.4, 2.4]) {
+        const lantern = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.2, 0.48, 8), lanternMat);
+        lantern.position.set(lzOff, 1.35, -8.52);
+        sg.add(lantern);
+      }
+
+      // Captain's wooden helm wheel on stern rail (z = -8.05, clear of central fighting deck)
+      const wheelGroup = new THREE.Group();
+      wheelGroup.position.set(0, 1.55, -8.05);
+      const wheelRim = new THREE.Mesh(new THREE.TorusGeometry(0.5, 0.07, 8, 16), hullWoodMat);
+      wheelGroup.add(wheelRim);
+      for (let sp = 0; sp < 4; sp++) {
+        const spoke = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1.15, 6), trimGoldMat);
+        spoke.rotation.z = (sp * Math.PI) / 4;
+        wheelGroup.add(spoke);
+      }
+      sg.add(wheelGroup);
+
+      // Outer deck rope stanchions (|x - cx| = 4.05 -> outer rail |x| = 11.45)
+      const outerX = side * 4.05;
+      const postGeo = new THREE.CylinderGeometry(0.09, 0.11, 0.65, 6);
+      for (let pz = -3.4; pz <= 7.6; pz += 2.75) {
+        const post = new THREE.Mesh(postGeo, hullWoodMat);
+        post.position.set(outerX, 0.32, pz);
+        sg.add(post);
+      }
+      const ropeRail = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 11.4, 8), ropeMat);
+      ropeRail.rotation.x = Math.PI / 2;
+      ropeRail.position.set(outerX, 0.56, 2.1);
+      sg.add(ropeRail);
+
+      // Tall wooden mast on outer rail (localX = side*4.05, z = -1.2) + billowing canvas sail
+      const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.34, 10.6, 10), hullWoodMat);
+      mast.position.set(outerX, 5.2, -1.2);
+      mast.castShadow = true;
+      sg.add(mast);
+
+      const yardArm = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 6.2, 8), hullWoodMat);
+      yardArm.rotation.x = Math.PI / 2;
+      yardArm.position.set(outerX - side * 0.25, 8.2, -1.2);
+      sg.add(yardArm);
+
+      const sailGeo = new THREE.PlaneGeometry(5.6, 4.4, 8, 6);
+      const sPos = sailGeo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < sPos.count; i++) {
+        const u = sPos.getX(i) / 2.8;
+        const v = sPos.getY(i) / 2.2;
+        const belly = Math.cos(u * Math.PI * 0.5) * Math.cos(v * Math.PI * 0.5) * 0.95;
+        sPos.setZ(i, -side * belly);
+      }
+      sailGeo.computeVertexNormals();
+      const sail = new THREE.Mesh(sailGeo, sailMat);
+      sail.rotation.y = Math.PI / 2;
+      sail.position.set(outerX - side * 0.35, 5.9, -1.2);
+      sail.castShadow = true;
+      sg.add(sail);
+      this.pirateSails.push(sail);
+
+      // Pirate flag pennant at mast top
+      const flag = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.65, 0.05), darkIronMat);
+      flag.position.set(outerX + side * 0.65, 10.1, -1.2);
+      sg.add(flag);
+
+      shipsGroup.add(sg);
+      return sg;
+    };
+
+    this.piratePortShip = buildGalleon(-1);
+    this.pirateStarboardShip = buildGalleon(1);
+
+    // 2) Two Rope-and-Plank Gangplanks: Box(7.0, 0.5, 2.6) at (0, -0.258, -2.6) and (0, -0.258, 3.6)
+    const plankGeo = new THREE.BoxGeometry(7.0, 0.5, 2.6);
+    const gangRopeGeo = new THREE.CylinderGeometry(0.05, 0.05, 7.0, 6);
+    for (const gz of [-2.6, 3.6]) {
+      const gangplank = new THREE.Mesh(plankGeo, deckMat);
+      gangplank.position.set(0, -0.258, gz);
+      gangplank.castShadow = true;
+      gangplank.receiveShadow = true;
+      shipsGroup.add(gangplank);
+      this.floorMeshes.push(gangplank);
+
+      for (const side of [-1, 1]) {
+        const ropeEdge = new THREE.Mesh(gangRopeGeo, ropeMat);
+        ropeEdge.rotation.z = Math.PI / 2;
+        ropeEdge.position.set(0, 0.025, gz + side * 1.24);
+        shipsGroup.add(ropeEdge);
+      }
+    }
+
+    // 3) Animated GLSL Turquoise Tropical Ocean Shader (mode = 3.0)
+    const oceanGeo = new THREE.PlaneGeometry(260, 260, 64, 64);
+    oceanGeo.rotateX(-Math.PI / 2);
+    this.pirateWaterShader = this.createWaterShaderMaterial({
+      deepColor: 0x054f75,
+      shallowColor: 0x20e2ce,
+      foamColor: 0xf4feff,
+      sunColor: 0xfff3c4,
+      waveScale: 1.2,
+      mode: 3.0,
+      waterLevel: -2.4,
+      opacity: 0.9,
+    });
+    const ocean = new THREE.Mesh(oceanGeo, this.pirateWaterShader);
+    ocean.position.y = -2.4;
+    this.root.add(ocean);
+
+    // Bobbing wooden barrels & distant tropical palm island silhouettes
+    const barrelGeo = new THREE.CylinderGeometry(0.55, 0.55, 1.15, 12);
+    for (const [idx, [bx, bz]] of [
+      [-18, 12],
+      [19, -11],
+      [0, -18],
+      [-21, -14],
+    ].entries()) {
+      const barrel = new THREE.Mesh(barrelGeo, hullWoodMat);
+      barrel.rotation.z = 0.45;
+      barrel.position.set(bx, -2.3, bz);
+      this.root.add(barrel);
+      this.pirateBarrels.push({
+        group: barrel,
+        baseY: -2.3,
+        phase: idx * 1.5,
+        bobAmp: 0.16,
+        bobSpeed: 2.1,
+        tiltAmp: 0.18,
+      });
+    }
+
+    const sandMat = new THREE.MeshStandardMaterial({ color: 0xf4d58d, roughness: 0.85 });
+    const palmMat = new THREE.MeshStandardMaterial({ color: 0x2d9348, roughness: 0.78 });
+    for (const [ix, iz, r] of [
+      [-56, -54, 10],
+      [58, -62, 12],
+      [0, -78, 14],
+    ]) {
+      const isl = new THREE.Group();
+      isl.position.set(ix, -2.7, iz);
+      const mound = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.55, r, 3.2, 10), sandMat);
+      mound.position.y = 1.2;
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.55, 6.5, 7), hullWoodMat);
+      trunk.position.set(0, 5.2, 0);
+      trunk.rotation.z = 0.18;
+      const crown = new THREE.Mesh(new THREE.ConeGeometry(3.2, 2.2, 7), palmMat);
+      crown.position.set(-0.6, 8.2, 0);
+      isl.add(mound, trunk, crown);
+      this.root.add(isl);
+    }
+  }
+
+  private updatePirate(hazard: HazardSnapshot | null, _dt: number, time: number): void {
+    const waveRoll = hazard?.map === 'pirate' ? hazard.waveRoll : Math.sin(time * 1.3) * 0.032;
+
+    if (this.pirateWaterShader) {
+      this.pirateWaterShader.uniforms.uTime.value = time;
+    }
+    if (this.piratePortShip) {
+      this.piratePortShip.rotation.z = waveRoll * 0.35;
+      this.piratePortShip.position.y = Math.sin(time * 1.6) * 0.025;
+    }
+    if (this.pirateStarboardShip) {
+      this.pirateStarboardShip.rotation.z = -waveRoll * 0.3;
+      this.pirateStarboardShip.position.y = Math.cos(time * 1.6) * 0.025;
+    }
+    for (let i = 0; i < this.pirateSails.length; i++) {
+      this.pirateSails[i].rotation.y = Math.PI / 2 + Math.sin(time * 2.2 + i * 1.5) * 0.08;
+    }
+    for (const b of this.pirateBarrels) {
+      b.group.position.y = b.baseY + Math.sin(time * b.bobSpeed + b.phase) * b.bobAmp;
+      b.group.rotation.x = Math.sin(time * 1.7 + b.phase) * b.tiltAmp;
+    }
+  }
+
+  private createMapPropVisual(p: MapPropSnapshot): MapPropVisual {
+    const group = new THREE.Group();
+    const darkSteelMat = new THREE.MeshStandardMaterial({ color: 0x242c38, roughness: 0.42, metalness: 0.65 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: 0xe6aa3e, roughness: 0.25, metalness: 0.84 });
+
+    if (p.kind === 'jump_pad') {
+      const glowMat = new THREE.MeshStandardMaterial({
+        color: 0x3ef5d8,
+        emissive: 0x16d6b5,
+        emissiveIntensity: 1.2,
+        roughness: 0.22,
+      });
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.72, 0.82, 0.08, 12), darkSteelMat);
+      base.position.y = 0.04;
+      const spring = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.5, 0.14, 12, 1, true), brassMat);
+      spring.position.y = 0.12;
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.72, 0.09, 16), glowMat);
+      cap.position.y = 0.21;
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.04, 6, 18), brassMat);
+      ring.rotation.x = Math.PI / 2;
+      ring.position.y = 0.26;
+      group.add(base, spring, cap, ring);
+      return { id: p.id, kind: p.kind, group, springMesh: spring, capMesh: cap, glowMat };
+    }
+
+    if (p.kind === 'hazard_button') {
+      const glowMat = new THREE.MeshStandardMaterial({
+        color: 0xff3b5c,
+        emissive: 0xff1e42,
+        emissiveIntensity: 1.25,
+        roughness: 0.2,
+      });
+      const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.58, 0.26, 8), darkSteelMat);
+      ped.position.y = 0.13;
+      const collar = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.42, 0.48, 0.06, 8),
+        new THREE.MeshStandardMaterial({ color: 0xffca3a, roughness: 0.4 })
+      );
+      collar.position.y = 0.26;
+      const cap = new THREE.Mesh(new THREE.SphereGeometry(0.32, 14, 10), glowMat);
+      cap.scale.set(1, 0.55, 1);
+      cap.position.y = 0.31;
+      group.add(ped, collar, cap);
+      return { id: p.id, kind: p.kind, group, capMesh: cap, glowMat };
+    }
+
+    // 'cannon' — oriented along +Z so group.rotation.y = p.rotY aims directly along firing vector!
+    const oakMat = new THREE.MeshStandardMaterial({ color: 0x6e4122, roughness: 0.72 });
+    const carriage = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.34, 0.96), oakMat);
+    carriage.position.y = 0.28;
+    const wheelGeo = new THREE.CylinderGeometry(0.22, 0.22, 0.12, 12);
+    for (const sx of [-0.42, 0.42]) {
+      for (const sz of [-0.32, 0.32]) {
+        const w = new THREE.Mesh(wheelGeo, darkSteelMat);
+        w.rotation.z = Math.PI / 2;
+        w.position.set(sx, 0.22, sz);
+        group.add(w);
+      }
+    }
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.31, 1.38, 16), darkSteelMat);
+    barrel.rotation.x = Math.PI / 2;
+    barrel.position.set(0, 0.54, 0.16);
+    const muzzleRing = new THREE.Mesh(new THREE.TorusGeometry(0.21, 0.04, 8, 14), brassMat);
+    muzzleRing.position.set(0, 0.54, 0.84);
+    const spark = new THREE.Mesh(
+      new THREE.SphereGeometry(0.11, 8, 6),
+      new THREE.MeshBasicMaterial({ color: 0xffd166 })
+    );
+    spark.position.set(0, 0.86, -0.32);
+    group.add(carriage, barrel, muzzleRing, spark);
+    return { id: p.id, kind: p.kind, group, barrelMesh: barrel, sparkMesh: spark };
   }
 }

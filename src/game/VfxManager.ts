@@ -119,6 +119,7 @@ const EMOTE_TEXT_MAP: Record<string, string> = {
   wave: '👋 HI!',
   dance: '🎵 QUẨY!',
   angry: '💢 GỪ!',
+  help: '🆘 CỨU!',
 };
 
 function easeOutBack(u: number): number {
@@ -856,6 +857,181 @@ export class VfxManager {
           this.spawnBurst(ev.x, ev.y + 0.32, ev.z, 6, [0xef233c, 0xff8fa3], 3.8, 0.38, -5, 1.1, 'puff');
           this.spawnRing(ev.x, ev.y + 0.16, ev.z, 0xef233c, 0.3, 2.2, 0.32);
           this.spawnPopup(ev.x, ev.y + 1.1, ev.z, ev.text ?? 'SPLAT!', '#ff758f', false);
+          break;
+        }
+
+        case 'dodge': {
+          this.spawnDirectionalSparks(
+            ev.x,
+            ev.y + 0.35,
+            ev.z,
+            0,
+            0,
+            12,
+            [0x72efdd, 0x90e0ef, 0xffffff],
+            7.6,
+            0.3
+          );
+          this.spawnBurst(ev.x, ev.y + 0.25, ev.z, 5, [0xe0fbfc, 0xffffff], 3.6, 0.3, -2, 0.9, 'puff');
+          this.spawnRing(ev.x, ev.y + 0.22, ev.z, 0x72efdd, 0.32, 2.4, 0.28, 0.85, 0, 0.35, 0.4);
+          this.spawnPopup(ev.x, ev.y + 1.15, ev.z, ev.text ?? '⚡ NÉ ĐỈNH!', '#72efdd', Boolean(ev.text));
+          break;
+        }
+
+        case 'parry': {
+          this.spawnStarBurst(ev.x, ev.y + 0.55, ev.z, 12, [0xffd700, 0xffe66d, 0xffffff], 7.4, 0.52, 1.35);
+          this.spawnDirectionalSparks(
+            ev.x,
+            ev.y + 0.45,
+            ev.z,
+            0,
+            0,
+            18,
+            [0xffd700, 0xffffff, 0xff9f1c],
+            9.5,
+            0.38
+          );
+          this.spawnRing(ev.x, ev.y + 0.2, ev.z, 0xffd700, 0.4, 3.6, 0.38, 0.95);
+          this.spawnRing(ev.x, ev.y + 0.45, ev.z, 0xffffff, 0.3, 2.8, 0.3, 0.92, 0.03, Math.PI * 0.42, 0.6);
+          this.spawnRing(ev.x, ev.y + 0.45, ev.z, 0xffd700, 0.3, 2.8, 0.3, 0.9, 0.03, Math.PI * 0.42, -0.6);
+          this.spawnPopup(ev.x, ev.y + 1.32, ev.z, ev.text ?? '🛡️ PHẢN ĐÒN!', '#ffd700', true);
+          break;
+        }
+
+        case 'clash': {
+          this.spawnDirectionalSparks(
+            ev.x,
+            ev.y + 0.45,
+            ev.z,
+            0,
+            0,
+            18,
+            [0xffffff, 0xffd13b, 0xff9f1c],
+            8.8,
+            0.36
+          );
+          this.spawnStarBurst(ev.x, ev.y + 0.5, ev.z, 8, [0xffffff, 0xffd13b], 6.4, 0.4, 1.15);
+          this.spawnRing(ev.x, ev.y + 0.42, ev.z, 0xffffff, 0.28, 2.6, 0.28, 0.92, 0, 0.72, 0.65);
+          this.spawnRing(ev.x, ev.y + 0.42, ev.z, 0xffd13b, 0.28, 2.6, 0.28, 0.9, 0.02, -0.72, -0.65);
+          this.spawnPopup(ev.x, ev.y + 1.25, ev.z, ev.text ?? '⚔️ ĐỤNG ĐỘ!', '#ffe66d', true);
+          break;
+        }
+
+        case 'chargeHit': {
+          this.spawnFireball(
+            ev.x,
+            ev.y + 0.4,
+            ev.z,
+            0xfff9d6,
+            0xff9f1c,
+            0xff3d00,
+            0.32,
+            1.65 * intensity,
+            0.22,
+            0,
+            new THREE.Vector3(0, 0.8, 0),
+            true,
+            0.85
+          );
+          this.spawnDirectionalSparks(
+            ev.x,
+            ev.y + 0.42,
+            ev.z,
+            0,
+            0,
+            20,
+            [0xffffff, 0xffe66d, 0xff7b00, 0xff3d00],
+            10.5 * intensity,
+            0.44
+          );
+          this.spawnStarBurst(ev.x, ev.y + 0.52, ev.z, 10, [0xffd13b, 0xff595e, 0xffffff], 7.4, 0.48, 1.35);
+          this.spawnRing(ev.x, ev.y + 0.16, ev.z, 0xff7b00, 0.45, 4.2 * intensity, 0.4, 0.94);
+          this.spawnRing(ev.x, ev.y + 0.24, ev.z, 0xffe66d, 0.3, 3.2 * intensity, 0.3, 0.9, 0.04);
+          this.spawnPopup(ev.x, ev.y + 1.35, ev.z, ev.text ?? '💥 TỤ LỰC!', '#ff9f1c', true);
+          break;
+        }
+
+        case 'crateBreak': {
+          this.spawnBurst(
+            ev.x,
+            ev.y + 0.38,
+            ev.z,
+            16,
+            [0xc48347, 0x9b5d2b, 0x5c3314, 0xffd23f],
+            6.8,
+            0.62,
+            -12,
+            1.1,
+            'feather'
+          );
+          this.spawnBurst(ev.x, ev.y + 0.32, ev.z, 7, [0xf8f9fa, 0xffe6c2], 3.8, 0.42, -3, 1.15, 'puff');
+          this.spawnRing(ev.x, ev.y + 0.1, ev.z, 0xffd23f, 0.35, 2.5, 0.34);
+          if (ev.text) {
+            this.spawnPopup(ev.x, ev.y + 1.1, ev.z, ev.text, '#ffd23f', false);
+          }
+          break;
+        }
+
+        case 'cannon': {
+          this.spawnFireball(
+            ev.x,
+            ev.y + 0.45,
+            ev.z,
+            0xfff6c2,
+            0xff7b00,
+            0x3b2c2c,
+            0.35,
+            1.45,
+            0.24,
+            0,
+            new THREE.Vector3(0, 1.1, 0),
+            true,
+            0.88
+          );
+          this.spawnBurst(
+            ev.x,
+            ev.y + 0.45,
+            ev.z,
+            12,
+            [0xe2e8f0, 0x64748b, 0x334155],
+            5.2,
+            0.78,
+            1.8,
+            1.5,
+            'puff'
+          );
+          this.spawnDirectionalSparks(ev.x, ev.y + 0.45, ev.z, 0, 0, 12, [0xffe66d, 0xff7b00], 9.0, 0.4);
+          this.spawnRing(ev.x, ev.y + 0.2, ev.z, 0xff9f1c, 0.4, 3.4, 0.36);
+          if (ev.text) {
+            this.spawnPopup(ev.x, ev.y + 1.25, ev.z, ev.text, '#ff9f1c', true);
+          }
+          break;
+        }
+
+        case 'jumpPad': {
+          this.spawnRing(ev.x, ev.y + 0.08, ev.z, 0x38e8ff, 0.38, 2.6, 0.36, 0.9, 0, 0, 0, 3.4);
+          this.spawnRing(ev.x, ev.y + 0.16, ev.z, 0xffd13b, 0.3, 2.2, 0.32, 0.88, 0.05, 0, 0, 4.4);
+          this.spawnRing(ev.x, ev.y + 0.24, ev.z, 0xffffff, 0.24, 1.8, 0.28, 0.85, 0.1, 0, 0, 5.2);
+          this.spawnBurst(ev.x, ev.y + 0.2, ev.z, 8, [0x72efdd, 0xffd13b, 0xffffff], 5.6, 0.4, -2, 0.9, 'spark');
+          if (ev.text) {
+            this.spawnPopup(ev.x, ev.y + 1.1, ev.z, ev.text, '#72efdd', false);
+          }
+          break;
+        }
+
+        case 'chaosEvent': {
+          this.spawnRing(ev.x, ev.y + 0.2, ev.z, 0xff5ca8, 0.8, 14.0, 0.72, 0.86);
+          this.spawnRing(ev.x, ev.y + 0.26, ev.z, 0x72efdd, 0.6, 12.0, 0.62, 0.84, 0.08);
+          this.spawnRing(ev.x, ev.y + 0.32, ev.z, 0xffd13b, 0.4, 9.5, 0.52, 0.82, 0.16);
+          this.spawnStarBurst(ev.x, ev.y + 1.2, ev.z, 14, [0xff5ca8, 0x72efdd, 0xffd13b, 0xffffff], 8.5, 0.7, 1.4);
+          this.spawnPopup(ev.x, ev.y + 2.0, ev.z, ev.text ?? '⚡ HỖN LOẠN!', '#ff5ca8', true);
+          break;
+        }
+
+        case 'photoSnap': {
+          this.spawnStarBurst(ev.x, ev.y + 1.0, ev.z, 12, [0xffffff, 0xffd700], 7.0, 0.55, 1.3);
+          this.spawnRing(ev.x, ev.y + 0.6, ev.z, 0xffffff, 0.5, 5.2, 0.32, 0.92);
+          this.spawnPopup(ev.x, ev.y + 1.8, ev.z, ev.text ?? '📸 TÁCH!', '#ffffff', true);
           break;
         }
       }

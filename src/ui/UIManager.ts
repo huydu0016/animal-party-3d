@@ -6,6 +6,8 @@ import {
   BOT_DIFFICULTIES,
   BOT_DIFFICULTY_IDS,
   BOT_PERSONALITIES,
+  CALLOUT_BUBBLES,
+  CHAOS_MUTATORS,
   DEFAULT_LOADOUT,
   GAME_MODE_IDS,
   GAME_MODES,
@@ -15,6 +17,8 @@ import {
   MAPS,
   normalizeLoadout,
   PHYSICS,
+  SKIN_IDS,
+  SKINS,
   SOLO_MODE_IDS,
   SOLO_MODES,
 } from '../../shared/constants';
@@ -33,6 +37,7 @@ import type {
   LobbySettings,
   LobbyState,
   MapChoice,
+  SkinId,
   SoloMode,
   TeamId,
   TransportMode,
@@ -50,12 +55,54 @@ export interface PlayerProfileSummary {
   wins: number;
   kos: number;
   winStreak: number;
+  unlockAll?: boolean;
+}
+
+export function isSkinUnlocked(
+  skin: SkinId,
+  wins: number,
+  kos: number,
+  unlockAll = false
+): boolean {
+  if (unlockAll || skin === 'classic') return true;
+  const meta = SKINS[skin];
+  if (meta.minWins !== undefined && wins < meta.minWins) return false;
+  if (meta.minKos !== undefined && kos < meta.minKos) return false;
+  return true;
+}
+
+export function isAccessoryUnlocked(
+  acc: AccessoryId,
+  wins: number,
+  kos: number,
+  unlockAll = false
+): boolean {
+  if (unlockAll) return true;
+  if (acc === 'crown') return wins >= 3;
+  if (acc === 'angel_wings') return kos >= 10;
+  return true;
+}
+
+export function sanitizeUnlockedLoadout(
+  loadout: AccessoryLoadout,
+  wins: number,
+  kos: number,
+  unlockAll = false
+): AccessoryLoadout {
+  const norm = normalizeLoadout(loadout);
+  return {
+    head: isAccessoryUnlocked(norm.head, wins, kos, unlockAll) ? norm.head : 'none',
+    eyes: isAccessoryUnlocked(norm.eyes, wins, kos, unlockAll) ? norm.eyes : 'none',
+    back: isAccessoryUnlocked(norm.back, wins, kos, unlockAll) ? norm.back : 'none',
+  };
 }
 
 export interface UIManagerCallbacks {
   onSelectAnimal: (animal: AnimalId) => void;
   onSelectAccessory: (accessory: AccessoryId) => void;
   onSelectLoadout?: (loadout: AccessoryLoadout) => void;
+  onSelectSkin?: (skin: SkinId) => void;
+  onPreviewSkin?: (skin: SkinId) => void;
   onLoadCustomGlb: (animal: AnimalId, file: File) => void;
   onClearCustomGlb: (animal: AnimalId) => void;
   onNameChange: (name: string) => void;
@@ -64,6 +111,7 @@ export interface UIManagerCallbacks {
     animal: AnimalId;
     accessory: AccessoryId;
     loadout: AccessoryLoadout;
+    skin: SkinId;
     soloMode: SoloMode;
     botDifficulty: BotDifficulty;
     map: MapChoice;
@@ -75,6 +123,7 @@ export interface UIManagerCallbacks {
     animal: AnimalId;
     accessory: AccessoryId;
     loadout: AccessoryLoadout;
+    skin: SkinId;
   }) => void;
   onJoinRoom: (options: {
     roomCode: string;
@@ -82,10 +131,12 @@ export interface UIManagerCallbacks {
     animal: AnimalId;
     accessory: AccessoryId;
     loadout: AccessoryLoadout;
+    skin: SkinId;
   }) => void;
   onLobbySelectAnimal: (animal: AnimalId) => void;
   onLobbySelectAccessory: (accessory: AccessoryId) => void;
   onLobbySelectLoadout?: (loadout: AccessoryLoadout) => void;
+  onLobbySelectSkin?: (skin: SkinId) => void;
   onLobbySelectTeam?: (team: TeamId) => void;
   onLobbySendSticker?: (stickerId: string) => void;
   onLobbyUpdateSettings: (settings: Partial<LobbySettings>) => void;
@@ -133,7 +184,8 @@ export class UIManager {
   private selectedAnimal: AnimalId = 'corgi';
   private selectedLoadout: AccessoryLoadout = { ...DEFAULT_LOADOUT };
   private selectedAccessory: AccessoryId = 'none';
-  private profileSummary: PlayerProfileSummary = { wins: 0, kos: 0, winStreak: 0 };
+  private selectedSkin: SkinId = 'classic';
+  private profileSummary: PlayerProfileSummary = { wins: 0, kos: 0, winStreak: 0, unlockAll: false };
   private customModelActive = new Set<AnimalId>();
   private playerName = 'Người Chơi';
   private soloMode: SoloMode = 'classic';
@@ -178,19 +230,34 @@ export class UIManager {
   private timerValueEl: HTMLElement | null = null;
   private teamScoreEl: HTMLElement | null = null;
   private photoFinishEl: HTMLElement | null = null;
+  private chaosBannerEl: HTMLElement | null = null;
   private kothBarEl: HTMLElement | null = null;
   private spectatorBannerEl: HTMLElement | null = null;
   private hazardBannerEl: HTMLElement | null = null;
+  private combatHudEl: HTMLElement | null = null;
+  private comboPillEl: HTMLElement | null = null;
+  private chargeMeterEl: HTMLElement | null = null;
+  private chargeFillEl: HTMLElement | null = null;
+  private guardMeterEl: HTMLElement | null = null;
+  private guardFillEl: HTMLElement | null = null;
   private lastHazardWarning: string | null = null;
   private lastRoundText = '';
   private lastTimerText = '';
   private lastTimerUrgent = false;
   private lastTeamScoreKey = '';
   private lastPhotoFinishActive = false;
+  private lastChaosKey = '';
+  private lastCombatKey = '';
   private lastKothKey = '';
   private lastSpectatorActive = false;
   private lastRoundEndKey = '';
   private lastPerfBadgeKey = '';
+  private polaroidDataUrl: string | null = null;
+  private polaroidBoxEl: HTMLElement | null = null;
+  private polaroidStatusEl: HTMLElement | null = null;
+  private polaroidImgEl: HTMLImageElement | null = null;
+  private polaroidDownloadEl: HTMLAnchorElement | null = null;
+  private lastPolaroidStatus = '';
   private hudMuteBtn: HTMLButtonElement | null = null;
   private hudBgmBtn: HTMLButtonElement | null = null;
   private hudQualityBtn: HTMLButtonElement | null = null;
@@ -226,6 +293,7 @@ export class UIManager {
     animal: AnimalId;
     accessory?: AccessoryId;
     loadout?: AccessoryLoadout;
+    skin?: SkinId;
     profile?: PlayerProfileSummary;
     soloMode?: SoloMode;
     botDifficulty?: BotDifficulty;
@@ -244,6 +312,9 @@ export class UIManager {
     } else if (opts.accessory !== undefined) {
       this.selectedAccessory = opts.accessory;
       this.selectedLoadout = normalizeLoadout(undefined, opts.accessory);
+    }
+    if (opts.skin !== undefined) {
+      this.selectedSkin = opts.skin;
     }
     if (opts.profile !== undefined) {
       this.profileSummary = opts.profile;
@@ -319,10 +390,10 @@ export class UIManager {
     charCard.className = 'ap-card ap-menu-section';
 
     const nameRow = document.createElement('div');
-    nameRow.className = 'ap-name-row';
+    nameRow.className = 'ap-name-skin-row';
     const nameLabel = document.createElement('label');
     nameLabel.className = 'ap-label';
-    nameLabel.textContent = 'Tên thú bông';
+    nameLabel.textContent = 'Tên thú';
     const nameInput = document.createElement('input');
     nameInput.className = 'ap-input';
     nameInput.type = 'text';
@@ -333,7 +404,15 @@ export class UIManager {
       this.playerName = nameInput.value;
       this.callbacks.onNameChange(this.getCleanName());
     });
-    nameRow.append(nameLabel, nameInput);
+    const menuSkins = this.makeSkinSelector(
+      this.selectedSkin,
+      (skin) => {
+        this.selectedSkin = skin;
+        this.callbacks.onSelectSkin?.(skin);
+      },
+      (skin) => this.callbacks.onPreviewSkin?.(skin)
+    );
+    nameRow.append(nameLabel, nameInput, menuSkins);
 
     const animalGrid = document.createElement('div');
     animalGrid.className = 'ap-animal-grid';
@@ -380,23 +459,9 @@ export class UIManager {
 
     charCard.append(nameRow, animalGrid, taglineEl);
 
-    // Wardrobe: Multi-slot Accessory pills + Custom .glb loader
+    // Wardrobe: Combined Header (.glb controls) + Multi-slot Accessory grid
     const wardrobeWrap = document.createElement('div');
     wardrobeWrap.className = 'ap-wardrobe-block';
-    const accLabel = document.createElement('span');
-    accLabel.className = 'ap-label';
-    accLabel.textContent = 'Phụ kiện (chọn nhiều món)';
-    const accPills = this.makeLoadoutSelector(this.selectedLoadout, (next) => {
-      this.selectedLoadout = next;
-      this.selectedAccessory = loadoutPrimaryAccessory(next);
-      if (this.callbacks.onSelectLoadout) {
-        this.callbacks.onSelectLoadout(next);
-      } else {
-        this.callbacks.onSelectAccessory(this.selectedAccessory);
-      }
-    });
-    wardrobeWrap.append(accLabel, accPills);
-    charCard.appendChild(wardrobeWrap);
 
     const glbRow = document.createElement('div');
     glbRow.className = 'ap-glb-row';
@@ -422,7 +487,8 @@ export class UIManager {
     const uploadBtn = document.createElement('button');
     uploadBtn.type = 'button';
     uploadBtn.className = 'ap-btn ap-btn-purple ap-btn-xs';
-    uploadBtn.textContent = '📦 Nạp file .glb';
+    uploadBtn.textContent = '📦 .glb';
+    uploadBtn.title = 'Nạp mô hình 3D (.glb/.gltf) tùy chỉnh';
     uploadBtn.addEventListener('click', () => fileInput.click());
 
     const resetGlbBtn = document.createElement('button');
@@ -436,7 +502,22 @@ export class UIManager {
 
     glbActions.append(fileInput, uploadBtn, resetGlbBtn);
     glbRow.append(glbStatus, glbActions);
-    charCard.appendChild(glbRow);
+
+    const accPills = this.makeLoadoutSelector(
+      this.selectedLoadout,
+      (next) => {
+        this.selectedLoadout = next;
+        this.selectedAccessory = loadoutPrimaryAccessory(next);
+        if (this.callbacks.onSelectLoadout) {
+          this.callbacks.onSelectLoadout(next);
+        } else {
+          this.callbacks.onSelectAccessory(this.selectedAccessory);
+        }
+      },
+      'ap-acc-grid'
+    );
+    wardrobeWrap.append(glbRow, accPills);
+    charCard.appendChild(wardrobeWrap);
     this.syncCustomGlbUI();
 
     dock.appendChild(charCard);
@@ -567,6 +648,7 @@ export class UIManager {
         animal: this.selectedAnimal,
         accessory: this.selectedAccessory,
         loadout: { ...this.selectedLoadout },
+        skin: this.selectedSkin,
         soloMode: this.soloMode,
         botDifficulty: this.botDifficulty,
         map: this.soloMode === 'soccer' ? 'stadium' : this.soloMap,
@@ -599,6 +681,7 @@ export class UIManager {
         animal: this.selectedAnimal,
         accessory: this.selectedAccessory,
         loadout: { ...this.selectedLoadout },
+        skin: this.selectedSkin,
       });
     });
 
@@ -620,6 +703,7 @@ export class UIManager {
           animal: this.selectedAnimal,
           accessory: this.selectedAccessory,
           loadout: { ...this.selectedLoadout },
+          skin: this.selectedSkin,
         });
       }
     });
@@ -642,6 +726,7 @@ export class UIManager {
         animal: this.selectedAnimal,
         accessory: this.selectedAccessory,
         loadout: { ...this.selectedLoadout },
+        skin: this.selectedSkin,
       });
     });
 
@@ -752,10 +837,14 @@ export class UIManager {
     this.lastTimerUrgent = false;
     this.lastTeamScoreKey = '';
     this.lastPhotoFinishActive = false;
+    this.lastChaosKey = '';
+    this.lastCombatKey = '';
     this.lastKothKey = '';
     this.lastSpectatorActive = false;
     this.lastRoundEndKey = '';
     this.lastPerfBadgeKey = '';
+    this.polaroidDataUrl = null;
+    this.lastPolaroidStatus = '';
     this.renderedMatchEndPhase = false;
     this.soloPaused = false;
     this.fighterPillMap.clear();
@@ -802,6 +891,10 @@ export class UIManager {
 
     timerRow.append(timerBar, teamScore, photoFinish);
 
+    const chaosBanner = document.createElement('div');
+    chaosBanner.className = 'ap-chaos-banner ap-hidden';
+    this.chaosBannerEl = chaosBanner;
+
     const kothBar = document.createElement('div');
     kothBar.className = 'ap-koth-bar ap-hidden';
     this.kothBarEl = kothBar;
@@ -814,7 +907,7 @@ export class UIManager {
     const hazardBanner = document.createElement('div');
     hazardBanner.className = 'ap-hazard-banner ap-hidden';
     this.hazardBannerEl = hazardBanner;
-    centerTop.append(timerRow, kothBar, spectatorBanner, hazardBanner);
+    centerTop.append(timerRow, chaosBanner, kothBar, spectatorBanner, hazardBanner);
 
     const topRight = document.createElement('div');
     topRight.className = 'ap-top-right';
@@ -871,22 +964,58 @@ export class UIManager {
 
     hudTop.append(scoreStrip, centerTop, topRight);
 
-    // Bottom Left: Emotes + Collapsible controls
+    // Bottom Left: Combat Telemetry (Combo/Charge/Guard) + Emotes + Collapsible controls
     const bottomLeft = document.createElement('div');
     bottomLeft.className = 'ap-bottom-left';
+
+    const combatHud = document.createElement('div');
+    combatHud.className = 'ap-combat-hud ap-hidden';
+    const comboPill = document.createElement('div');
+    comboPill.className = 'ap-combo-pill ap-hidden';
+    const chargeMeter = document.createElement('div');
+    chargeMeter.className = 'ap-combat-meter is-charge ap-hidden';
+    const chargeLbl = document.createElement('span');
+    chargeLbl.textContent = '⚡ Tụ lực';
+    const chargeTrack = document.createElement('div');
+    chargeTrack.className = 'ap-combat-track';
+    const chargeFill = document.createElement('div');
+    chargeFill.className = 'ap-combat-fill';
+    chargeTrack.appendChild(chargeFill);
+    chargeMeter.append(chargeLbl, chargeTrack);
+
+    const guardMeter = document.createElement('div');
+    guardMeter.className = 'ap-combat-meter is-guard ap-hidden';
+    const guardLbl = document.createElement('span');
+    guardLbl.textContent = '🛡️ Khiên';
+    const guardTrack = document.createElement('div');
+    guardTrack.className = 'ap-combat-track';
+    const guardFill = document.createElement('div');
+    guardFill.className = 'ap-combat-fill';
+    guardTrack.appendChild(guardFill);
+    guardMeter.append(guardLbl, guardTrack);
+
+    combatHud.append(comboPill, chargeMeter, guardMeter);
+    this.combatHudEl = combatHud;
+    this.comboPillEl = comboPill;
+    this.chargeMeterEl = chargeMeter;
+    this.chargeFillEl = chargeFill;
+    this.guardMeterEl = guardMeter;
+    this.guardFillEl = guardFill;
 
     const emoteBar = document.createElement('div');
     emoteBar.className = 'ap-emote-bar';
     const emotes: Array<{ type: EmoteType; label: string }> = [
       { type: 'wave', label: '1 👋' },
-      { type: 'dance', label: '2 💃' },
-      { type: 'angry', label: '3 😤' },
+      { type: 'dance', label: '2 😂' },
+      { type: 'angry', label: '3 💢' },
+      { type: 'help', label: '4 🆘' },
     ];
     for (const em of emotes) {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'ap-btn ap-btn-yellow ap-btn-sm';
       b.textContent = em.label;
+      b.title = CALLOUT_BUBBLES[em.type].text;
       b.addEventListener('click', () => {
         b.blur();
         this.callbacks.onEmote(em.type);
@@ -905,7 +1034,7 @@ export class UIManager {
 
     const controlsText = document.createElement('span');
     controlsText.textContent =
-      'WASD Di chuyển · Space Nhảy · J/Chuột trái Đấm · K/Chuột phải Túm/Ném · L/Q Đá bay · F/E Húc · Shift Chạy';
+      'WASD Chạy · Space Nhảy · J/Chuột trái Đấm(Giữ tụ) · K/Chuột phải Túm/Bám · R/G Khiên · C Né · L/Q Đá · F/E Húc';
     if (this.controlsCollapsed) {
       controlsText.classList.add('ap-hidden');
     }
@@ -923,7 +1052,7 @@ export class UIManager {
     });
 
     controlsPill.append(toggleBtn, controlsText);
-    bottomLeft.append(emoteBar, controlsPill);
+    bottomLeft.append(combatHud, emoteBar, controlsPill);
 
     // Kill-feed stack
     const feedStack = document.createElement('div');
@@ -1003,7 +1132,10 @@ export class UIManager {
 
     // 2. Round & Timer (dirty-checked for zero DOM churn)
     if (this.roundBadgeEl) {
-      const roundText = `Hiệp ${snapshot.round}`;
+      const roundText =
+        snapshot.gameMode === 'party_cup' && snapshot.cupRoundMode
+          ? `🏆 Hiệp ${snapshot.round} · ${GAME_MODES[snapshot.cupRoundMode].name}`
+          : `Hiệp ${snapshot.round}`;
       if (roundText !== this.lastRoundText) {
         this.lastRoundText = roundText;
         this.roundBadgeEl.textContent = roundText;
@@ -1047,6 +1179,30 @@ export class UIManager {
     if (this.photoFinishEl && photoActive !== this.lastPhotoFinishActive) {
       this.lastPhotoFinishActive = photoActive;
       this.photoFinishEl.classList.toggle('ap-hidden', !photoActive);
+    }
+
+    if (this.chaosBannerEl) {
+      const mut = snapshot.activeMutator ?? null;
+      if (mut && mut.timeLeft > 0 && snapshot.phase === 'playing') {
+        const meta = CHAOS_MUTATORS[mut.id];
+        const secsLeft = Math.max(1, Math.ceil(mut.timeLeft));
+        const pct = Math.min(100, Math.max(0, Math.round((mut.timeLeft / Math.max(1, mut.duration)) * 100)));
+        const chaosKey = `${mut.id}|${secsLeft}|${pct}`;
+        if (chaosKey !== this.lastChaosKey) {
+          this.lastChaosKey = chaosKey;
+          this.chaosBannerEl.innerHTML = `
+            <div class="ap-chaos-head">
+              <span>${meta.icon} ${this.escapeHtml(meta.name)}</span>
+              <span>${secsLeft}s</span>
+            </div>
+            <div class="ap-chaos-track"><div class="ap-chaos-fill" style="width:${pct}%"></div></div>
+          `;
+          this.chaosBannerEl.classList.remove('ap-hidden');
+        }
+      } else if (this.lastChaosKey !== '') {
+        this.lastChaosKey = '';
+        this.chaosBannerEl.classList.add('ap-hidden');
+      }
     }
 
     if (this.kothBarEl) {
@@ -1114,6 +1270,46 @@ export class UIManager {
       }
     }
 
+    if (this.combatHudEl) {
+      const combo = localFighter && localFighter.alive ? localFighter.comboCount ?? 0 : 0;
+      const chargeRatio =
+        localFighter && localFighter.alive
+          ? Math.min(1, Math.max(0, localFighter.chargeRatio ?? 0))
+          : 0;
+      const showCharge =
+        Boolean(localFighter?.alive) &&
+        (localFighter?.action === 'charge' || chargeRatio > 0.05);
+      const guardHp = localFighter ? Math.min(100, Math.max(0, localFighter.guardHp ?? 100)) : 100;
+      const showGuard =
+        Boolean(localFighter?.alive) &&
+        snapshot.phase === 'playing' &&
+        (Boolean(localFighter?.guarding) || guardHp < 99.5);
+      const showAny = snapshot.phase === 'playing' && (combo >= 2 || showCharge || showGuard);
+      const combatKey = `${showAny ? 1 : 0}|${combo}|${showCharge ? Math.round(chargeRatio * 100) : -1}|${showGuard ? Math.round(guardHp) : -1}`;
+      if (combatKey !== this.lastCombatKey) {
+        this.lastCombatKey = combatKey;
+        this.combatHudEl.classList.toggle('ap-hidden', !showAny);
+        if (this.comboPillEl) {
+          this.comboPillEl.classList.toggle('ap-hidden', combo < 2);
+          if (combo >= 2) {
+            this.comboPillEl.textContent = `🔥 COMBO x${combo}`;
+          }
+        }
+        if (this.chargeMeterEl && this.chargeFillEl) {
+          this.chargeMeterEl.classList.toggle('ap-hidden', !showCharge);
+          if (showCharge) {
+            this.chargeFillEl.style.width = `${Math.round(chargeRatio * 100)}%`;
+          }
+        }
+        if (this.guardMeterEl && this.guardFillEl) {
+          this.guardMeterEl.classList.toggle('ap-hidden', !showGuard);
+          if (showGuard) {
+            this.guardFillEl.style.width = `${Math.round(guardHp)}%`;
+          }
+        }
+      }
+    }
+
     // 3. Hazard Warning
     if (this.hazardBannerEl) {
       const warn = snapshot.hazard.warning ?? null;
@@ -1165,11 +1361,41 @@ export class UIManager {
           this.matchEndEl.classList.remove('ap-hidden');
           this.syncTouchOverlayVisibility();
         }
+        if (this.polaroidStatusEl && !this.polaroidDataUrl) {
+          const secs = Math.max(0, Math.ceil(snapshot.podiumBrawlTimer ?? 0));
+          const status = snapshot.photoSnapped
+            ? '📸 Đang lưu ảnh Polaroid...'
+            : `📸 Tự do quẩy trên bục! Chụp ảnh sau ${Math.max(1, secs)}s...`;
+          if (status !== this.lastPolaroidStatus) {
+            this.lastPolaroidStatus = status;
+            this.polaroidStatusEl.textContent = status;
+          }
+        }
       } else if (this.renderedMatchEndPhase) {
         this.renderedMatchEndPhase = false;
+        this.polaroidDataUrl = null;
+        this.lastPolaroidStatus = '';
         this.matchEndEl.classList.add('ap-hidden');
         this.syncTouchOverlayVisibility();
       }
+    }
+  }
+
+  setMatchPolaroid(dataUrl: string | null): void {
+    this.polaroidDataUrl = dataUrl;
+    if (!this.polaroidBoxEl || !this.polaroidImgEl || !this.polaroidDownloadEl) return;
+    if (dataUrl) {
+      this.polaroidImgEl.src = dataUrl;
+      this.polaroidDownloadEl.href = dataUrl;
+      this.polaroidImgEl.classList.remove('ap-hidden');
+      this.polaroidDownloadEl.classList.remove('ap-hidden');
+      if (this.polaroidStatusEl) {
+        this.polaroidStatusEl.textContent = '📸 Đã chụp xong ảnh kỷ niệm Polaroid!';
+        this.lastPolaroidStatus = '📸 Đã chụp xong ảnh kỷ niệm Polaroid!';
+      }
+    } else {
+      this.polaroidImgEl.classList.add('ap-hidden');
+      this.polaroidDownloadEl.classList.add('ap-hidden');
     }
   }
 
@@ -1286,6 +1512,7 @@ export class UIManager {
       localPlayer?.loadout,
       localPlayer?.accessory ?? this.selectedAccessory
     );
+    const localSkin: SkinId = localPlayer?.skin ?? this.selectedSkin;
     const localTeam: TeamId = localPlayer?.team ?? 'red';
     const activeGameMode: GameMode = lobby.settings.gameMode ?? 'brawl';
     const isTeamMode = activeGameMode === 'teams' || activeGameMode === 'soccer';
@@ -1293,6 +1520,7 @@ export class UIManager {
     this.selectedAnimal = localAnimal;
     this.selectedLoadout = localLoadout;
     this.selectedAccessory = loadoutPrimaryAccessory(localLoadout);
+    this.selectedSkin = localSkin;
 
     const inviteUrl = this.buildInviteUrl(lobby.roomCode, lanInfo);
     const isPublicHttps = inviteUrl.startsWith('https://');
@@ -1459,7 +1687,8 @@ export class UIManager {
       }
       const animalTag = document.createElement('span');
       const accEmojis = this.formatLoadoutEmojis(p.loadout, p.accessory);
-      animalTag.textContent = `${meta.name}${accEmojis ? ` ${accEmojis}` : ''}`;
+      const skinIcon = p.skin && p.skin !== 'classic' ? ` ${SKINS[p.skin].emoji}` : '';
+      animalTag.textContent = `${meta.name}${skinIcon}${accEmojis ? ` ${accEmojis}` : ''}`;
       metaEl.appendChild(animalTag);
 
       info.append(nameEl, metaEl);
@@ -1581,20 +1810,31 @@ export class UIManager {
     }
     animalBox.append(animalTitle, miniGrid);
 
+    const lobbyWardrobeHead = document.createElement('div');
+    lobbyWardrobeHead.className = 'ap-lobby-wardrobe-head';
     const lobbyAccLabel = document.createElement('span');
     lobbyAccLabel.className = 'ap-label';
-    lobbyAccLabel.style.marginTop = '2px';
-    lobbyAccLabel.textContent = 'Phụ kiện (chọn nhiều món)';
-    const lobbyAccPills = this.makeLoadoutSelector(localLoadout, (next) => {
-      this.selectedLoadout = next;
-      this.selectedAccessory = loadoutPrimaryAccessory(next);
-      if (this.callbacks.onLobbySelectLoadout) {
-        this.callbacks.onLobbySelectLoadout(next);
-      } else {
-        this.callbacks.onLobbySelectAccessory(this.selectedAccessory);
-      }
+    lobbyAccLabel.textContent = 'Phụ kiện & Trang phục';
+    const lobbySkins = this.makeSkinSelector(localSkin, (skin) => {
+      this.selectedSkin = skin;
+      this.callbacks.onLobbySelectSkin?.(skin);
     });
-    animalBox.append(lobbyAccLabel, lobbyAccPills);
+    lobbyWardrobeHead.append(lobbyAccLabel, lobbySkins);
+
+    const lobbyAccPills = this.makeLoadoutSelector(
+      localLoadout,
+      (next) => {
+        this.selectedLoadout = next;
+        this.selectedAccessory = loadoutPrimaryAccessory(next);
+        if (this.callbacks.onLobbySelectLoadout) {
+          this.callbacks.onLobbySelectLoadout(next);
+        } else {
+          this.callbacks.onLobbySelectAccessory(this.selectedAccessory);
+        }
+      },
+      'ap-acc-grid'
+    );
+    animalBox.append(lobbyWardrobeHead, lobbyAccPills);
 
     sideCol.appendChild(animalBox);
 
@@ -1934,6 +2174,40 @@ export class UIManager {
       this.matchEndEl.appendChild(statsStrip);
     }
 
+    const polaroidBox = document.createElement('div');
+    polaroidBox.className = 'ap-polaroid-box';
+    const polaroidStatus = document.createElement('div');
+    polaroidStatus.className = 'ap-polaroid-status';
+    const secs = Math.max(0, Math.ceil(snapshot.podiumBrawlTimer ?? 0));
+    polaroidStatus.textContent = this.polaroidDataUrl
+      ? '📸 Đã chụp xong ảnh kỷ niệm Polaroid!'
+      : snapshot.photoSnapped
+        ? '📸 Đang lưu ảnh Polaroid...'
+        : `📸 Tự do quẩy trên bục! Chụp ảnh sau ${Math.max(1, secs)}s...`;
+    this.lastPolaroidStatus = polaroidStatus.textContent;
+
+    const polaroidImg = document.createElement('img');
+    polaroidImg.className = `ap-polaroid-img${this.polaroidDataUrl ? '' : ' ap-hidden'}`;
+    polaroidImg.alt = 'Ảnh kỷ niệm Polaroid Animal Party';
+    if (this.polaroidDataUrl) {
+      polaroidImg.src = this.polaroidDataUrl;
+    }
+
+    const polaroidDownload = document.createElement('a');
+    polaroidDownload.className = `ap-btn ap-btn-blue ap-btn-sm ap-polaroid-dl${this.polaroidDataUrl ? '' : ' ap-hidden'}`;
+    polaroidDownload.textContent = '📸 Tải Ảnh Polaroid';
+    polaroidDownload.download = `animal-party-podium-${Date.now()}.png`;
+    if (this.polaroidDataUrl) {
+      polaroidDownload.href = this.polaroidDataUrl;
+    }
+
+    this.polaroidBoxEl = polaroidBox;
+    this.polaroidStatusEl = polaroidStatus;
+    this.polaroidImgEl = polaroidImg;
+    this.polaroidDownloadEl = polaroidDownload;
+    polaroidBox.append(polaroidStatus, polaroidImg, polaroidDownload);
+    this.matchEndEl.appendChild(polaroidBox);
+
     const actions = document.createElement('div');
     actions.className = 'ap-match-end-actions';
 
@@ -2030,20 +2304,67 @@ export class UIManager {
     });
   }
 
+  private makeSkinSelector(
+    current: SkinId,
+    onSelect: (skin: SkinId) => void,
+    onPreview?: (skin: SkinId) => void
+  ): HTMLElement {
+    let active: SkinId = current;
+    const strip = document.createElement('div');
+    strip.className = 'ap-skin-strip';
+    const buttons: Array<{ id: SkinId; btn: HTMLButtonElement }> = [];
+    const { wins, kos, unlockAll } = this.profileSummary;
+
+    for (const id of SKIN_IDS) {
+      const meta = SKINS[id];
+      const unlocked = isSkinUnlocked(id, wins, kos, Boolean(unlockAll));
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `ap-skin-swatch${id === active ? ' is-selected' : ''}${unlocked ? '' : ' is-locked'}`;
+      btn.style.background = `linear-gradient(135deg, ${meta.swatch} 0%, ${meta.secondarySwatch} 100%)`;
+      btn.textContent = unlocked ? meta.emoji : '🔒';
+      btn.title = `${meta.name} (${meta.unlockRule})`;
+      btn.setAttribute('aria-label', `${meta.name} - ${meta.unlockRule}`);
+
+      if (onPreview) {
+        btn.addEventListener('mouseenter', () => onPreview(id));
+        btn.addEventListener('mouseleave', () => onPreview(active));
+      }
+
+      btn.addEventListener('click', () => {
+        if (!unlocked) {
+          this.showErrorToast(`🔒 Mở khóa ${meta.name}: ${meta.unlockRule}`);
+          return;
+        }
+        active = id;
+        for (const item of buttons) {
+          item.btn.classList.toggle('is-selected', item.id === id);
+        }
+        onSelect(id);
+      });
+      buttons.push({ id, btn });
+      strip.appendChild(btn);
+    }
+
+    return strip;
+  }
+
   private makeLoadoutSelector(
     current: AccessoryLoadout,
-    onChange: (next: AccessoryLoadout) => void
+    onChange: (next: AccessoryLoadout) => void,
+    extraClass = ''
   ): HTMLElement {
     let active = normalizeLoadout(current);
     const group = document.createElement('div');
-    group.className = 'ap-pill-group';
+    group.className = `ap-pill-group${extraClass ? ` ${extraClass}` : ''}`;
     const buttons: Array<{ id: AccessoryId; btn: HTMLButtonElement }> = [];
+    const { wins, kos, unlockAll } = this.profileSummary;
 
     const isBtnActive = (id: AccessoryId, loadout: AccessoryLoadout): boolean => {
       if (id === 'none') {
         return loadout.head === 'none' && loadout.eyes === 'none' && loadout.back === 'none';
       }
-      if (id === 'beanie') return loadout.head === 'beanie';
+      if (id === 'beanie' || id === 'crown') return loadout.head === id;
       if (id === 'goggles' || id === 'sunglasses') return loadout.eyes === id;
       return loadout.back === id;
     };
@@ -2056,16 +2377,21 @@ export class UIManager {
 
     for (const id of ACCESSORY_IDS) {
       const meta = ACCESSORIES[id];
+      const unlocked = isAccessoryUnlocked(id, wins, kos, Boolean(unlockAll));
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = `ap-pill-choice${isBtnActive(id, active) ? ' is-active' : ''}`;
-      btn.textContent = `${meta.emoji} ${meta.name}`;
-      btn.title = meta.description;
+      btn.className = `ap-pill-choice${isBtnActive(id, active) ? ' is-active' : ''}${unlocked ? '' : ' is-locked'}`;
+      btn.textContent = unlocked ? `${meta.emoji} ${meta.name}` : `🔒 ${meta.name}`;
+      btn.title = meta.unlockRule ? `${meta.description} (${meta.unlockRule})` : meta.description;
       btn.addEventListener('click', () => {
+        if (!unlocked) {
+          this.showErrorToast(`🔒 Mở khóa ${meta.name}: ${meta.unlockRule ?? 'Chơi thêm!'}`);
+          return;
+        }
         if (id === 'none') {
           active = { ...DEFAULT_LOADOUT };
-        } else if (id === 'beanie') {
-          active = { ...active, head: active.head === 'beanie' ? 'none' : 'beanie' };
+        } else if (id === 'beanie' || id === 'crown') {
+          active = { ...active, head: active.head === id ? 'none' : id };
         } else if (id === 'goggles' || id === 'sunglasses') {
           active = { ...active, eyes: active.eyes === id ? 'none' : id };
         } else {
@@ -2220,14 +2546,16 @@ export class UIManager {
       return btn;
     };
 
-    const punchBtn = makeActionBtn('punch', '🥊', 'Đấm / Vũ khí / Ném cà chua', 'btn-punch');
+    const punchBtn = makeActionBtn('punch', '🥊', 'Đấm / Tụ lực / Ném cà chua', 'btn-punch');
     this.touchPunchBtn = punchBtn;
     const grabBtn = makeActionBtn('grab', '✋', 'Túm / Nhặt / Bám mép', 'btn-grab');
     const jumpBtn = makeActionBtn('jump', '⬆️', 'Nhảy', 'btn-jump');
     const kickBtn = makeActionBtn('dropkick', '🦶', 'Đá bay', 'btn-kick');
     const headBtn = makeActionBtn('headbutt', '💥', 'Húc đầu', 'btn-head');
+    const dodgeBtn = makeActionBtn('dodge', '⚡', 'Né nhanh', 'btn-dodge');
+    const guardBtn = makeActionBtn('guard', '🛡️', 'Khiên / Phản đòn', 'btn-guard');
 
-    actionsCluster.append(kickBtn, headBtn, grabBtn, jumpBtn, punchBtn);
+    actionsCluster.append(dodgeBtn, guardBtn, kickBtn, headBtn, grabBtn, jumpBtn, punchBtn);
     overlay.append(joyBase, actionsCluster);
     return overlay;
   }
@@ -2257,9 +2585,11 @@ export class UIManager {
     }
     if (!show) {
       this.callbacks.onTouchMove?.(0, 0, false);
-      (['jump', 'punch', 'grab', 'dropkick', 'headbutt'] as ActionKey[]).forEach((act) => {
-        this.callbacks.onTouchAction?.(act, false);
-      });
+      (['jump', 'punch', 'grab', 'dropkick', 'headbutt', 'dodge', 'guard'] as ActionKey[]).forEach(
+        (act) => {
+          this.callbacks.onTouchAction?.(act, false);
+        }
+      );
     }
   }
 
@@ -2427,19 +2757,34 @@ export class UIManager {
     this.timerValueEl = null;
     this.teamScoreEl = null;
     this.photoFinishEl = null;
+    this.chaosBannerEl = null;
     this.kothBarEl = null;
     this.spectatorBannerEl = null;
     this.hazardBannerEl = null;
+    this.combatHudEl = null;
+    this.comboPillEl = null;
+    this.chargeMeterEl = null;
+    this.chargeFillEl = null;
+    this.guardMeterEl = null;
+    this.guardFillEl = null;
     this.lastHazardWarning = null;
     this.lastRoundText = '';
     this.lastTimerText = '';
     this.lastTimerUrgent = false;
     this.lastTeamScoreKey = '';
     this.lastPhotoFinishActive = false;
+    this.lastChaosKey = '';
+    this.lastCombatKey = '';
     this.lastKothKey = '';
     this.lastSpectatorActive = false;
     this.lastRoundEndKey = '';
     this.lastPerfBadgeKey = '';
+    this.polaroidDataUrl = null;
+    this.polaroidBoxEl = null;
+    this.polaroidStatusEl = null;
+    this.polaroidImgEl = null;
+    this.polaroidDownloadEl = null;
+    this.lastPolaroidStatus = '';
     this.hudMuteBtn = null;
     this.hudBgmBtn = null;
     this.hudQualityBtn = null;

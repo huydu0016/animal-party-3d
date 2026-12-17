@@ -1,5 +1,5 @@
 import * as CANNON from 'cannon-es';
-import type { HazardSnapshot, IceTileState, MapId, TeamId } from '../types';
+import type { HazardSnapshot, IceTileState, MapId, MapPropSnapshot, TeamId } from '../types';
 import { MAPS } from '../constants';
 
 export const COL_ARENA = 1;
@@ -49,6 +49,7 @@ export interface ArenaHandle {
   getSafeDropPoint(rng?: () => number): { x: number; y: number; z: number };
   getSurfaceY(x: number, z: number): number | null;
   getKothCenter(): { x: number; y: number; z: number };
+  getInitialMapProps(): MapPropSnapshot[];
   updateHazard(dt: number, roundTimer: number, suddenDeath: boolean): void;
   getHazardSnapshot(): HazardSnapshot;
   getEliminationType(y: number): 'splash' | 'fallout' | null;
@@ -56,6 +57,7 @@ export interface ArenaHandle {
   getFighterHazardForces?(fighters: ArenaHazardFighterInput[]): ArenaHazardForce[];
   consumeHazardEvents?(): ArenaHazardEvent[];
   triggerGoalFlash?(team: TeamId): void;
+  triggerHazardSurge?(): void;
   dispose(): void;
 }
 
@@ -82,6 +84,29 @@ function createStaticBox(
     body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), rotY);
   }
   body.addShape(new CANNON.Box(new CANNON.Vec3(wx * 0.5, wy * 0.5, wz * 0.5)));
+  world.addBody(body);
+  return body;
+}
+
+function createStaticCylinder(
+  world: CANNON.World,
+  material: CANNON.Material,
+  x: number,
+  y: number,
+  z: number,
+  radius: number,
+  height: number,
+  segments: number,
+): CANNON.Body {
+  const body = new CANNON.Body({
+    mass: 0,
+    type: CANNON.Body.STATIC,
+    material,
+    position: new CANNON.Vec3(x, y, z),
+    collisionFilterGroup: COL_ARENA,
+    collisionFilterMask: COL_FIGHTER | COL_WEAPON | COL_BALL,
+  });
+  body.addShape(new CANNON.Cylinder(radius, radius, height, segments));
   world.addBody(body);
   return body;
 }
@@ -276,6 +301,17 @@ export function buildArena(
       getSafeDropPoint,
       getSurfaceY,
       getKothCenter: () => ({ x: 0, y: 2.9, z: 0 }),
+      getInitialMapProps: (): MapPropSnapshot[] => [
+        { id: 'pad_sub_w', kind: 'jump_pad', x: -7.5, y: 0, z: 0, rotY: 0, cooldown: 0, activeTimer: 0 },
+        { id: 'pad_sub_e', kind: 'jump_pad', x: 7.5, y: 0, z: 0, rotY: 0, cooldown: 0, activeTimer: 0 },
+        { id: 'btn_sub', kind: 'hazard_button', x: 0, y: 2.9, z: -1.1, rotY: 0, cooldown: 0, activeTimer: 0 },
+      ],
+      triggerHazardSurge() {
+        elapsed = Math.max(elapsed, 18);
+        rising = true;
+        waterLevel = Math.min(2.35, Math.max(waterLevel + 0.65, 0.45));
+        warning = '🚨 NÚT KHẨN CẤP! THỦY TRIỀU DÂNG ĐỘT NGỘT!';
+      },
       updateHazard(dt: number, _roundTimer: number, suddenDeath: boolean) {
         elapsed += dt;
         if (elapsed >= 18 || suddenDeath) {
@@ -393,6 +429,7 @@ export function buildArena(
       getSafeDropPoint,
       getSurfaceY,
       getKothCenter: () => ({ x: 0, y: 0, z: 0 }),
+      getInitialMapProps: (): MapPropSnapshot[] => [],
       updateHazard(dt: number, _roundTimer: number, suddenDeath: boolean) {
         elapsed += dt;
         const interval = suddenDeath ? 3.8 : 7.5;
@@ -527,6 +564,7 @@ export function buildArena(
       getSafeDropPoint,
       getSurfaceY,
       getKothCenter: () => ({ x: 0, y: 0, z: 0 }),
+      getInitialMapProps: (): MapPropSnapshot[] => [],
       updateHazard(dt: number, _roundTimer: number, suddenDeath: boolean) {
         const calmDuration = suddenDeath ? 0.6 : 2.0;
         const warnDuration = 2.5;
@@ -673,6 +711,10 @@ export function buildArena(
       getSafeDropPoint,
       getSurfaceY,
       getKothCenter: () => ({ x: 0, y: 0, z: 0 }),
+      getInitialMapProps: (): MapPropSnapshot[] => [
+        { id: 'pad_train_w', kind: 'jump_pad', x: -8.5, y: 0, z: 2.1, rotY: 0, cooldown: 0, activeTimer: 0 },
+        { id: 'pad_train_e', kind: 'jump_pad', x: 8.5, y: 0, z: 2.1, rotY: 0, cooldown: 0, activeTimer: 0 },
+      ],
       updateHazard(dt: number, _roundTimer: number, suddenDeath: boolean) {
         elapsed += dt;
         swayX = Math.sin(elapsed * 2.1) * 0.028;
@@ -824,6 +866,7 @@ export function buildArena(
       getSafeDropPoint,
       getSurfaceY,
       getKothCenter: () => ({ x: 0, y: 0, z: 0 }),
+      getInitialMapProps: (): MapPropSnapshot[] => [],
       updateHazard(dt: number, _roundTimer: number, suddenDeath: boolean) {
         if (goalFlashTimer > 0) {
           goalFlashTimer = Math.max(0, goalFlashTimer - dt);
@@ -869,6 +912,358 @@ export function buildArena(
     };
   }
 
+  if (mapId === 'hotpot') {
+    arenaBodies.push(
+      createStaticBox(world, arenaMaterial, 2.6, 1.0, 15.0, 0, -0.5, 0),
+      createStaticBox(world, arenaMaterial, 5.2, 1.2, 4.6, -5.6, -0.6, -3.6),
+      createStaticBox(world, arenaMaterial, 5.2, 1.2, 4.6, 5.6, -0.6, 3.6),
+      createStaticCylinder(world, arenaMaterial, -5.6, -0.6, 3.6, 3.1, 1.2, 16),
+      createStaticCylinder(world, arenaMaterial, 5.6, -0.6, -3.6, 3.1, 1.2, 16),
+      createStaticCylinder(world, arenaMaterial, -10.6, -0.6, 0, 3.3, 1.2, 16),
+      createStaticCylinder(world, arenaMaterial, 10.6, -0.6, 0, 3.3, 1.2, 16),
+      createStaticBox(world, arenaMaterial, 3.4, 0.4, 2.2, -2.2, -0.22, -3.6),
+      createStaticBox(world, arenaMaterial, 3.4, 0.4, 2.2, 2.2, -0.22, -3.6),
+      createStaticBox(world, arenaMaterial, 3.4, 0.4, 2.2, -2.2, -0.22, 3.6),
+      createStaticBox(world, arenaMaterial, 3.4, 0.4, 2.2, 2.2, -0.22, 3.6),
+      createStaticBox(world, arenaMaterial, 3.4, 0.4, 2.2, -8.2, -0.22, 0),
+      createStaticBox(world, arenaMaterial, 3.4, 0.4, 2.2, 8.2, -0.22, 0),
+    );
+
+    let time = 0;
+    let boilCycle = 0;
+    let boilPhaseIdx = 0;
+    let boilSide: 'left' | 'right' | 'both' | null = null;
+    let steamIntensity = 0;
+    let surgeTimer = 0;
+    let warning: string | null = null;
+    const steamCooldowns = new Map<string, number>();
+    const pendingHazardEvents: ArenaHazardEvent[] = [];
+
+    const isInsideHotpotPlatform = (x: number, z: number, margin: number): boolean => {
+      const mRadLotus = Math.max(0.1, 3.1 - margin);
+      const mRadMush = Math.max(0.1, 3.3 - margin);
+      return (
+        isPointInBox2D(x, z, 0, 0, 1.3, 7.5, margin) ||
+        isPointInBox2D(x, z, -5.6, -3.6, 2.6, 2.3, margin) ||
+        isPointInBox2D(x, z, 5.6, 3.6, 2.6, 2.3, margin) ||
+        Math.hypot(x + 5.6, z - 3.6) <= mRadLotus ||
+        Math.hypot(x - 5.6, z + 3.6) <= mRadLotus ||
+        Math.hypot(x + 10.6, z) <= mRadMush ||
+        Math.hypot(x - 10.6, z) <= mRadMush ||
+        isPointInBox2D(x, z, -2.2, -3.6, 1.7, 1.1, margin) ||
+        isPointInBox2D(x, z, 2.2, -3.6, 1.7, 1.1, margin) ||
+        isPointInBox2D(x, z, -2.2, 3.6, 1.7, 1.1, margin) ||
+        isPointInBox2D(x, z, 2.2, 3.6, 1.7, 1.1, margin) ||
+        isPointInBox2D(x, z, -8.2, 0, 1.7, 1.1, margin) ||
+        isPointInBox2D(x, z, 8.2, 0, 1.7, 1.1, margin)
+      );
+    };
+
+    const getSurfaceY = (x: number, z: number): number | null => {
+      if (
+        isPointInBox2D(x, z, 0, 0, 1.3, 7.5, 0) ||
+        isPointInBox2D(x, z, -5.6, -3.6, 2.6, 2.3, 0) ||
+        isPointInBox2D(x, z, 5.6, 3.6, 2.6, 2.3, 0) ||
+        Math.hypot(x + 5.6, z - 3.6) <= 3.1 ||
+        Math.hypot(x - 5.6, z + 3.6) <= 3.1 ||
+        Math.hypot(x + 10.6, z) <= 3.3 ||
+        Math.hypot(x - 10.6, z) <= 3.3
+      ) {
+        return 0;
+      }
+      if (
+        isPointInBox2D(x, z, -2.2, -3.6, 1.7, 1.1, 0) ||
+        isPointInBox2D(x, z, 2.2, -3.6, 1.7, 1.1, 0) ||
+        isPointInBox2D(x, z, -2.2, 3.6, 1.7, 1.1, 0) ||
+        isPointInBox2D(x, z, 2.2, 3.6, 1.7, 1.1, 0) ||
+        isPointInBox2D(x, z, -8.2, 0, 1.7, 1.1, 0) ||
+        isPointInBox2D(x, z, 8.2, 0, 1.7, 1.1, 0)
+      ) {
+        return -0.02;
+      }
+      return null;
+    };
+
+    const isOverSafeGround = (x: number, z: number, margin = 0): boolean =>
+      isInsideHotpotPlatform(x, z, margin);
+
+    const getSafeDropPoint = (rng: () => number = Math.random) => {
+      const zone = rng();
+      if (zone < 0.25) {
+        return { x: (rng() * 2 - 1) * 0.85, y: 0, z: (rng() * 2 - 1) * 5.6 };
+      }
+      if (zone < 0.45) {
+        return { x: -5.6 + (rng() * 2 - 1) * 1.9, y: 0, z: -3.6 + (rng() * 2 - 1) * 1.6 };
+      }
+      if (zone < 0.65) {
+        return { x: 5.6 + (rng() * 2 - 1) * 1.9, y: 0, z: 3.6 + (rng() * 2 - 1) * 1.6 };
+      }
+      if (zone < 0.82) {
+        return { x: -5.6 + (rng() * 2 - 1) * 1.8, y: 0, z: 3.6 + (rng() * 2 - 1) * 1.8 };
+      }
+      return { x: 5.6 + (rng() * 2 - 1) * 1.8, y: 0, z: -3.6 + (rng() * 2 - 1) * 1.8 };
+    };
+
+    return {
+      map: mapId,
+      arenaMaterial,
+      arenaBodies,
+      isOverSafeGround,
+      getSafeDropPoint,
+      getSurfaceY,
+      getKothCenter: () => ({ x: 0, y: 0, z: 0 }),
+      getInitialMapProps: (): MapPropSnapshot[] => [
+        { id: 'pad_hotpot_w', kind: 'jump_pad', x: -10.6, y: 0, z: 0, rotY: 0, cooldown: 0, activeTimer: 0 },
+        { id: 'pad_hotpot_e', kind: 'jump_pad', x: 10.6, y: 0, z: 0, rotY: 0, cooldown: 0, activeTimer: 0 },
+        { id: 'btn_hotpot', kind: 'hazard_button', x: 0, y: 0, z: 0, rotY: 0, cooldown: 0, activeTimer: 0 },
+      ],
+      triggerHazardSurge() {
+        surgeTimer = 3.8;
+        boilSide = 'both';
+        steamIntensity = 1.0;
+        warning = '♨️ LẨU SÔI CỰC ĐỘ! TRÁNH MÉP NƯỚC DÙNG!';
+      },
+      updateHazard(dt: number, _roundTimer: number, suddenDeath: boolean) {
+        time += dt;
+        for (const [fid, rem] of steamCooldowns) {
+          if (rem - dt <= 0) steamCooldowns.delete(fid);
+          else steamCooldowns.set(fid, rem - dt);
+        }
+
+        if (surgeTimer > 0) {
+          surgeTimer = Math.max(0, surgeTimer - dt);
+          boilSide = 'both';
+          steamIntensity = 1.0;
+          warning = '♨️ LẨU SÔI CỰC ĐỘ! TRÁNH MÉP NƯỚC DÙNG!';
+          return;
+        }
+
+        const calmDur = suddenDeath ? 1.8 : 4.0;
+        const warnDur = 2.0;
+        const boilDur = 3.6;
+        const cycleDur = calmDur + warnDur + boilDur;
+        boilCycle += dt;
+        if (boilCycle >= cycleDur) {
+          boilCycle -= cycleDur;
+          boilPhaseIdx += 1;
+        }
+
+        const sides: Array<'left' | 'right' | 'both'> = ['left', 'right', 'both'];
+        const activeSide = sides[boilPhaseIdx % sides.length];
+
+        if (boilCycle < calmDur) {
+          boilSide = null;
+          steamIntensity = 0.2;
+          warning = null;
+        } else if (boilCycle < calmDur + warnDur) {
+          boilSide = activeSide;
+          steamIntensity = 0.45 + 0.25 * ((boilCycle - calmDur) / warnDur);
+          warning =
+            activeSide === 'left'
+              ? '🌶️ NGĂN CAY SẮP SÔI BÙNG!'
+              : activeSide === 'right'
+                ? '🍲 NGĂN XƯƠNG SẮP SÔI BÙNG!'
+                : '♨️ CẢ NỒI LẨU SẮP SÔI TRÀO!';
+        } else {
+          boilSide = activeSide;
+          steamIntensity = 1.0;
+          warning =
+            activeSide === 'left'
+              ? '🌶️ NƯỚC LẨU CAY ĐANG SÔI SÙNG SỤC!'
+              : activeSide === 'right'
+                ? '🍲 NƯỚC XƯƠNG ĐANG SÔI SÙNG SỤC!'
+                : '♨️ LẨU SÔI HAI NGĂN! CẨN THẬN HƠI NÓNG!';
+        }
+      },
+      getHazardSnapshot(): HazardSnapshot {
+        return {
+          map: 'hotpot',
+          mapId: 'hotpot',
+          time,
+          boilSide,
+          steamIntensity,
+          warning,
+        };
+      },
+      getEliminationType(y: number) {
+        return y < -2.2 ? 'splash' : null;
+      },
+      getWindForce() {
+        return { fx: 0, fz: 0 };
+      },
+      getFighterHazardForces(fighters) {
+        if (!boilSide || steamIntensity < 0.7) return [];
+        const forces: ArenaHazardForce[] = [];
+        for (const f of fighters) {
+          if (!f.alive || steamCooldowns.has(f.id) || f.y > 1.15) continue;
+          const onActiveSide =
+            boilSide === 'both' ||
+            (boilSide === 'left' && f.x < -0.6) ||
+            (boilSide === 'right' && f.x > 0.6);
+          if (!onActiveSide) continue;
+          if (isInsideHotpotPlatform(f.x, f.z, 0.55)) continue;
+
+          steamCooldowns.set(f.id, 1.35);
+          forces.push({
+            id: f.id,
+            impulseX: (f.x > 0 ? -1 : 1) * 4.5,
+            impulseY: 12.2,
+            impulseZ: (f.z > 0 ? -1 : 1) * 3.5,
+            damage: 8,
+            hitText: '♨️ HƠI SÔI!',
+          });
+          pendingHazardEvents.push({
+            type: 'hit',
+            x: f.x,
+            y: f.y + 0.5,
+            z: f.z,
+            text: '♨️ HƠI SÔI!',
+            intensity: 1.0,
+          });
+        }
+        return forces;
+      },
+      consumeHazardEvents() {
+        if (pendingHazardEvents.length === 0) return [];
+        return pendingHazardEvents.splice(0, pendingHazardEvents.length);
+      },
+      dispose() {
+        for (const body of arenaBodies) {
+          if (body.world) world.removeBody(body);
+        }
+        world.removeContactMaterial(fighterGroundContact);
+        world.removeContactMaterial(weaponGroundContact);
+      },
+    };
+  }
+
+  if (mapId === 'pirate') {
+    arenaBodies.push(
+      createStaticBox(world, arenaMaterial, 8.4, 1.6, 16.8, -7.4, -0.8, 0),
+      createStaticBox(world, arenaMaterial, 8.4, 1.6, 16.8, 7.4, -0.8, 0),
+      createStaticBox(world, arenaMaterial, 7.8, 1.0, 4.2, -7.4, 0.5, -6.2),
+      createStaticBox(world, arenaMaterial, 7.8, 1.0, 4.2, 7.4, 0.5, -6.2),
+      createStaticBox(world, arenaMaterial, 3.8, 0.5, 1.3, -7.4, 0.25, -3.45),
+      createStaticBox(world, arenaMaterial, 3.8, 0.5, 1.3, 7.4, 0.25, -3.45),
+      createStaticBox(world, arenaMaterial, 7.0, 0.5, 2.6, 0, -0.25, -2.6),
+      createStaticBox(world, arenaMaterial, 7.0, 0.5, 2.6, 0, -0.25, 3.6),
+    );
+
+    let time = 0;
+    let waveRoll = 0;
+    let cannonCooldown = 0;
+    let warning: string | null = null;
+
+    const getSurfaceY = (x: number, z: number): number | null => {
+      if (
+        isPointInBox2D(x, z, -7.4, -6.2, 3.9, 2.1, 0) ||
+        isPointInBox2D(x, z, 7.4, -6.2, 3.9, 2.1, 0)
+      ) {
+        return 1.0;
+      }
+      if (
+        isPointInBox2D(x, z, -7.4, -3.45, 1.9, 0.65, 0) ||
+        isPointInBox2D(x, z, 7.4, -3.45, 1.9, 0.65, 0)
+      ) {
+        return 0.5;
+      }
+      if (
+        isPointInBox2D(x, z, -7.4, 0, 4.2, 8.4, 0) ||
+        isPointInBox2D(x, z, 7.4, 0, 4.2, 8.4, 0) ||
+        isPointInBox2D(x, z, 0, -2.6, 3.5, 1.3, 0) ||
+        isPointInBox2D(x, z, 0, 3.6, 3.5, 1.3, 0)
+      ) {
+        return 0.0;
+      }
+      return null;
+    };
+
+    const isOverSafeGround = (x: number, z: number, margin = 0): boolean => {
+      return (
+        isPointInBox2D(x, z, -7.4, 0, 4.2, 8.4, margin) ||
+        isPointInBox2D(x, z, 7.4, 0, 4.2, 8.4, margin) ||
+        isPointInBox2D(x, z, 0, -2.6, 3.5, 1.3, margin) ||
+        isPointInBox2D(x, z, 0, 3.6, 3.5, 1.3, margin)
+      );
+    };
+
+    const getSafeDropPoint = (rng: () => number = Math.random) => {
+      const zone = rng();
+      if (zone < 0.45) {
+        return { x: -7.4 + (rng() * 2 - 1) * 3.1, y: 0, z: -1.5 + rng() * 8.2 };
+      }
+      if (zone < 0.9) {
+        return { x: 7.4 + (rng() * 2 - 1) * 3.1, y: 0, z: -1.5 + rng() * 8.2 };
+      }
+      const gz = rng() < 0.5 ? -2.6 : 3.6;
+      return { x: (rng() * 2 - 1) * 2.4, y: 0, z: gz + (rng() * 2 - 1) * 0.7 };
+    };
+
+    return {
+      map: mapId,
+      arenaMaterial,
+      arenaBodies,
+      isOverSafeGround,
+      getSafeDropPoint,
+      getSurfaceY,
+      getKothCenter: () => ({ x: 0, y: 0, z: -2.6 }),
+      getInitialMapProps: (): MapPropSnapshot[] => [
+        { id: 'pad_pirate_w', kind: 'jump_pad', x: -7.4, y: 0, z: 6.2, rotY: 0, cooldown: 0, activeTimer: 0 },
+        { id: 'pad_pirate_e', kind: 'jump_pad', x: 7.4, y: 0, z: 6.2, rotY: 0, cooldown: 0, activeTimer: 0 },
+        {
+          id: 'cannon_pirate_w',
+          kind: 'cannon',
+          x: -4.1,
+          y: 0,
+          z: 0.5,
+          rotY: Math.PI / 2,
+          cooldown: 0,
+          activeTimer: 0,
+        },
+        {
+          id: 'cannon_pirate_e',
+          kind: 'cannon',
+          x: 4.1,
+          y: 0,
+          z: 0.5,
+          rotY: -Math.PI / 2,
+          cooldown: 0,
+          activeTimer: 0,
+        },
+      ],
+      updateHazard(dt: number, _roundTimer: number, suddenDeath: boolean) {
+        time += dt;
+        const amp = suddenDeath ? 0.11 : 0.065;
+        waveRoll = Math.sin(time * 1.15) * amp;
+        cannonCooldown = Math.max(0, cannonCooldown - dt);
+        warning = Math.abs(waveRoll) > 0.055 ? '🏴‍☠️ SÓNG LỚN NGHIÊNG TÀU! BẮN ĐẠI BÁC NGAY!' : null;
+      },
+      getHazardSnapshot(): HazardSnapshot {
+        return {
+          map: 'pirate',
+          mapId: 'pirate',
+          time,
+          waveRoll,
+          cannonCooldown,
+          warning,
+        };
+      },
+      getEliminationType(y: number) {
+        return y < -3.2 ? 'splash' : null;
+      },
+      getWindForce() {
+        return { fx: waveRoll * 26, fz: 0 };
+      },
+      dispose() {
+        for (const body of arenaBodies) {
+          if (body.world) world.removeBody(body);
+        }
+        world.removeContactMaterial(fighterGroundContact);
+        world.removeContactMaterial(weaponGroundContact);
+      },
+    };
+  }
+
   // volcano
   const addStaticCylinder = (
     x: number,
@@ -878,17 +1273,7 @@ export function buildArena(
     height: number,
     segments: number,
   ) => {
-    const body = new CANNON.Body({
-      mass: 0,
-      type: CANNON.Body.STATIC,
-      material: arenaMaterial,
-      position: new CANNON.Vec3(x, y, z),
-      collisionFilterGroup: COL_ARENA,
-      collisionFilterMask: COL_FIGHTER | COL_WEAPON | COL_BALL,
-    });
-    body.addShape(new CANNON.Cylinder(radius, radius, height, segments));
-    world.addBody(body);
-    arenaBodies.push(body);
+    arenaBodies.push(createStaticCylinder(world, arenaMaterial, x, y, z, radius, height, segments));
   };
 
   addStaticCylinder(0, -0.7, 0, 8.8, 1.4, 8); // Main Octagon Temple
@@ -972,6 +1357,21 @@ export function buildArena(
     getSafeDropPoint,
     getSurfaceY,
     getKothCenter: () => ({ x: 0, y: 0.9, z: 0 }),
+    getInitialMapProps: (): MapPropSnapshot[] => [
+      { id: 'btn_volcano', kind: 'hazard_button', x: 0, y: 0.9, z: 0, rotY: 0, cooldown: 0, activeTimer: 0 },
+    ],
+    triggerHazardSurge() {
+      elapsed = Math.max(elapsed, 14);
+      lavaLevel = Math.min(-0.85, lavaLevel + 0.45);
+      for (const g of geysers) {
+        if (g.state === 'idle') {
+          g.state = 'warning';
+          g.timer = 1.2;
+          break;
+        }
+      }
+      warning = '🌋 NÚT PHUN TRÀO! DUNG NHAM DÂNG GẤP!';
+    },
     updateHazard(dt: number, _roundTimer: number, suddenDeath: boolean) {
       elapsed += dt;
       if (elapsed >= 14 || suddenDeath) {
