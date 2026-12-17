@@ -1297,6 +1297,22 @@
   animation: apPulse 0.45s ease-in-out infinite;
 }
 
+.ap-matchpoint-badge {
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ff595e 0%, #ff924c 52%, #ffca3a 100%);
+  color: #fffdf6;
+  text-shadow: 0 1.5px 0 rgba(44, 33, 64, 0.55);
+  border: 2.5px solid var(--ap-border);
+  box-shadow: 0 3px 0 var(--ap-border), 0 6px 14px rgba(255, 89, 94, 0.35);
+  font-family: var(--ap-font-display);
+  font-weight: 700;
+  font-size: 12.5px;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  animation: apPulse 0.72s ease-in-out infinite;
+}
+
 .ap-koth-bar {
   width: min(290px, 78vw);
   padding: 5px 11px;
@@ -2235,6 +2251,54 @@
   font-weight: 700;
 }
 
+.ap-broadcast-card {
+  position: fixed;
+  top: 17%;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 26;
+  pointer-events: none;
+  padding: 10px 26px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #2c2140 0%, #432c68 62%, #ff7b00 140%);
+  color: #fffdf6;
+  border: 3.5px solid #ffd426;
+  box-shadow: 0 5px 0 var(--ap-border), 0 14px 32px rgba(22, 14, 38, 0.42);
+  font-family: var(--ap-font-display);
+  font-weight: 700;
+  font-size: clamp(16px, 2.3vw, 24px);
+  letter-spacing: 0.04em;
+  text-shadow: 0 2px 0 rgba(22, 14, 38, 0.65);
+  white-space: nowrap;
+}
+
+.ap-broadcast-card.is-active {
+  animation: apBroadcastSlide 1.6s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes apBroadcastSlide {
+  0% {
+    opacity: 0;
+    transform: translate(-68%, -10px) scale(0.92);
+  }
+  16% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1.03);
+  }
+  26% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+  78% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-32%, -8px) scale(0.96);
+  }
+}
+
 .ap-dojo-palette {
   position: absolute;
   right: 14px;
@@ -2697,6 +2761,12 @@
   .ap-controls-pill {
     display: none;
   }
+
+  .ap-broadcast-card {
+    top: 22%;
+    padding: 7px 16px;
+    font-size: 14.5px;
+  }
 }
 
 @media (max-height: 520px) {
@@ -2714,6 +2784,12 @@
     left: 50%;
     transform: translateX(-50%);
     bottom: 8px;
+  }
+
+  .ap-broadcast-card {
+    top: 24%;
+    padding: 6px 15px;
+    font-size: 13.5px;
   }
 
   .ap-touch-joystick {

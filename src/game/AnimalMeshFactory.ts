@@ -224,6 +224,7 @@ let cachedBlushTexture: THREE.CanvasTexture | null = null;
 const frostBodyColor = new THREE.Color(0x8be9ff);
 const frostSheenColor = new THREE.Color(0xdffbff);
 const frostEmissiveColor = new THREE.Color(0x1b85b8);
+const chargeBlazeColor = new THREE.Color(0xff5400);
 
 function getShadowTexture(): THREE.CanvasTexture {
   if (cachedShadowTexture) return cachedShadowTexture;
@@ -552,7 +553,7 @@ function plushMat(
 ): THREE.MeshPhysicalMaterial {
   const { albedoMap, roughnessMap, microFurNormalMap } = getPlushTextures();
   const base = new THREE.Color(color);
-  const sheenColor = base.clone().lerp(new THREE.Color(0xfff4e2), 0.68);
+  const sheenColor = base.clone().lerp(new THREE.Color(0xfff7ea), 0.74);
 
   return new THREE.MeshPhysicalMaterial({
     color: base,
@@ -561,9 +562,10 @@ function plushMat(
     normalScale: new THREE.Vector2(0.18, 0.18),
     roughness,
     metalness: 0,
-    sheen: 0.9,
-    sheenRoughness: 0.42,
+    sheen: 0.94,
+    sheenRoughness: 0.36,
     sheenColor,
+    envMapIntensity: 0.85,
     roughnessMap,
     vertexColors,
   });
@@ -586,13 +588,16 @@ function knitMat(color: string | number): THREE.MeshPhysicalMaterial {
   });
 }
 
-function acrylicMat(color: string | number, roughness = 0.05): THREE.MeshPhysicalMaterial {
+function acrylicMat(color: string | number, roughness = 0.03): THREE.MeshPhysicalMaterial {
   return new THREE.MeshPhysicalMaterial({
     color,
     roughness,
     metalness: 0.03,
+    ior: 1.52,
+    reflectivity: 0.94,
+    envMapIntensity: 1.38,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.04,
+    clearcoatRoughness: 0.025,
   });
 }
 
@@ -2653,7 +2658,7 @@ export class AnimalMeshFactory {
       Boolean(options?.isLeader && snapshot.score > 0);
     rig.localRing.visible = Boolean(options?.isLocalPlayer && snapshot.alive);
 
-    // Guard / Parry translucent glowing forcefield bubble shield
+    // Prismatic Hex-Faceted Energy Dome Shield (Guard / Parry)
     const isParry = snapshot.action === 'parry';
     const isGuardActive =
       !isKo &&
@@ -2667,44 +2672,64 @@ export class AnimalMeshFactory {
           ? THREE.MathUtils.clamp(rawGuardHp / 100, 0.18, 1)
           : THREE.MathUtils.clamp(rawGuardHp, 0.18, 1);
       const shell = rig.guardBubbleMesh.userData.shell as THREE.Mesh | undefined;
+      const hexWire = rig.guardBubbleMesh.userData.hexWire as THREE.LineSegments | undefined;
+      const hexRing = rig.guardBubbleMesh.userData.hexRing as THREE.Mesh | undefined;
       const ringA = rig.guardBubbleMesh.userData.ringA as THREE.Mesh | undefined;
       const ringB = rig.guardBubbleMesh.userData.ringB as THREE.Mesh | undefined;
       if (isParry) {
-        const burstScale = 1.14 + Math.sin(time * 28) * 0.06;
+        const burstScale = 1.16 + Math.sin(time * 30) * 0.065;
         rig.guardBubbleMesh.scale.setScalar(burstScale);
         if (shell) {
           const sMat = shell.material as THREE.MeshPhysicalMaterial;
           sMat.color.setHex(0xffe066);
           sMat.emissive.setHex(0xff9f1c);
-          sMat.emissiveIntensity = 0.46;
+          sMat.emissiveIntensity = 0.48;
           sMat.opacity = 0.42 + Math.sin(time * 32) * 0.06;
+        }
+        if (hexWire) {
+          const wMat = hexWire.material as THREE.LineBasicMaterial;
+          wMat.color.setHex(0xfff8d6);
+          wMat.opacity = 0.86;
+          hexWire.rotation.y = time * 4.2;
+          hexWire.rotation.x = Math.sin(time * 6) * 0.15;
         }
         if (ringA && ringB) {
           const rMat = ringA.material as THREE.MeshBasicMaterial;
           rMat.color.setHex(0xfff3b0);
-          rMat.opacity = 0.88;
+          rMat.opacity = 0.9;
         }
       } else {
-        const shimmer = 1 + Math.sin(time * 12) * 0.024;
+        const shimmer = 1 + Math.sin(time * 13) * 0.025;
         rig.guardBubbleMesh.scale.setScalar((0.86 + guardRatio * 0.18) * shimmer);
+        const lowShield = guardRatio < 0.35;
         if (shell) {
           const sMat = shell.material as THREE.MeshPhysicalMaterial;
-          sMat.color.setHex(0x48bfe3);
-          sMat.emissive.setHex(0x0096c7);
-          sMat.emissiveIntensity = 0.28 + (1 - guardRatio) * 0.16;
+          sMat.color.setHex(lowShield ? 0x64dfdf : 0x38bdf8);
+          sMat.emissive.setHex(lowShield ? 0xd97706 : 0x0284c7);
+          sMat.emissiveIntensity = 0.28 + (1 - guardRatio) * 0.18;
           sMat.opacity = 0.16 + guardRatio * 0.18 + Math.sin(time * 14) * 0.025;
+        }
+        if (hexWire) {
+          const wMat = hexWire.material as THREE.LineBasicMaterial;
+          wMat.color.setHex(lowShield ? 0xffca3a : 0xbae6fd);
+          wMat.opacity = 0.36 + guardRatio * 0.28 + Math.sin(time * 16) * 0.08;
+          hexWire.rotation.y = time * 1.45;
+          hexWire.rotation.z = Math.sin(time * 2.2) * 0.12;
         }
         if (ringA && ringB) {
           const rMat = ringA.material as THREE.MeshBasicMaterial;
-          rMat.color.setHex(guardRatio < 0.35 ? 0xff9f1c : 0x90e0ef);
-          rMat.opacity = 0.56 + guardRatio * 0.24;
+          rMat.color.setHex(lowShield ? 0xff9f1c : 0x7dd3fc);
+          rMat.opacity = 0.58 + guardRatio * 0.24;
         }
+      }
+      if (hexRing) {
+        hexRing.rotation.z = -time * (isParry ? 7.5 : 2.6);
       }
       if (ringA) ringA.rotation.y = time * (isParry ? 9.5 : 3.6);
       if (ringB) ringB.rotation.x = Math.PI * 0.36 + time * (isParry ? 8.2 : 2.9);
     }
 
-    // Charge punch wound-up glowing hand pulse
+    // Hero Super-Charge Fist Vortex Aura (Pixar/Anime multi-ring power-up scaling with chargeRatio)
     const chargeVal = THREE.MathUtils.clamp(
       snapshot.chargeRatio ?? (snapshot.action === 'charge' ? 0.38 : 0),
       0,
@@ -2717,21 +2742,56 @@ export class AnimalMeshFactory {
       (snapshot.action === 'charge' || chargeVal > 0.04);
     rig.chargeGlow.visible = showChargeGlow;
     if (showChargeGlow) {
-      const pulse = 1 + Math.sin(time * (16 + chargeVal * 26)) * (0.11 + chargeVal * 0.12);
-      rig.chargeGlow.scale.setScalar((0.62 + chargeVal * 0.84) * pulse);
-      rig.chargeGlow.rotation.y = time * (6 + chargeVal * 12);
-      rig.chargeGlow.rotation.z = time * (5 + chargeVal * 10);
+      const cNorm = THREE.MathUtils.clamp((chargeVal - 0.1) / 0.9, 0, 1);
+      const pulse = 1 + Math.sin(time * (18 + cNorm * 28)) * (0.11 + cNorm * 0.14);
+      rig.chargeGlow.scale.setScalar((0.58 + cNorm * 1.04) * pulse);
+      rig.chargeGlow.rotation.y = time * (6 + cNorm * 14);
       const core = rig.chargeGlow.userData.core as THREE.Mesh | undefined;
-      const halo = rig.chargeGlow.userData.halo as THREE.Mesh | undefined;
+      const corona = rig.chargeGlow.userData.corona as THREE.Mesh | undefined;
+      const ring1 = rig.chargeGlow.userData.ring1 as THREE.Mesh | undefined;
+      const ring2 = rig.chargeGlow.userData.ring2 as THREE.Mesh | undefined;
+      const ring3 = rig.chargeGlow.userData.ring3 as THREE.Mesh | undefined;
+      const sparks = rig.chargeGlow.userData.sparks as THREE.Mesh[] | undefined;
+
       if (core) {
         const cMat = core.material as THREE.MeshBasicMaterial;
-        cMat.color.setHex(0xffca3a).lerp(new THREE.Color(0xff5400), chargeVal * 0.72);
-        cMat.opacity = 0.38 + chargeVal * 0.34;
+        cMat.color.setHex(0xffca3a).lerp(chargeBlazeColor, cNorm * 0.72);
+        cMat.opacity = 0.42 + cNorm * 0.36;
       }
-      if (halo) {
-        const hMat = halo.material as THREE.MeshBasicMaterial;
-        hMat.color.setHex(chargeVal > 0.75 ? 0xfff3b0 : 0xffd166);
-        hMat.opacity = 0.52 + chargeVal * 0.38;
+      if (corona) {
+        const crMat = corona.material as THREE.MeshBasicMaterial;
+        crMat.color.setHex(cNorm > 0.72 ? 0xff9f1c : 0xffd166);
+        crMat.opacity = 0.2 + cNorm * 0.24;
+        corona.scale.setScalar(0.94 + Math.sin(time * 24) * 0.1);
+      }
+      if (ring1) {
+        const hMat = ring1.material as THREE.MeshBasicMaterial;
+        hMat.color.setHex(cNorm > 0.75 ? 0xfff3b0 : 0xffd166);
+        hMat.opacity = 0.54 + cNorm * 0.34;
+        ring1.rotation.z = time * (9 + cNorm * 14);
+      }
+      if (ring2) {
+        ring2.rotation.x = Math.PI * 0.38 + time * (11 + cNorm * 16);
+        ring2.rotation.y = -time * (7 + cNorm * 12);
+      }
+      if (ring3) {
+        ring3.visible = chargeVal >= 0.15;
+        ring3.rotation.x = -Math.PI * 0.34 - time * (10 + cNorm * 18);
+        ring3.rotation.z = time * (8 + cNorm * 15);
+      }
+      if (sparks) {
+        const spinSpeed = 7 + cNorm * 14;
+        for (let i = 0; i < sparks.length; i++) {
+          const sp = sparks[i];
+          const a = (i / sparks.length) * Math.PI * 2 + time * spinSpeed;
+          const pull = ((time * 2.6 + i * 0.19) % 1);
+          const r = THREE.MathUtils.lerp(0.32, 0.13, pull);
+          const lift = Math.sin(a * 2 + time * 8) * 0.09;
+          sp.position.set(Math.cos(a) * r, lift, Math.sin(a) * r);
+          sp.rotation.set(a, time * 12, a * 0.5);
+          const s = Math.sin(pull * Math.PI) * (0.75 + cNorm * 0.55);
+          sp.scale.set(0.7 * s + 0.1, 1.45 * s + 0.15, 0.7 * s + 0.1);
+        }
       }
     }
 
@@ -4089,30 +4149,51 @@ export class AnimalMeshFactory {
       : Math.sin(time * 3.4) * 0.13;
     this.applyWingFlutter(rig, wingTarget, dt);
 
-    // Subtle golden-amber orbiting ember/flame halo when fighter.onFireStreak === true
+    // Champion Streak Fire: golden-amber flame wisps + swirling double-helix ember particles (onFireStreak === true)
     const showStreakAura = Boolean(snapshot.onFireStreak) && snapshot.alive && !isFrozen;
     rig.streakFlameGroup.visible = showStreakAura;
     if (showStreakAura) {
-      rig.streakFlameGroup.rotation.y = time * 2.8;
-      const baseHalo = rig.streakFlameGroup.children[0] as THREE.Mesh | undefined;
+      rig.streakFlameGroup.rotation.y = time * 2.6;
+      const baseHalo = rig.streakFlameGroup.userData.baseRing as THREE.Mesh | undefined;
+      const outerHalo = rig.streakFlameGroup.userData.outerRing as THREE.Mesh | undefined;
+      const wisps = rig.streakFlameGroup.userData.wisps as THREE.Mesh[] | undefined;
+      const embers = rig.streakFlameGroup.userData.embers as THREE.Mesh[] | undefined;
       if (baseHalo) {
-        const pulse = 0.96 + Math.sin(time * 8.5) * 0.06;
+        const pulse = 0.96 + Math.sin(time * 9.5) * 0.065;
         baseHalo.scale.set(pulse, pulse, 1);
       }
-      for (let i = 1; i < rig.streakFlameGroup.children.length; i++) {
-        const ember = rig.streakFlameGroup.children[i];
-        const idx = i - 1;
-        const baseA = (idx / 6) * Math.PI * 2;
-        const rise = (time * 1.9 + idx * 0.17) % 1;
-        const rad = 0.5 - rise * 0.12 + Math.sin(time * 9 + idx) * 0.03;
-        ember.position.set(
-          Math.cos(baseA) * rad,
-          -0.24 + rise * 0.82,
-          Math.sin(baseA) * rad
-        );
-        const s = Math.sin(rise * Math.PI);
-        ember.scale.set(0.85 * s + 0.15, 1.2 * s + 0.2, 0.85 * s + 0.15);
-        ember.rotation.z = Math.sin(time * 12 + idx * 1.3) * 0.22;
+      if (outerHalo) {
+        const pulse2 = 1.0 + Math.cos(time * 7.5) * 0.055;
+        outerHalo.scale.set(pulse2, pulse2, 1);
+        outerHalo.rotation.z = -time * 3.8;
+      }
+      if (wisps) {
+        for (let idx = 0; idx < wisps.length; idx++) {
+          const wisp = wisps[idx];
+          const baseA = (idx / wisps.length) * Math.PI * 2;
+          const rise = (time * 1.95 + idx * (1 / wisps.length)) % 1;
+          const rad = 0.52 - rise * 0.13 + Math.sin(time * 9.5 + idx) * 0.032;
+          wisp.position.set(Math.cos(baseA) * rad, -0.26 + rise * 0.86, Math.sin(baseA) * rad);
+          const s = Math.sin(rise * Math.PI);
+          wisp.scale.set(0.88 * s + 0.15, 1.28 * s + 0.2, 0.88 * s + 0.15);
+          wisp.rotation.z = Math.sin(time * 12 + idx * 1.3) * 0.24;
+        }
+      }
+      if (embers) {
+        for (let idx = 0; idx < embers.length; idx++) {
+          const mote = embers[idx];
+          const rise = (time * 1.45 + idx * 0.11) % 1;
+          const helixAngle = (idx / embers.length) * Math.PI * 2 + rise * Math.PI * 3.2;
+          const rad = 0.58 - rise * 0.22 + Math.sin(time * 8 + idx * 1.7) * 0.04;
+          mote.position.set(
+            Math.cos(helixAngle) * rad,
+            -0.32 + rise * 1.24,
+            Math.sin(helixAngle) * rad
+          );
+          mote.rotation.set(time * 9 + idx, helixAngle, time * 7);
+          const s = Math.sin(rise * Math.PI);
+          mote.scale.setScalar(0.18 + 0.92 * s);
+        }
       }
     }
 
@@ -4727,20 +4808,23 @@ export class AnimalMeshFactory {
     const irisBase = new THREE.Color(irisHex);
     const irisBright = irisBase.clone().lerp(new THREE.Color(0xffffff), 0.36);
 
-    const eyeAcrylic = acrylicMat(0x0b0a10, 0.03);
+    const eyeAcrylic = acrylicMat(0x0b0a10, 0.02);
     const irisRingMat = new THREE.MeshPhysicalMaterial({
       color: irisBase,
       emissive: irisBase,
-      emissiveIntensity: 0.24,
-      roughness: 0.05,
+      emissiveIntensity: 0.32,
+      roughness: 0.03,
       metalness: 0.02,
+      ior: 1.52,
+      reflectivity: 0.94,
+      envMapIntensity: 1.4,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.04,
+      clearcoatRoughness: 0.025,
     });
     const irisCrescentMat = new THREE.MeshBasicMaterial({
       color: irisBright,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.84,
     });
     const socketRimMat = plushMat(
       new THREE.Color(ANIMALS[animal].primaryColor).multiplyScalar(0.68).getHex(),
@@ -4850,6 +4934,12 @@ export class AnimalMeshFactory {
       glintLower.position.set(-0.014, -0.021, 0.05);
       eyeSocket.add(glintLower);
 
+      const glintRim = new THREE.Mesh(new THREE.SphereGeometry(0.0054, 8, 8), eyeSpec);
+      glintRim.scale.set(1.18, 0.72, 0.32);
+      glintRim.rotation.z = -0.4;
+      glintRim.position.set(0.02, -0.016, 0.0492);
+      eyeSocket.add(glintRim);
+
       // Soft dark plush upper lash-arc hugging top of eye
       const lash = new THREE.Mesh(
         new THREE.TorusGeometry(0.06, 0.0072, 6, 16, Math.PI * 0.84),
@@ -4868,7 +4958,7 @@ export class AnimalMeshFactory {
       lid.scale.set(1.02, 1.08, 1.04);
       lid.rotation.x = openRotX;
       lid.userData.openRotX = openRotX;
-      lid.userData.glints = [glintMain, glintMid, glintLower];
+      lid.userData.glints = [glintMain, glintMid, glintLower, glintRim];
       eyeSocket.add(lid);
       eyelids.push(lid);
 
@@ -4981,7 +5071,7 @@ export class AnimalMeshFactory {
   }
 
   /**
-   * Builds a bloom-safe golden-amber orbiting flame/ember halo for 2+ Win Streak champions (onFireStreak).
+   * Builds a bloom-safe golden-amber flame wisp & swirling double-helix ember aura for Win Streak champions.
    */
   private buildStreakFlameAura(): THREE.Group {
     const group = new THREE.Group();
@@ -4989,15 +5079,28 @@ export class AnimalMeshFactory {
     const baseRingMat = new THREE.MeshBasicMaterial({
       color: 0xff9f1c,
       transparent: true,
-      opacity: 0.52,
+      opacity: 0.54,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
-    const baseRing = new THREE.Mesh(new THREE.RingGeometry(0.45, 0.57, 28), baseRingMat);
+    const baseRing = new THREE.Mesh(new THREE.RingGeometry(0.44, 0.56, 28), baseRingMat);
     baseRing.rotation.x = -Math.PI / 2;
     baseRing.position.y = -0.42;
     baseRing.renderOrder = 4;
     group.add(baseRing);
+
+    const outerRingMat = new THREE.MeshBasicMaterial({
+      color: 0xffd166,
+      transparent: true,
+      opacity: 0.38,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const outerRing = new THREE.Mesh(new THREE.RingGeometry(0.6, 0.67, 6), outerRingMat);
+    outerRing.rotation.x = -Math.PI / 2;
+    outerRing.position.y = -0.415;
+    outerRing.renderOrder = 4;
+    group.add(outerRing);
 
     const flameGeo = new THREE.SphereGeometry(0.062, 10, 8);
     const fPos = flameGeo.attributes.position as THREE.BufferAttribute;
@@ -5007,35 +5110,57 @@ export class AnimalMeshFactory {
       const vz = fPos.getZ(i);
       const u = (vy / 0.062 + 1) * 0.5;
       const taper = 1 - 0.72 * Math.pow(u, 1.3);
-      const curl = Math.pow(u, 2) * 0.016;
-      fPos.setXYZ(i, vx * taper + curl, vy * (u > 0.5 ? 1.55 : 1.0), vz * taper);
+      const curl = Math.pow(u, 2) * 0.018;
+      fPos.setXYZ(i, vx * taper + curl, vy * (u > 0.5 ? 1.6 : 1.0), vz * taper);
     }
     flameGeo.computeVertexNormals();
 
     const orangeEmberMat = new THREE.MeshStandardMaterial({
       color: 0xff7b1c,
       emissive: 0xd9480f,
-      emissiveIntensity: 0.48,
-      roughness: 0.35,
+      emissiveIntensity: 0.5,
+      roughness: 0.34,
       transparent: true,
-      opacity: 0.84,
+      opacity: 0.85,
       depthWrite: false,
     });
     const goldEmberMat = new THREE.MeshStandardMaterial({
       color: 0xffd166,
       emissive: 0xf48c06,
-      emissiveIntensity: 0.44,
-      roughness: 0.32,
+      emissiveIntensity: 0.46,
+      roughness: 0.3,
       transparent: true,
-      opacity: 0.86,
+      opacity: 0.88,
       depthWrite: false,
     });
 
-    for (let i = 0; i < 6; i++) {
+    const wisps: THREE.Mesh[] = [];
+    for (let i = 0; i < 8; i++) {
       const wisp = new THREE.Mesh(flameGeo, i % 2 === 0 ? orangeEmberMat : goldEmberMat);
       wisp.renderOrder = 15;
       group.add(wisp);
+      wisps.push(wisp);
     }
+
+    const sparkGeo = new THREE.OctahedronGeometry(0.032, 0);
+    const sparkMat = new THREE.MeshBasicMaterial({
+      color: 0xffe066,
+      transparent: true,
+      opacity: 0.88,
+      depthWrite: false,
+    });
+    const embers: THREE.Mesh[] = [];
+    for (let i = 0; i < 10; i++) {
+      const mote = new THREE.Mesh(sparkGeo, i % 3 === 0 ? goldEmberMat : sparkMat);
+      mote.renderOrder = 16;
+      group.add(mote);
+      embers.push(mote);
+    }
+
+    group.userData.baseRing = baseRing;
+    group.userData.outerRing = outerRing;
+    group.userData.wisps = wisps;
+    group.userData.embers = embers;
     return group;
   }
 
@@ -7094,30 +7219,55 @@ export class AnimalMeshFactory {
     const group = new THREE.Group();
     group.position.set(0, 0.18, 0.02);
 
+    // Sleek iridescent geodesic Hex-Faceted Energy Dome
+    const domeGeo = new THREE.IcosahedronGeometry(0.77, 2);
     const shellMat = new THREE.MeshPhysicalMaterial({
-      color: 0x48bfe3,
-      emissive: new THREE.Color(0x0096c7),
+      color: 0x38bdf8,
+      emissive: new THREE.Color(0x0284c7),
       emissiveIntensity: 0.3,
       roughness: 0.08,
-      metalness: 0.05,
+      metalness: 0.06,
+      iridescence: 0.68,
+      iridescenceIOR: 1.32,
+      envMapIntensity: 1.25,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.06,
+      clearcoatRoughness: 0.05,
+      flatShading: true,
       transparent: true,
-      opacity: 0.3,
+      opacity: 0.26,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
-    const shell = new THREE.Mesh(new THREE.SphereGeometry(0.76, 24, 18), shellMat);
+    const shell = new THREE.Mesh(domeGeo, shellMat);
     shell.renderOrder = 15;
     group.add(shell);
 
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: 0x90e0ef,
+    // Crisp wireframe geodesic hex-lattice overlay
+    const wireGeo = new THREE.EdgesGeometry(domeGeo, 1);
+    const wireMat = new THREE.LineBasicMaterial({
+      color: 0xbae6fd,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.56,
       depthWrite: false,
     });
-    const ringGeo = new THREE.TorusGeometry(0.768, 0.014, 8, 36);
+    const hexWire = new THREE.LineSegments(wireGeo, wireMat);
+    hexWire.scale.setScalar(1.006);
+    hexWire.renderOrder = 16;
+    group.add(hexWire);
+
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0x7dd3fc,
+      transparent: true,
+      opacity: 0.74,
+      depthWrite: false,
+    });
+    // Equatorial crisp 6-sided Hexagon Ring + crossed gyroscopic energy hoops
+    const hexRing = new THREE.Mesh(new THREE.TorusGeometry(0.79, 0.013, 6, 6), ringMat);
+    hexRing.rotation.x = Math.PI * 0.5;
+    hexRing.renderOrder = 16;
+    group.add(hexRing);
+
+    const ringGeo = new THREE.TorusGeometry(0.776, 0.013, 8, 36);
     const ringA = new THREE.Mesh(ringGeo, ringMat);
     ringA.rotation.x = Math.PI * 0.5;
     ringA.renderOrder = 16;
@@ -7130,6 +7280,8 @@ export class AnimalMeshFactory {
     group.add(ringB);
 
     group.userData.shell = shell;
+    group.userData.hexWire = hexWire;
+    group.userData.hexRing = hexRing;
     group.userData.ringA = ringA;
     group.userData.ringB = ringB;
     return group;
@@ -7141,13 +7293,24 @@ export class AnimalMeshFactory {
     const coreMat = new THREE.MeshBasicMaterial({
       color: 0xffca3a,
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.58,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    const core = new THREE.Mesh(new THREE.SphereGeometry(0.155, 14, 12), coreMat);
+    const core = new THREE.Mesh(new THREE.SphereGeometry(0.148, 16, 14), coreMat);
     core.renderOrder = 17;
     group.add(core);
+
+    const coronaMat = new THREE.MeshBasicMaterial({
+      color: 0xffd166,
+      transparent: true,
+      opacity: 0.26,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const corona = new THREE.Mesh(new THREE.SphereGeometry(0.215, 14, 12), coronaMat);
+    corona.renderOrder = 17;
+    group.add(corona);
 
     const haloMat = new THREE.MeshBasicMaterial({
       color: 0xffd166,
@@ -7156,17 +7319,35 @@ export class AnimalMeshFactory {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    const halo = new THREE.Mesh(new THREE.TorusGeometry(0.195, 0.018, 6, 20), haloMat);
-    halo.renderOrder = 18;
-    group.add(halo);
+    const ring1 = new THREE.Mesh(new THREE.TorusGeometry(0.185, 0.017, 6, 24), haloMat);
+    ring1.renderOrder = 18;
+    group.add(ring1);
 
-    const crossHalo = new THREE.Mesh(new THREE.TorusGeometry(0.195, 0.015, 6, 20), haloMat);
-    crossHalo.rotation.x = Math.PI / 2;
-    crossHalo.renderOrder = 18;
-    group.add(crossHalo);
+    const ring2 = new THREE.Mesh(new THREE.TorusGeometry(0.232, 0.014, 6, 24), haloMat);
+    ring2.rotation.x = Math.PI * 0.38;
+    ring2.renderOrder = 18;
+    group.add(ring2);
+
+    const ring3 = new THREE.Mesh(new THREE.TorusGeometry(0.278, 0.012, 6, 6), haloMat);
+    ring3.rotation.x = -Math.PI * 0.34;
+    ring3.renderOrder = 18;
+    group.add(ring3);
+
+    const sparkGeo = new THREE.OctahedronGeometry(0.032, 0);
+    const sparks: THREE.Mesh[] = [];
+    for (let i = 0; i < 6; i++) {
+      const sp = new THREE.Mesh(sparkGeo, haloMat);
+      sp.renderOrder = 18;
+      group.add(sp);
+      sparks.push(sp);
+    }
 
     group.userData.core = core;
-    group.userData.halo = halo;
+    group.userData.corona = corona;
+    group.userData.ring1 = ring1;
+    group.userData.ring2 = ring2;
+    group.userData.ring3 = ring3;
+    group.userData.sparks = sparks;
     return group;
   }
 

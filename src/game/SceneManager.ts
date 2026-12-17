@@ -43,6 +43,7 @@ interface FighterInterp {
   lastSkateAt: number;
   lastRippleAt: number;
   lastTrailAt: number;
+  lastVortexAt: number;
 }
 
 interface PodiumEntry {
@@ -60,6 +61,9 @@ function createCinemaShader() {
       uVignette: { value: 0.2 },
       uDofBlur: { value: 0.36 },
       uSpeedLines: { value: 0.0 },
+      uChromatic: { value: 0.0 },
+      uFlare: { value: 0.0 },
+      uLetterbox: { value: 0.0 },
       uTime: { value: 0.0 },
       uResolution: { value: new THREE.Vector2(1280, 720) },
     },
@@ -78,13 +82,26 @@ function createCinemaShader() {
       uniform float uVignette;
       uniform float uDofBlur;
       uniform float uSpeedLines;
+      uniform float uChromatic;
+      uniform float uFlare;
+      uniform float uLetterbox;
       uniform float uTime;
       uniform vec2 uResolution;
       varying vec2 vUv;
 
       void main() {
+        vec2 d = vUv - vec2(0.5);
+        float rad = length(d);
+
         vec4 baseTex = texture2D(tDiffuse, vUv);
         vec3 color = baseTex.rgb;
+
+        if (uChromatic > 0.004) {
+          vec2 chromaOff = d * (uChromatic * 0.012);
+          float rCh = texture2D(tDiffuse, clamp(vUv + chromaOff, 0.0, 1.0)).r;
+          float bCh = texture2D(tDiffuse, clamp(vUv - chromaOff, 0.0, 1.0)).b;
+          color = vec3(rCh, color.g, bCh);
+        }
 
         if (uDofBlur > 0.001) {
           float edgeY = abs(vUv.y - 0.52);
@@ -101,13 +118,24 @@ function createCinemaShader() {
           }
         }
 
+        if (uFlare > 0.004) {
+          vec2 pxH = vec2(1.0 / max(uResolution.x, 1.0), 0.0);
+          vec3 s1 = texture2D(tDiffuse, clamp(vUv + pxH * 6.0, 0.0, 1.0)).rgb;
+          vec3 s2 = texture2D(tDiffuse, clamp(vUv - pxH * 6.0, 0.0, 1.0)).rgb;
+          vec3 s3 = texture2D(tDiffuse, clamp(vUv + pxH * 14.0, 0.0, 1.0)).rgb;
+          vec3 s4 = texture2D(tDiffuse, clamp(vUv - pxH * 14.0, 0.0, 1.0)).rgb;
+          float b1 = max(0.0, dot(s1, vec3(0.3, 0.59, 0.11)) - 0.84);
+          float b2 = max(0.0, dot(s2, vec3(0.3, 0.59, 0.11)) - 0.84);
+          float b3 = max(0.0, dot(s3, vec3(0.3, 0.59, 0.11)) - 0.86);
+          float b4 = max(0.0, dot(s4, vec3(0.3, 0.59, 0.11)) - 0.86);
+          float flareGlow = (b1 + b2 + (b3 + b4) * 0.7) * uFlare * 0.42;
+          color += vec3(0.55, 0.85, 1.0) * flareGlow;
+        }
+
         color *= uGradeTint;
         color = (color - 0.5) * uContrast + 0.5;
         float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
         color = mix(vec3(luma), color, uSaturation);
-
-        vec2 d = vUv - vec2(0.5);
-        float rad = length(d);
 
         if (uSpeedLines > 0.01) {
           float ang = atan(d.y, d.x);
@@ -123,6 +151,13 @@ function createCinemaShader() {
 
         float vig = 1.0 - smoothstep(0.38, 0.86, rad) * uVignette;
         color = clamp(color * vig, 0.0, 1.0);
+
+        if (uLetterbox > 0.001) {
+          float barMask = smoothstep(uLetterbox - 0.004, uLetterbox + 0.004, vUv.y)
+            * smoothstep(uLetterbox - 0.004, uLetterbox + 0.004, 1.0 - vUv.y);
+          color *= barMask;
+        }
+
         gl_FragColor = vec4(color, baseTex.a);
       }
     `,
@@ -155,6 +190,17 @@ export class SceneManager {
   private readonly sunBaseOffset = new THREE.Vector3(18, 28, 18);
   private speedLinesTarget = 0;
   private speedLinesCurrent = 0;
+  private chromaticPulse = 0;
+  private flareTarget = 0;
+  private flareCurrent = 0;
+  private letterboxCurrent = 0;
+  private roundIntroTimer = 0;
+  private lastIntroRound = -1;
+  private fovKick = 0;
+  private dutchRoll = 0;
+  private podiumFireworkTimer = 0;
+  private podiumSpotlights: Array<{ group: THREE.Group; baseRotZ: number; phase: number }> = [];
+  private podiumBokeh: THREE.Points | null = null;
   private isReplayMode = false;
   private replayFocusPos: THREE.Vector3 | null = null;
 
@@ -165,6 +211,14 @@ export class SceneManager {
   private readonly skyUniforms: {
     topColor: { value: THREE.Color };
     bottomColor: { value: THREE.Color };
+    uSunDir: { value: THREE.Vector3 };
+    uSunColor: { value: THREE.Color };
+    uSunSize: { value: number };
+    uCloudAmount: { value: number };
+    uCloudColor: { value: THREE.Color };
+    uStarAmount: { value: number };
+    uNebulaColor: { value: THREE.Color };
+    uTime: { value: number };
   };
   private readonly skyDome: THREE.Mesh;
 
@@ -330,10 +384,18 @@ export class SceneManager {
 
     this.camera = new THREE.PerspectiveCamera(45, 1, 0.1, 340);
 
-    // Bright gradient sky dome
+    // Procedural atmospheric sky dome (Rayleigh/Mie horizon + Sun/Moon disc + FBM clouds + stars & nebula)
     this.skyUniforms = {
       topColor: { value: new THREE.Color(0x4eb8ff) },
       bottomColor: { value: new THREE.Color(0xe3f7ff) },
+      uSunDir: { value: new THREE.Vector3(0.45, 0.35, -0.82).normalize() },
+      uSunColor: { value: new THREE.Color(0xffe6a3) },
+      uSunSize: { value: 0.045 },
+      uCloudAmount: { value: 0.52 },
+      uCloudColor: { value: new THREE.Color(0xffffff) },
+      uStarAmount: { value: 0.0 },
+      uNebulaColor: { value: new THREE.Color(0x6366f1) },
+      uTime: { value: 0.0 },
     };
     const skyMat = new THREE.ShaderMaterial({
       uniforms: this.skyUniforms,
@@ -350,11 +412,93 @@ export class SceneManager {
       fragmentShader: `
         uniform vec3 topColor;
         uniform vec3 bottomColor;
+        uniform vec3 uSunDir;
+        uniform vec3 uSunColor;
+        uniform float uSunSize;
+        uniform float uCloudAmount;
+        uniform vec3 uCloudColor;
+        uniform float uStarAmount;
+        uniform vec3 uNebulaColor;
+        uniform float uTime;
         varying vec3 vWorldPosition;
+
+        float skyHash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+        }
+
+        float skyNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          float a = skyHash(i);
+          float b = skyHash(i + vec2(1.0, 0.0));
+          float c = skyHash(i + vec2(0.0, 1.0));
+          float d = skyHash(i + vec2(1.0, 1.0));
+          return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+        }
+
+        float skyFbm(vec2 p) {
+          float v = 0.0;
+          float a = 0.5;
+          for (int i = 0; i < 3; i++) {
+            v += a * skyNoise(p);
+            p *= 2.07;
+            a *= 0.5;
+          }
+          return v;
+        }
+
         void main() {
-          float h = normalize(vWorldPosition + vec3(0.0, 20.0, 0.0)).y;
-          float t = clamp(h * 1.15, 0.0, 1.0);
-          gl_FragColor = vec4(mix(bottomColor, topColor, pow(t, 0.72)), 1.0);
+          vec3 dir = normalize(vWorldPosition - cameraPosition);
+          float t = clamp(dir.y * 0.95 + 0.14, 0.001, 1.0);
+          vec3 skyCol = mix(bottomColor, topColor, pow(t, 0.72));
+
+          // Mie warm/cool horizon glow toward sun azimuth
+          vec3 sunD = normalize(uSunDir);
+          float horizMask = pow(max(0.001, 1.0 - abs(dir.y)), 3.2);
+          vec2 hDir = dir.xz + vec2(0.0001);
+          vec2 sHoriz = sunD.xz + vec2(0.0001);
+          float azAlign = max(0.0, dot(normalize(hDir), normalize(sHoriz)));
+          skyCol += uSunColor * horizMask * (0.14 + 0.34 * azAlign);
+
+          // Stars & glowing cosmic nebula curtains
+          if (uStarAmount > 0.01 && dir.y > -0.15) {
+            float skyUpper = smoothstep(-0.1, 0.32, dir.y) * uStarAmount;
+            vec2 nebUv = dir.xz / max(0.25, dir.y + 0.4) * 1.4 + vec2(uTime * 0.012, -uTime * 0.008);
+            float nebA = skyFbm(nebUv * 1.3);
+            float nebB = skyFbm(nebUv * 2.4 + vec2(4.2, 1.9));
+            float nebRibbon = smoothstep(0.45, 0.85, nebA * 0.65 + nebB * 0.45);
+            skyCol += uNebulaColor * nebRibbon * 0.42 * skyUpper;
+
+            vec2 starUv = (dir.xz / max(0.25, abs(dir.y) + 0.35)) * 42.0;
+            vec2 sCell = floor(starUv);
+            vec2 sFrac = fract(starUv) - vec2(0.5);
+            float sRnd = skyHash(sCell);
+            if (sRnd > 0.962) {
+              float dist = length(sFrac);
+              float twinkle = 0.55 + 0.45 * sin(uTime * (2.2 + sRnd * 3.0) + sRnd * 40.0);
+              float starPt = smoothstep(0.22, 0.02, dist) * twinkle * skyUpper;
+              skyCol += mix(vec3(0.85, 0.94, 1.0), uSunColor, 0.28) * starPt * 0.95;
+            }
+          }
+
+          // Sun / Moon / Corona disc + soft radial Mie halo
+          float sunDot = max(0.0, dot(dir, sunD));
+          float halo = pow(max(0.0001, sunDot), 12.0) * 0.38;
+          float coreEdge = 1.0 - uSunSize * 0.018;
+          float disc = smoothstep(coreEdge - 0.004, coreEdge + 0.001, sunDot);
+          skyCol += uSunColor * (halo + disc * 0.92);
+
+          // Procedural drifting FBM cumulus clouds above horizon
+          if (uCloudAmount > 0.01 && dir.y > 0.01) {
+            vec2 cUv = (dir.xz / max(0.18, dir.y + 0.14)) * 0.85 + vec2(uTime * 0.016, uTime * 0.007);
+            float cNoise = skyFbm(cUv);
+            float cMask = smoothstep(0.46 - uCloudAmount * 0.16, 0.78, cNoise) * smoothstep(0.01, 0.24, dir.y);
+            vec3 litCloud = mix(uCloudColor, uSunColor, 0.16 * pow(max(0.0001, sunDot), 3.0));
+            skyCol = mix(skyCol, litCloud, cMask * 0.55 * uCloudAmount);
+          }
+
+          gl_FragColor = vec4(skyCol, 1.0);
         }
       `,
     });
@@ -427,7 +571,7 @@ export class SceneManager {
       });
       this.composer = new EffectComposer(this.renderer, composerTarget);
       this.renderPass = new RenderPass(this.scene, this.camera);
-      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.15, 0.25, 1.55);
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.16, 0.28, 1.48);
       this.outputPass = new OutputPass();
       this.cinemaPass = new ShaderPass(createCinemaShader());
       this.cinemaPass.enabled = false;
@@ -444,6 +588,7 @@ export class SceneManager {
 
     this.applyEnvironmentForKey('menu');
     this.applyCinemaGrading('menu');
+    this.applySkyTheme('menu');
     this.arenaRenderer.setLightingQuality(this.graphicsQuality);
     this.resize();
   }
@@ -531,7 +676,14 @@ export class SceneManager {
     this.applyEnvironmentForKey('menu');
     this.applyCinemaGrading('menu');
     this.arenaRenderer.setLightingQuality(this.graphicsQuality);
-    this.applySkyPalette(0x52c2ff, 0xe8f9ff, 0x9ce3ff, 38, 98);
+    this.applySkyPalette(0x3a6cc2, 0xffd7b8, 0xc9dff5, 38, 98);
+    this.applySkyTheme('menu');
+    this.fovKick = 0;
+    this.dutchRoll = 0;
+    this.chromaticPulse = 0;
+    this.flareTarget = 0.28;
+    this.flareCurrent = 0.28;
+    this.letterboxCurrent = 0;
 
     if (!this.menuTurntable) {
       this.buildMenuDiorama();
@@ -734,12 +886,22 @@ export class SceneManager {
     } else {
       this.applySkyPalette(0x227fe0, 0xdbf4ff, 0xb3e2fa, 54, 170);
     }
+    this.applySkyTheme(map);
     this.buildWeatherForMap(map);
 
-    this.camBasePos.set(0, 14.5, 22.0);
-    this.camTargetPos.copy(this.camBasePos);
-    this.camCurrentLook.set(0, 0.4, 0);
-    this.camTargetLook.copy(this.camCurrentLook);
+    this.lastIntroRound = 1;
+    this.roundIntroTimer = 1.65;
+    this.chromaticPulse = 0;
+    this.fovKick = 0;
+    this.dutchRoll = 0;
+    this.flareTarget = 0;
+    this.flareCurrent = 0;
+    this.letterboxCurrent = 0.088;
+
+    this.camBasePos.set(-9, 21.5, 31.0);
+    this.camTargetPos.set(0, 14.5, 22.0);
+    this.camCurrentLook.set(0, 1.8, 0);
+    this.camTargetLook.set(0, 0.4, 0);
     this.camera.position.copy(this.camBasePos);
     this.camera.lookAt(this.camCurrentLook);
   }
@@ -768,14 +930,29 @@ export class SceneManager {
       this.camera.updateProjectionMatrix();
     }
 
+    this.fovKick = 0;
+    this.dutchRoll = 0;
+    this.chromaticPulse = 0;
+    this.flareTarget = 0.55;
+    this.flareCurrent = 0.55;
+    this.letterboxCurrent = 0;
+
     this.applyLightingForMode('podium');
     this.applyEnvironmentForKey('podium');
     this.applyCinemaGrading('podium');
     this.arenaRenderer.setLightingQuality(this.graphicsQuality);
-    this.applySkyPalette(0x62b6ff, 0xfff1d6, 0xbce6ff, 38, 98);
+    this.applySkyPalette(0x20295c, 0xffd6a6, 0x3b3568, 42, 120);
+    this.applySkyTheme('podium');
     this.buildPodiumStage(snapshot);
+    this.podiumFireworkTimer = 0.25;
     this.vfx.setConfettiActive(true, new THREE.Vector3(0, 6.4, 0));
     this.snapPodiumCamera();
+  }
+
+  public triggerArenaCelebration(colorHex = 0xffd700): void {
+    this.arenaRenderer.triggerArenaCelebration(colorHex);
+    this.vfx.spawnFireworkBurst(-7.5, 8.2, -5.5, colorHex);
+    this.vfx.spawnFireworkBurst(7.5, 8.8, -5.5, 0xff5ca8);
   }
 
   public updateMatch(
@@ -798,6 +975,14 @@ export class SceneManager {
 
     if (isNewSnapshot || snapshot.slowMoTimer !== undefined) {
       this.slowMoTimer = snapshot.slowMoTimer ?? 0;
+    }
+    if (
+      snapshot.phase === 'playing' &&
+      !snapshot.isReplay &&
+      snapshot.round !== this.lastIntroRound
+    ) {
+      this.lastIntroRound = snapshot.round;
+      this.roundIntroTimer = 1.65;
     }
     if (snapshot.ball && this.slowMoTimer > 0.05) {
       this.slowMoFocus.set(snapshot.ball.x, Math.max(0.2, snapshot.ball.y), snapshot.ball.z);
@@ -911,6 +1096,7 @@ export class SceneManager {
           lastSkateAt: 0,
           lastRippleAt: 0,
           lastTrailAt: 0,
+          lastVortexAt: 0,
         };
         this.fighterInterp.set(f.id, interp);
       } else if (!frozenByHitstop) {
@@ -1227,8 +1413,21 @@ export class SceneManager {
         );
       }
 
-      if (rigSnapshot.alive && (rigSnapshot.chargeRatio ?? 0) > maxChargeRatio) {
-        maxChargeRatio = rigSnapshot.chargeRatio ?? 0;
+      if (rigSnapshot.alive && (rigSnapshot.chargeRatio ?? 0) > 0.15) {
+        const cr = rigSnapshot.chargeRatio ?? 0;
+        if (cr > maxChargeRatio) {
+          maxChargeRatio = cr;
+        }
+        if (!frozenByHitstop && this.elapsedTime - interp.lastVortexAt > 0.085) {
+          interp.lastVortexAt = this.elapsedTime;
+          this.vfx.emitChargeVortex(
+            interp.pos.x,
+            interp.pos.y,
+            interp.pos.z,
+            cr,
+            this.elapsedTime
+          );
+        }
       }
 
       if (this.isReplayMode) {
@@ -1377,6 +1576,15 @@ export class SceneManager {
       1,
       Math.max(chargeBoost, blackholePull * 0.6, slowMoBoost, replayBoost)
     );
+    this.flareTarget = Math.min(
+      1,
+      Math.max(
+        this.slowMoTimer > 0.05 ? 0.72 : 0,
+        this.isReplayMode ? 0.52 : 0,
+        maxChargeRatio * 0.6,
+        blackholePull * 0.55
+      )
+    );
 
     if (alivePoints.length > 0 && this.graphicsQuality !== 'smooth') {
       let sx = 0;
@@ -1425,6 +1633,10 @@ export class SceneManager {
       if (ev.type === 'explosion') {
         this.shakeIntensity = Math.min(0.85, Math.max(this.shakeIntensity, 0.52 * intensity));
         this.hitstopTimer = Math.max(this.hitstopTimer, isFinisher ? 0.065 : 0.038);
+        this.chromaticPulse = Math.max(this.chromaticPulse, 0.85);
+        this.fovKick = Math.max(this.fovKick, 4.4);
+        this.dutchRoll = (Math.random() > 0.5 ? 1 : -1) * 0.038;
+        this.flareCurrent = Math.max(this.flareCurrent, 0.92);
         if (isFinisher) this.slowMoFocus.set(ev.x, Math.max(0.2, ev.y), ev.z);
         const scorchY = this.arenaRenderer.getGroundYAt(ev.x, ev.z, this.latestHazard);
         if (scorchY !== null && Math.abs(ev.y - scorchY) < 2.4) {
@@ -1433,26 +1645,44 @@ export class SceneManager {
       } else if (ev.type === 'ko') {
         this.shakeIntensity = Math.min(0.7, Math.max(this.shakeIntensity, isFinisher ? 0.52 : 0.3));
         this.hitstopTimer = Math.max(this.hitstopTimer, isFinisher ? 0.065 : 0.036);
+        this.chromaticPulse = Math.max(this.chromaticPulse, isFinisher ? 0.85 : 0.52);
+        this.fovKick = Math.max(this.fovKick, isFinisher ? 4.2 : 2.6);
+        this.dutchRoll = (Math.random() > 0.5 ? 1 : -1) * (isFinisher ? 0.036 : 0.02);
         if (isFinisher) this.slowMoFocus.set(ev.x, Math.max(0.2, ev.y), ev.z);
       } else if (ev.type === 'splash' || ev.type === 'fallout') {
         if (isFinisher) {
           this.shakeIntensity = Math.min(0.72, Math.max(this.shakeIntensity, 0.48));
           this.hitstopTimer = Math.max(this.hitstopTimer, 0.065);
+          this.chromaticPulse = Math.max(this.chromaticPulse, 0.72);
+          this.fovKick = Math.max(this.fovKick, 3.6);
           this.slowMoFocus.set(ev.x, Math.max(0.2, ev.y), ev.z);
         }
       } else if (ev.type === 'goal') {
         this.shakeIntensity = Math.min(0.75, Math.max(this.shakeIntensity, 0.55));
         this.hitstopTimer = Math.max(this.hitstopTimer, 0.055);
+        this.chromaticPulse = Math.max(this.chromaticPulse, 0.78);
+        this.fovKick = Math.max(this.fovKick, 4.0);
         this.slowMoFocus.set(ev.x, Math.max(0.3, ev.y), ev.z);
+        this.triggerArenaCelebration(0xffd700);
       } else if (ev.type === 'parry') {
         this.shakeIntensity = Math.min(0.55, Math.max(this.shakeIntensity, 0.36));
         this.hitstopTimer = Math.max(this.hitstopTimer, 0.055);
+        this.chromaticPulse = Math.max(this.chromaticPulse, 0.85);
+        this.fovKick = Math.max(this.fovKick, 3.8);
+        this.flareCurrent = Math.max(this.flareCurrent, 0.95);
+        this.dutchRoll = (Math.random() > 0.5 ? 1 : -1) * 0.032;
       } else if (ev.type === 'clash') {
         this.shakeIntensity = Math.min(0.5, Math.max(this.shakeIntensity, 0.3));
         this.hitstopTimer = Math.max(this.hitstopTimer, 0.045);
+        this.chromaticPulse = Math.max(this.chromaticPulse, 0.68);
+        this.fovKick = Math.max(this.fovKick, 2.9);
       } else if (ev.type === 'chargeHit') {
         this.shakeIntensity = Math.min(0.75, Math.max(this.shakeIntensity, 0.48 * intensity));
         this.hitstopTimer = Math.max(this.hitstopTimer, 0.055);
+        this.chromaticPulse = Math.max(this.chromaticPulse, 0.85);
+        this.fovKick = Math.max(this.fovKick, 4.5);
+        this.flareCurrent = Math.max(this.flareCurrent, 0.95);
+        this.dutchRoll = (Math.random() > 0.5 ? 1 : -1) * 0.042;
         if (intensity >= 1.1) {
           const scorchY = this.arenaRenderer.getGroundYAt(ev.x, ev.z, this.latestHazard);
           if (scorchY !== null && Math.abs(ev.y - scorchY) < 2.0) {
@@ -1461,6 +1691,8 @@ export class SceneManager {
         }
       } else if (ev.type === 'cannon') {
         this.shakeIntensity = Math.min(0.65, Math.max(this.shakeIntensity, 0.4));
+        this.chromaticPulse = Math.max(this.chromaticPulse, 0.72);
+        this.fovKick = Math.max(this.fovKick, 3.2);
       } else if (ev.type === 'chaosEvent') {
         this.shakeIntensity = Math.min(0.52, Math.max(this.shakeIntensity, 0.32));
       } else if (ev.type === 'dodge') {
@@ -1479,6 +1711,7 @@ export class SceneManager {
       } else if (ev.type === 'candyScore') {
         this.shakeIntensity = Math.min(0.55, Math.max(this.shakeIntensity, 0.36));
         this.hitstopTimer = Math.max(this.hitstopTimer, 0.042);
+        this.triggerArenaCelebration(0xff5ca8);
       } else if (ev.type === 'blackholePull') {
         this.shakeIntensity = Math.min(0.24, Math.max(this.shakeIntensity, 0.12));
       } else if (ev.type === 'hit') {
@@ -1494,8 +1727,12 @@ export class SceneManager {
 
         if (isFinisher) {
           this.hitstopTimer = Math.max(this.hitstopTimer, 0.065);
+          this.chromaticPulse = Math.max(this.chromaticPulse, 0.65);
+          this.fovKick = Math.max(this.fovKick, 3.2);
         } else if (isHaymaker) {
           this.hitstopTimer = Math.max(this.hitstopTimer, 0.044);
+          this.chromaticPulse = Math.max(this.chromaticPulse, 0.55);
+          this.fovKick = Math.max(this.fovKick, 2.5);
         } else if (
           (ev.weaponType === 'pan' || ev.weaponType === 'mallet' || ev.weaponType === 'bat' || ev.weaponType === 'shovel') &&
           ev.text !== 'BOING!'
@@ -1533,8 +1770,11 @@ export class SceneManager {
         }
       } else if (ev.type === 'headbutt') {
         this.shakeIntensity = Math.min(0.42, Math.max(this.shakeIntensity, 0.18));
-      } else if (ev.type === 'roundEnd' && isFinisher) {
-        this.hitstopTimer = Math.max(this.hitstopTimer, 0.065);
+      } else if (ev.type === 'roundEnd') {
+        if (isFinisher) {
+          this.hitstopTimer = Math.max(this.hitstopTimer, 0.065);
+        }
+        this.triggerArenaCelebration(0xffd700);
       }
     }
   }
@@ -1544,6 +1784,7 @@ export class SceneManager {
 
     const clampedDt = Math.min(Math.max(dt, 0.001), 0.05);
     this.elapsedTime += clampedDt;
+    this.skyUniforms.uTime.value = this.elapsedTime;
     this.skyDome.position.copy(this.camera.position);
 
     if (this.mode === 'menu') {
@@ -1663,6 +1904,11 @@ export class SceneManager {
       this.cinemaPass.uniforms['uTime'].value = this.elapsedTime;
       this.cinemaPass.uniforms['uSpeedLines'].value =
         this.mode === 'match' ? this.speedLinesCurrent : 0;
+      this.cinemaPass.uniforms['uChromatic'].value =
+        this.mode === 'match' ? this.chromaticPulse : 0;
+      this.cinemaPass.uniforms['uFlare'].value = this.flareCurrent;
+      this.cinemaPass.uniforms['uLetterbox'].value =
+        this.mode === 'match' ? this.letterboxCurrent : 0;
     }
     if (this.graphicsQuality !== 'smooth' && this.composer && this.composerEnabled) {
       try {
@@ -1852,10 +2098,48 @@ export class SceneManager {
     this.vfx.update(frozen ? dt * 0.35 : dt * slowScale);
     this.speedLinesCurrent +=
       (this.speedLinesTarget - this.speedLinesCurrent) * (1 - Math.exp(-10 * dt));
+    this.flareCurrent += (this.flareTarget - this.flareCurrent) * (1 - Math.exp(-9 * dt));
+    this.chromaticPulse *= Math.exp(-14 * dt);
+    if (this.chromaticPulse < 0.004) this.chromaticPulse = 0;
+    this.fovKick *= Math.exp(-9 * dt);
+    if (this.fovKick < 0.02) this.fovKick = 0;
+    this.dutchRoll *= Math.exp(-11 * dt);
+    if (Math.abs(this.dutchRoll) < 0.0005) this.dutchRoll = 0;
+
+    if (this.roundIntroTimer > 0) {
+      this.roundIntroTimer = Math.max(0, this.roundIntroTimer - dt);
+    }
+    const wantLetterbox =
+      this.roundIntroTimer > 0.12 || this.slowMoTimer > 0.05 || this.isReplayMode;
+    const targetLetterbox = wantLetterbox ? 0.088 : 0.0;
+    this.letterboxCurrent +=
+      (targetLetterbox - this.letterboxCurrent) * (1 - Math.exp(-8 * dt));
+    if (this.letterboxCurrent < 0.001) this.letterboxCurrent = 0;
+
+    const targetFov = 45 + this.fovKick;
+    if (Math.abs(this.camera.fov - targetFov) > 0.03) {
+      this.camera.fov = targetFov;
+      this.camera.updateProjectionMatrix();
+    }
 
     const camSmooth = 1 - Math.exp(-5.5 * dt);
     this.camBasePos.lerp(this.camTargetPos, camSmooth);
     this.camCurrentLook.lerp(this.camTargetLook, camSmooth);
+
+    if (this.roundIntroTimer > 0) {
+      const progress = 1 - Math.max(0, Math.min(1, this.roundIntroTimer / 1.65));
+      const e = 1 - Math.pow(1 - progress, 3);
+      this.camBasePos.set(
+        THREE.MathUtils.lerp(-10.5, this.camTargetPos.x, e),
+        THREE.MathUtils.lerp(22.5, this.camTargetPos.y, e),
+        THREE.MathUtils.lerp(32.5, this.camTargetPos.z, e)
+      );
+      this.camCurrentLook.set(
+        THREE.MathUtils.lerp(0, this.camTargetLook.x, e),
+        THREE.MathUtils.lerp(2.1, this.camTargetLook.y, e),
+        THREE.MathUtils.lerp(0, this.camTargetLook.z, e)
+      );
+    }
 
     this.camera.position.copy(this.camBasePos);
     if (this.shakeIntensity > 0.005) {
@@ -1867,10 +2151,43 @@ export class SceneManager {
       this.shakeIntensity = 0;
     }
     this.camera.lookAt(this.camCurrentLook);
+    if (this.dutchRoll !== 0) {
+      this.camera.rotation.z += this.dutchRoll;
+    }
   }
 
   private renderPodium(dt: number): void {
     this.vfx.update(dt);
+    this.flareCurrent += (0.52 - this.flareCurrent) * (1 - Math.exp(-5 * dt));
+
+    for (const sp of this.podiumSpotlights) {
+      sp.group.rotation.z = sp.baseRotZ + Math.sin(this.elapsedTime * 1.1 + sp.phase) * 0.22;
+      sp.group.rotation.x = Math.cos(this.elapsedTime * 0.8 + sp.phase) * 0.14;
+    }
+    if (this.podiumBokeh) {
+      const pos = this.podiumBokeh.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) {
+        let y = pos.getY(i) + dt * 0.45;
+        const x = pos.getX(i) + Math.sin(this.elapsedTime * 1.2 + i) * dt * 0.22;
+        const z = pos.getZ(i);
+        if (y > 9.0) y = 0.4;
+        pos.setXYZ(i, x, y, z);
+      }
+      pos.needsUpdate = true;
+    }
+
+    this.podiumFireworkTimer -= dt;
+    if (this.podiumFireworkTimer <= 0) {
+      this.podiumFireworkTimer = 0.95 + Math.random() * 0.75;
+      const fwCols = [0xffd700, 0xff5ca8, 0x38bdf8, 0xa3e635, 0xff9f1c];
+      this.vfx.spawnFireworkBurst(
+        (Math.random() - 0.5) * 11,
+        5.8 + Math.random() * 3.0,
+        -3.5 - Math.random() * 4.5,
+        fwCols[Math.floor(Math.random() * fwCols.length)]
+      );
+    }
+
     for (const entry of this.podiumEntries) {
       this.animalFactory.updatePodiumPose(entry.rig, dt, this.elapsedTime, entry.rank);
     }
@@ -2415,6 +2732,24 @@ export class SceneManager {
     const motes = new THREE.Points(moteGeo, moteMat);
     this.menuGroup.add(motes);
     this.menuMotes = motes;
+
+    // Scenic twilight mountain/meadow horizon vista behind the floating island
+    const horizonGroup = new THREE.Group();
+    const backHillMat = new THREE.MeshBasicMaterial({ color: 0x6274b5, fog: false });
+    const midHillMat = new THREE.MeshBasicMaterial({ color: 0x7b88c7, fog: false });
+    for (let i = 0; i < 14; i++) {
+      const ang = -Math.PI * 0.85 + (i / 13) * Math.PI * 0.7 - Math.PI * 0.08;
+      const dist = 34 + (i % 3) * 6;
+      const hScale = 5.5 + (i % 4) * 2.8;
+      const wScale = 7.2 + (i % 2) * 3.4;
+      const hill = new THREE.Mesh(
+        new THREE.ConeGeometry(wScale, hScale, 6),
+        i % 2 === 0 ? backHillMat : midHillMat
+      );
+      hill.position.set(Math.sin(ang) * dist, -3.5 + hScale * 0.35, -Math.cos(ang) * dist);
+      horizonGroup.add(hill);
+    }
+    this.menuGroup.add(horizonGroup);
   }
 
   private buildPodiumStage(snapshot: GameSnapshot): void {
@@ -2427,6 +2762,86 @@ export class SceneManager {
     stage.position.y = -0.3;
     stage.receiveShadow = true;
     this.podiumGroup.add(stage);
+
+    const goldRingRim = new THREE.Mesh(
+      new THREE.TorusGeometry(5.6, 0.14, 10, 48),
+      new THREE.MeshStandardMaterial({ color: 0xffd23f, roughness: 0.24, metalness: 0.82 })
+    );
+    goldRingRim.rotation.x = Math.PI / 2;
+    goldRingRim.position.y = 0.02;
+    this.podiumGroup.add(goldRingRim);
+
+    // Sweeping golden stage volumetric spotlight cones
+    const spotConeGeo = new THREE.CylinderGeometry(0.16, 2.2, 13, 20, 1, true);
+    spotConeGeo.translate(0, -6.5, 0);
+    const spotConfigs = [
+      { x: -5.4, z: -3.2, rz: 0.42, phase: 0 },
+      { x: 5.4, z: -3.2, rz: -0.42, phase: 1.6 },
+      { x: -2.8, z: -5.0, rz: 0.22, phase: 3.1 },
+      { x: 2.8, z: -5.0, rz: -0.22, phase: 4.5 },
+    ];
+    for (const sc of spotConfigs) {
+      const sg = new THREE.Group();
+      sg.position.set(sc.x, 11.2, sc.z);
+      sg.rotation.z = sc.rz;
+      const cone = new THREE.Mesh(
+        spotConeGeo,
+        new THREE.MeshBasicMaterial({
+          color: 0xffe28a,
+          transparent: true,
+          opacity: 0.11,
+          blending: THREE.AdditiveBlending,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+      sg.add(cone);
+      this.podiumGroup.add(sg);
+      this.podiumSpotlights.push({ group: sg, baseRotZ: sc.rz, phase: sc.phase });
+    }
+
+    // Drifting golden bokeh sparkles behind podium
+    const bokehCount = 54;
+    const bokehPos = new Float32Array(bokehCount * 3);
+    for (let i = 0; i < bokehCount; i++) {
+      bokehPos[i * 3] = (Math.random() - 0.5) * 16;
+      bokehPos[i * 3 + 1] = 0.5 + Math.random() * 8.2;
+      bokehPos[i * 3 + 2] = -2.5 - Math.random() * 7.5;
+    }
+    const bokehGeo = new THREE.BufferGeometry();
+    bokehGeo.setAttribute('position', new THREE.BufferAttribute(bokehPos, 3));
+    const bokehPts = new THREE.Points(
+      bokehGeo,
+      new THREE.PointsMaterial({
+        color: 0xffe699,
+        map: this.getSoftParticleTexture(),
+        size: 0.24,
+        transparent: true,
+        opacity: 0.65,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    this.podiumGroup.add(bokehPts);
+    this.podiumBokeh = bokehPts;
+
+    // Distant twilight gala horizon silhouettes
+    const silhouetteMat = new THREE.MeshBasicMaterial({ color: 0x2a2554, fog: false });
+    const rimWindowMat = new THREE.MeshBasicMaterial({ color: 0xffd166, fog: false });
+    for (let i = 0; i < 16; i++) {
+      const a = -Math.PI * 0.72 + (i / 15) * Math.PI * 1.44;
+      const dist = 34 + (i % 3) * 4;
+      const bh = 4.2 + (i % 5) * 2.1;
+      const bw = 2.6 + (i % 3) * 0.9;
+      const tower = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bw), silhouetteMat);
+      tower.position.set(Math.sin(a) * dist, -1.5 + bh * 0.5, -Math.cos(a) * dist);
+      this.podiumGroup.add(tower);
+      if (i % 2 === 0) {
+        const lightTop = new THREE.Mesh(new THREE.BoxGeometry(bw * 0.5, 0.24, bw * 0.5), rimWindowMat);
+        lightTop.position.set(tower.position.x, tower.position.y + bh * 0.45, tower.position.z);
+        this.podiumGroup.add(lightTop);
+      }
+    }
 
     const ranked: FighterSnapshot[] = [...snapshot.fighters].sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
@@ -2720,6 +3135,100 @@ export class SceneManager {
     }
   }
 
+  private applySkyTheme(key: MapId | 'menu' | 'podium'): void {
+    const u = this.skyUniforms;
+    if (key === 'blackhole') {
+      u.uSunDir.value.set(0.0, 0.42, -0.9).normalize();
+      u.uSunColor.value.setHex(0xc084fc);
+      u.uSunSize.value = 0.072;
+      u.uCloudAmount.value = 0.08;
+      u.uCloudColor.value.setHex(0x4c1d95);
+      u.uStarAmount.value = 1.0;
+      u.uNebulaColor.value.setHex(0x7c3aed);
+    } else if (key === 'volcano') {
+      u.uSunDir.value.set(-0.45, 0.22, -0.86).normalize();
+      u.uSunColor.value.setHex(0xff7b29);
+      u.uSunSize.value = 0.056;
+      u.uCloudAmount.value = 0.58;
+      u.uCloudColor.value.setHex(0x4a2420);
+      u.uStarAmount.value = 0.25;
+      u.uNebulaColor.value.setHex(0xd9381e);
+    } else if (key === 'iceberg') {
+      u.uSunDir.value.set(0.35, 0.34, -0.87).normalize();
+      u.uSunColor.value.setHex(0xd9f4ff);
+      u.uSunSize.value = 0.048;
+      u.uCloudAmount.value = 0.34;
+      u.uCloudColor.value.setHex(0xe8f9ff);
+      u.uStarAmount.value = 0.62;
+      u.uNebulaColor.value.setHex(0x2dd4bf);
+    } else if (key === 'ice_rink') {
+      u.uSunDir.value.set(-0.2, 0.48, -0.85).normalize();
+      u.uSunColor.value.setHex(0x93c5fd);
+      u.uSunSize.value = 0.042;
+      u.uCloudAmount.value = 0.22;
+      u.uCloudColor.value.setHex(0xcbe5ff);
+      u.uStarAmount.value = 0.68;
+      u.uNebulaColor.value.setHex(0x38bdf8);
+    } else if (key === 'skywing') {
+      u.uSunDir.value.set(0.55, 0.19, -0.81).normalize();
+      u.uSunColor.value.setHex(0xffcf78);
+      u.uSunSize.value = 0.068;
+      u.uCloudAmount.value = 0.66;
+      u.uCloudColor.value.setHex(0xfff1dc);
+      u.uStarAmount.value = 0.08;
+      u.uNebulaColor.value.setHex(0xf97316);
+    } else if (key === 'train') {
+      u.uSunDir.value.set(0.62, 0.2, -0.76).normalize();
+      u.uSunColor.value.setHex(0xffb35c);
+      u.uSunSize.value = 0.064;
+      u.uCloudAmount.value = 0.42;
+      u.uCloudColor.value.setHex(0xffdfc2);
+      u.uStarAmount.value = 0.08;
+      u.uNebulaColor.value.setHex(0xea580c);
+    } else if (key === 'hotpot') {
+      u.uSunDir.value.set(-0.35, 0.28, -0.89).normalize();
+      u.uSunColor.value.setHex(0xffa654);
+      u.uSunSize.value = 0.05;
+      u.uCloudAmount.value = 0.3;
+      u.uCloudColor.value.setHex(0x702d28);
+      u.uStarAmount.value = 0.45;
+      u.uNebulaColor.value.setHex(0xf97316);
+    } else if (key === 'candy_factory') {
+      u.uSunDir.value.set(0.4, 0.38, -0.84).normalize();
+      u.uSunColor.value.setHex(0xffe6f2);
+      u.uSunSize.value = 0.054;
+      u.uCloudAmount.value = 0.56;
+      u.uCloudColor.value.setHex(0xfff5fa);
+      u.uStarAmount.value = 0.22;
+      u.uNebulaColor.value.setHex(0xf472b6);
+    } else if (key === 'pirate' || key === 'submarine' || key === 'stadium') {
+      u.uSunDir.value.set(0.45, 0.42, -0.78).normalize();
+      u.uSunColor.value.setHex(0xfff2c2);
+      u.uSunSize.value = 0.048;
+      u.uCloudAmount.value = 0.52;
+      u.uCloudColor.value.setHex(0xffffff);
+      u.uStarAmount.value = 0.0;
+      u.uNebulaColor.value.setHex(0x60a5fa);
+    } else if (key === 'podium') {
+      u.uSunDir.value.set(0.0, 0.24, -0.97).normalize();
+      u.uSunColor.value.setHex(0xffd27a);
+      u.uSunSize.value = 0.062;
+      u.uCloudAmount.value = 0.36;
+      u.uCloudColor.value.setHex(0xffe2c2);
+      u.uStarAmount.value = 0.78;
+      u.uNebulaColor.value.setHex(0x8b5cf6);
+    } else {
+      // Twilight golden-hour garden vista for Menu
+      u.uSunDir.value.set(-0.42, 0.22, -0.88).normalize();
+      u.uSunColor.value.setHex(0xffcfa0);
+      u.uSunSize.value = 0.056;
+      u.uCloudAmount.value = 0.48;
+      u.uCloudColor.value.setHex(0xfff2e6);
+      u.uStarAmount.value = 0.32;
+      u.uNebulaColor.value.setHex(0x818cf8);
+    }
+  }
+
   private applySkyPalette(
     topHex: number,
     bottomHex: number,
@@ -2806,6 +3315,14 @@ export class SceneManager {
     this.replayFocusPos = null;
     this.speedLinesTarget = 0;
     this.speedLinesCurrent = 0;
+    this.chromaticPulse = 0;
+    this.flareTarget = 0;
+    this.flareCurrent = 0;
+    this.letterboxCurrent = 0;
+    this.roundIntroTimer = 0;
+    this.lastIntroRound = -1;
+    this.fovKick = 0;
+    this.dutchRoll = 0;
     this.shadowCentroid.set(0, 0, 0);
     this.sunLight.target.position.set(0, 0, 0);
     this.sunLight.target.updateMatrixWorld();
@@ -2817,6 +3334,12 @@ export class SceneManager {
       this.animalFactory.disposeRig(entry.rig);
     }
     this.podiumEntries = [];
+    this.podiumSpotlights = [];
+    if (this.podiumBokeh) {
+      this.podiumBokeh.geometry.dispose();
+      (this.podiumBokeh.material as THREE.Material).dispose();
+      this.podiumBokeh = null;
+    }
     disposeHierarchy(this.podiumGroup);
     this.podiumGroup.clear();
   }

@@ -75,6 +75,29 @@ interface DecalItem {
   active: boolean;
 }
 
+interface KoBeamItem {
+  group: THREE.Group;
+  outerMesh: THREE.Mesh;
+  outerMat: THREE.MeshBasicMaterial;
+  coreMesh: THREE.Mesh;
+  coreMat: THREE.MeshBasicMaterial;
+  life: number;
+  maxLife: number;
+  widthScale: number;
+  heightScale: number;
+  active: boolean;
+}
+
+interface LightningBoltItem {
+  group: THREE.Group;
+  segments: THREE.Mesh[];
+  mat: THREE.MeshBasicMaterial;
+  life: number;
+  maxLife: number;
+  baseOpacity: number;
+  active: boolean;
+}
+
 interface SwingArcItem {
   group: THREE.Group;
   outerMesh: THREE.Mesh;
@@ -206,6 +229,8 @@ export class VfxManager {
   private readonly popups: PopupItem[] = [];
   private readonly confetti: ConfettiItem[] = [];
   private readonly decals: DecalItem[] = [];
+  private readonly koBeams: KoBeamItem[] = [];
+  private readonly lightningBolts: LightningBoltItem[] = [];
   private readonly textTextureCache = new Map<string, THREE.CanvasTexture>();
   private readonly popupThrottle = new Map<string, number>();
 
@@ -219,6 +244,9 @@ export class VfxManager {
   private readonly ringGeo = new THREE.RingGeometry(0.32, 0.52, 28);
   private readonly decalStreakGeo = new THREE.PlaneGeometry(0.15, 0.86);
   private readonly decalScorchGeo = new THREE.CircleGeometry(0.9, 20);
+  private readonly koBeamOuterGeo = new THREE.CylinderGeometry(0.42, 2.05, 26, 18, 1, true);
+  private readonly koBeamCoreGeo = new THREE.CylinderGeometry(0.16, 0.78, 26, 12, 1, true);
+  private readonly lightningSegGeo = new THREE.BoxGeometry(0.068, 0.068, 1);
   private readonly scorchTex: THREE.CanvasTexture;
   private readonly swingArcGeo = createCrescentArcGeometry(0.62, 1.28, -Math.PI * 0.44, Math.PI * 0.88, 22, false);
   private readonly swingCoreGeo = createCrescentArcGeometry(0.96, 1.29, -Math.PI * 0.36, Math.PI * 0.78, 20, true);
@@ -232,6 +260,12 @@ export class VfxManager {
 
   private confettiActive = false;
   private confettiCenter = new THREE.Vector3(0, 5.5, 0);
+  private stormLightningTimer = 2.8;
+  private readonly boltPointsTemp: THREE.Vector3[] = Array.from({ length: 9 }, () => new THREE.Vector3());
+  private readonly boltAxisA = new THREE.Vector3();
+  private readonly boltAxisB = new THREE.Vector3();
+  private readonly boltDir = new THREE.Vector3();
+  private readonly boltMid = new THREE.Vector3();
 
   constructor() {
     this.sparkStreakGeo.scale(0.36, 0.36, 2.35);
@@ -239,6 +273,8 @@ export class VfxManager {
     this.ringGeo.rotateX(-Math.PI / 2);
     this.decalStreakGeo.rotateX(-Math.PI / 2);
     this.decalScorchGeo.rotateX(-Math.PI / 2);
+    this.koBeamOuterGeo.translate(0, 13, 0);
+    this.koBeamCoreGeo.translate(0, 13, 0);
     this.scorchTex = this.createScorchTexture();
 
     this.swingArcGeo.rotateY(-Math.PI / 2);
@@ -475,6 +511,74 @@ export class VfxManager {
         active: false,
       });
     }
+
+    // Pre-allocate colossal Smash-style KO sky-beam pillars (12)
+    for (let i = 0; i < 12; i++) {
+      const group = new THREE.Group();
+      group.visible = false;
+      const outerMat = new THREE.MeshBasicMaterial({
+        color: 0xffd13b,
+        transparent: true,
+        opacity: 0.42,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const outerMesh = new THREE.Mesh(this.koBeamOuterGeo, outerMat);
+
+      const coreMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.55,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const coreMesh = new THREE.Mesh(this.koBeamCoreGeo, coreMat);
+      group.add(outerMesh, coreMesh);
+      this.root.add(group);
+      this.koBeams.push({
+        group,
+        outerMesh,
+        outerMat,
+        coreMesh,
+        coreMat,
+        life: 0,
+        maxLife: 0.75,
+        widthScale: 1,
+        heightScale: 1,
+        active: false,
+      });
+    }
+
+    // Pre-allocate jagged 3D lightning arcs (16 bolts × 8 segments)
+    for (let i = 0; i < 16; i++) {
+      const group = new THREE.Group();
+      group.visible = false;
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0x38e8ff,
+        transparent: true,
+        opacity: 0.88,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const segments: THREE.Mesh[] = [];
+      for (let s = 0; s < 8; s++) {
+        const seg = new THREE.Mesh(this.lightningSegGeo, mat);
+        group.add(seg);
+        segments.push(seg);
+      }
+      this.root.add(group);
+      this.lightningBolts.push({
+        group,
+        segments,
+        mat,
+        life: 0,
+        maxLife: 0.22,
+        baseOpacity: 0.88,
+        active: false,
+      });
+    }
   }
 
   public setMap(map: MapId): void {
@@ -654,6 +758,14 @@ export class VfxManager {
           } else {
             this.spawnStarBurst(ev.x, ev.y + 0.55, ev.z, 6, [0xffd13b, 0xff595e, 0xffffff], 6.4, 0.45, 1.15);
           }
+          this.spawnKoBeam(
+            ev.x,
+            ev.y,
+            ev.z,
+            isFinisher ? 0xffd13b : 0xff595e,
+            isFinisher ? 1.0 : 0.72,
+            isFinisher ? 1.0 : 0.68
+          );
           this.spawnPopup(ev.x, ev.y + 1.28, ev.z, ev.text ?? 'KO!', '#ff595e', true);
           break;
         }
@@ -726,6 +838,7 @@ export class VfxManager {
             if (isFinisher) {
               this.spawnFinisherStars(ev.x, ev.y + 0.85, ev.z);
             }
+            this.spawnKoBeam(ev.x, ev.y, ev.z, 0xff6a00, 1.0, 0.95);
             this.spawnPopup(ev.x, ev.y + 1.25, ev.z, '🔥 LAVA!', '#ff8c00', true);
           } else {
             // Crisp ocean/arctic water droplets & white foam spray
@@ -758,6 +871,7 @@ export class VfxManager {
             if (isFinisher) {
               this.spawnFinisherStars(ev.x, ev.y + 0.85, ev.z);
             }
+            this.spawnKoBeam(ev.x, ev.y, ev.z, 0x38bdf8, 1.0, 0.95);
             this.spawnPopup(ev.x, ev.y + 1.2, ev.z, 'SPLASH!', '#4cc9f0', true);
           }
           break;
@@ -793,12 +907,13 @@ export class VfxManager {
           if (isFinisher) {
             this.spawnFinisherStars(ev.x, ev.y + 0.75, ev.z);
           }
+          this.spawnKoBeam(ev.x, ev.y, ev.z, 0x9be7ff, 1.0, 0.95);
           this.spawnPopup(ev.x, ev.y + 1.4, ev.z, ev.text ?? 'QUẠC!', '#ffffff', true);
           break;
         }
 
         case 'explosion': {
-          this.spawnMultiStageExplosion(ev.x, ev.y, ev.z, intensity);
+          this.triggerExplosion(ev.x, ev.y, ev.z, intensity);
           if (isFinisher) {
             this.spawnFinisherStars(ev.x, ev.y + 0.75, ev.z);
           }
@@ -852,6 +967,18 @@ export class VfxManager {
             9.2,
             0.36
           );
+          for (let b = 0; b < 3; b++) {
+            const ang = (b / 3) * Math.PI * 2 + Math.random() * 0.9;
+            this.spawnLightningArc(
+              ev.x,
+              ev.y + 0.55,
+              ev.z,
+              ev.x + Math.cos(ang) * (1.8 + Math.random() * 0.9),
+              ev.y + 0.25 + Math.random() * 1.4,
+              ev.z + Math.sin(ang) * (1.8 + Math.random() * 0.9),
+              b % 2 === 0 ? 0x38e8ff : 0xffe66d
+            );
+          }
           this.spawnRing(ev.x, ev.y + 0.22, ev.z, 0xffe66d, 0.3, 2.9, 0.28);
           this.spawnRing(ev.x, ev.y + 0.38, ev.z, 0x38e8ff, 0.24, 2.2, 0.22, 0.94, 0.04, 0.55, 0.8);
           this.spawnPopup(ev.x, ev.y + 1.25, ev.z, ev.text ?? 'GIẬT ĐIỆN!', '#ffe66d', true);
@@ -882,6 +1009,7 @@ export class VfxManager {
           this.spawnRing(ev.x, ev.y + 0.2, ev.z, 0xffd700, 0.6, 7.2, 0.62, 0.96);
           this.spawnRing(ev.x, ev.y + 0.32, ev.z, 0xffffff, 0.45, 5.6, 0.48, 0.92, 0.06);
           this.spawnRing(ev.x, ev.y + 0.45, ev.z, 0x4cc9f0, 0.35, 4.4, 0.4, 0.88, 0.12);
+          this.spawnFireworkBurst(ev.x, ev.y + 5.8, ev.z, 0xffd700);
           this.spawnPopup(ev.x, ev.y + 1.75, ev.z, ev.text ?? '⚽ VÀOOO!', '#ffd700', true);
           break;
         }
@@ -946,6 +1074,18 @@ export class VfxManager {
           this.spawnRing(ev.x, ev.y + 0.2, ev.z, 0xffd700, 0.4, 3.6, 0.38, 0.95);
           this.spawnRing(ev.x, ev.y + 0.45, ev.z, 0xffffff, 0.3, 2.8, 0.3, 0.92, 0.03, Math.PI * 0.42, 0.6);
           this.spawnRing(ev.x, ev.y + 0.45, ev.z, 0xffd700, 0.3, 2.8, 0.3, 0.9, 0.03, Math.PI * 0.42, -0.6);
+          for (let b = 0; b < 2; b++) {
+            const ang = b * Math.PI + (Math.random() - 0.5) * 0.8;
+            this.spawnLightningArc(
+              ev.x,
+              ev.y + 0.5,
+              ev.z,
+              ev.x + Math.cos(ang) * 1.9,
+              ev.y + 0.6 + Math.random() * 0.9,
+              ev.z + Math.sin(ang) * 1.9,
+              0xffd700
+            );
+          }
           this.spawnPopup(ev.x, ev.y + 1.32, ev.z, ev.text ?? '🛡️ PHẢN ĐÒN!', '#ffd700', true);
           break;
         }
@@ -965,6 +1105,18 @@ export class VfxManager {
           this.spawnStarBurst(ev.x, ev.y + 0.5, ev.z, 8, [0xffffff, 0xffd13b], 6.4, 0.4, 1.15);
           this.spawnRing(ev.x, ev.y + 0.42, ev.z, 0xffffff, 0.28, 2.6, 0.28, 0.92, 0, 0.72, 0.65);
           this.spawnRing(ev.x, ev.y + 0.42, ev.z, 0xffd13b, 0.28, 2.6, 0.28, 0.9, 0.02, -0.72, -0.65);
+          for (let b = 0; b < 2; b++) {
+            const ang = Math.random() * Math.PI * 2;
+            this.spawnLightningArc(
+              ev.x,
+              ev.y + 0.52,
+              ev.z,
+              ev.x + Math.cos(ang) * 1.7,
+              ev.y + 0.45 + Math.random() * 0.85,
+              ev.z + Math.sin(ang) * 1.7,
+              0xffe066
+            );
+          }
           this.spawnPopup(ev.x, ev.y + 1.25, ev.z, ev.text ?? '⚔️ ĐỤNG ĐỘ!', '#ffe66d', true);
           break;
         }
@@ -991,14 +1143,17 @@ export class VfxManager {
             ev.z,
             0,
             0,
-            20,
+            24,
             [0xffffff, 0xffe66d, 0xff7b00, 0xff3d00],
-            10.5 * intensity,
-            0.44
+            11.4 * intensity,
+            0.46
           );
           this.spawnStarBurst(ev.x, ev.y + 0.52, ev.z, 10, [0xffd13b, 0xff595e, 0xffffff], 7.4, 0.48, 1.35);
           this.spawnRing(ev.x, ev.y + 0.16, ev.z, 0xff7b00, 0.45, 4.2 * intensity, 0.4, 0.94);
           this.spawnRing(ev.x, ev.y + 0.24, ev.z, 0xffe66d, 0.3, 3.2 * intensity, 0.3, 0.9, 0.04);
+          const actor = ev.actorId && actorPositions ? actorPositions.get(ev.actorId) : undefined;
+          const shockYaw = actor?.facing ?? 0;
+          this.spawnRing(ev.x + Math.sin(shockYaw) * 0.6, ev.y + 0.52, ev.z + Math.cos(shockYaw) * 0.6, 0xffd13b, 0.35, 3.0 * intensity, 0.28, 0.72, 0, Math.PI / 2, shockYaw);
           this.spawnPopup(ev.x, ev.y + 1.35, ev.z, ev.text ?? '💥 TỤ LỰC!', '#ff9f1c', true);
           break;
         }
@@ -1189,6 +1344,7 @@ export class VfxManager {
           this.spawnDirectionalSparks(ev.x, ev.y + 0.8, ev.z, 0, 0, 22, candyColors, 10.2, 0.62);
           this.spawnRing(ev.x, ev.y + 0.2, ev.z, 0xffd700, 0.55, 6.2, 0.56, 0.88);
           this.spawnRing(ev.x, ev.y + 0.32, ev.z, 0xff5ca8, 0.42, 4.8, 0.44, 0.82, 0.06);
+          this.spawnFireworkBurst(ev.x, ev.y + 5.2, ev.z, 0xff5ca8);
           this.spawnPopup(ev.x, ev.y + 1.7, ev.z, ev.text ?? '🍬 GHI ĐIỂM!', '#ffd700', true);
           break;
         }
@@ -1467,6 +1623,208 @@ export class VfxManager {
     }
   }
 
+  public triggerExplosion(
+    x: number,
+    y: number,
+    z: number,
+    intensity = 1,
+    groundY?: number | null
+  ): void {
+    this.spawnMultiStageExplosion(x, y, z, intensity);
+    this.spawnStarBurst(x, y + 0.5, z, 8, [0xfff2a6, 0xff9f1c, 0xff4500], 9.2 * intensity, 0.52, 1.35);
+    if (groundY !== undefined && groundY !== null && Math.abs(y - groundY) < 2.4) {
+      this.spawnBlastScorch(x, groundY, z, 1.65 * intensity);
+    }
+  }
+
+  public spawnKoBeam(
+    x: number,
+    y: number,
+    z: number,
+    colorHex: number,
+    heightScale = 1,
+    widthScale = 1
+  ): void {
+    let slot = this.koBeams[0] ?? null;
+    for (const kb of this.koBeams) {
+      if (!kb.active) {
+        slot = kb;
+        break;
+      }
+      if (slot && kb.life / kb.maxLife > slot.life / slot.maxLife) {
+        slot = kb;
+      }
+    }
+    if (slot) {
+      slot.active = true;
+      slot.life = 0;
+      slot.maxLife = 0.75;
+      slot.widthScale = widthScale;
+      slot.heightScale = heightScale;
+      slot.group.position.set(x, y - 0.5, z);
+      slot.group.scale.set(widthScale, heightScale, widthScale);
+      slot.outerMat.color.setHex(colorHex);
+      slot.outerMat.opacity = 0.42;
+      slot.coreMat.color.setHex(0xffffff).lerp(slot.outerMat.color, 0.25);
+      slot.coreMat.opacity = 0.56;
+      slot.group.visible = true;
+    }
+
+    // Rocket upward firework sparks along beam path
+    for (let i = 0; i < 10; i++) {
+      this.spawnSingleParticle({
+        x: x + (Math.random() - 0.5) * 0.8 * widthScale,
+        y: y + 0.3 + Math.random() * 1.4,
+        z: z + (Math.random() - 0.5) * 0.8 * widthScale,
+        vx: (Math.random() - 0.5) * 2.2,
+        vy: 14 + Math.random() * 10,
+        vz: (Math.random() - 0.5) * 2.2,
+        color: i % 2 === 0 ? 0xffffff : colorHex,
+        maxLife: 0.55 + Math.random() * 0.2,
+        delay: 0,
+        gravity: -4,
+        drag: 0.6,
+        startScale: 1.05,
+        endScale: 0.12,
+        baseOpacity: 0.9,
+        shape: 'streak',
+        alignToVel: true,
+      });
+    }
+    this.spawnStarBurst(x, y + 1.4, z, 6, [colorHex, 0xffffff], 7.4, 0.56, 1.35 * widthScale);
+  }
+
+  public spawnLightningArc(
+    x1: number,
+    y1: number,
+    z1: number,
+    x2: number,
+    y2: number,
+    z2: number,
+    colorHex: number,
+    opacity = 0.88
+  ): void {
+    let slot = this.lightningBolts[0] ?? null;
+    for (const lb of this.lightningBolts) {
+      if (!lb.active) {
+        slot = lb;
+        break;
+      }
+      if (slot && lb.life / lb.maxLife > slot.life / slot.maxLife) {
+        slot = lb;
+      }
+    }
+    if (!slot) return;
+
+    slot.active = true;
+    slot.life = 0;
+    slot.maxLife = 0.22;
+    slot.baseOpacity = opacity;
+    slot.mat.color.setHex(colorHex);
+    slot.mat.opacity = opacity;
+
+    this.boltDir.set(x2 - x1, y2 - y1, z2 - z1);
+    const totalLen = Math.max(0.1, this.boltDir.length());
+    this.boltDir.divideScalar(totalLen);
+
+    if (Math.abs(this.boltDir.y) < 0.92) {
+      this.boltAxisA.set(0, 1, 0).cross(this.boltDir).normalize();
+    } else {
+      this.boltAxisA.set(1, 0, 0).cross(this.boltDir).normalize();
+    }
+    this.boltAxisB.crossVectors(this.boltDir, this.boltAxisA).normalize();
+
+    const jitterScale = Math.min(2.4, totalLen * 0.16);
+    for (let i = 0; i <= 8; i++) {
+      const u = i / 8;
+      const pt = this.boltPointsTemp[i];
+      pt.set(
+        THREE.MathUtils.lerp(x1, x2, u),
+        THREE.MathUtils.lerp(y1, y2, u),
+        THREE.MathUtils.lerp(z1, z2, u)
+      );
+      if (i > 0 && i < 8) {
+        const jA = (Math.random() - 0.5) * 2 * jitterScale;
+        const jB = (Math.random() - 0.5) * 2 * jitterScale;
+        pt.addScaledVector(this.boltAxisA, jA);
+        pt.addScaledVector(this.boltAxisB, jB);
+      }
+    }
+
+    const thickness = Math.max(0.65, Math.min(2.8, totalLen * 0.08));
+    for (let s = 0; s < 8; s++) {
+      const a = this.boltPointsTemp[s];
+      const b = this.boltPointsTemp[s + 1];
+      this.boltMid.addVectors(a, b).multiplyScalar(0.5);
+      const segLen = Math.max(0.05, a.distanceTo(b));
+      const mesh = slot.segments[s];
+      mesh.position.copy(this.boltMid);
+      mesh.lookAt(b);
+      mesh.scale.set(thickness, thickness, segLen * 1.08);
+    }
+    slot.group.visible = true;
+  }
+
+  public spawnFireworkBurst(x: number, y: number, z: number, colorHex = 0xffd700): void {
+    const fwColors = [colorHex, 0xffd700, 0xff5ca8, 0x38bdf8, 0xa3e635, 0xffffff];
+    this.spawnFireball(
+      x,
+      y,
+      z,
+      0xffffff,
+      colorHex,
+      0xffd700,
+      0.3,
+      1.7,
+      0.24,
+      0,
+      new THREE.Vector3(0, 0.2, 0),
+      true,
+      0.78
+    );
+    this.spawnStarBurst(x, y, z, 12, fwColors, 7.6, 0.85, 1.35);
+    this.spawnDirectionalSparks(x, y, z, 0, 0, 26, fwColors, 9.8, 0.82);
+    this.spawnRing(x, y, z, colorHex, 0.4, 4.6, 0.52, 0.72, 0, Math.PI * 0.35, Math.random() * 1.2);
+    this.spawnRing(x, y, z, 0xffffff, 0.28, 3.4, 0.42, 0.65, 0.05, -Math.PI * 0.25, Math.random() * 1.2);
+  }
+
+  public emitChargeVortex(x: number, y: number, z: number, chargeRatio: number, time: number): void {
+    const c = Math.max(0, Math.min(1, chargeRatio));
+    const count = c > 0.65 ? 3 : 2;
+    const cols = c > 0.7 ? [0xffe066, 0xff9f1c, 0xffffff] : [0x38e8ff, 0xffe066, 0xffffff];
+    for (let i = 0; i < count; i++) {
+      const ang = time * 11 + i * ((Math.PI * 2) / count);
+      const r = 1.05 - c * 0.25;
+      this.spawnSingleParticle({
+        x: x + Math.cos(ang) * r,
+        y: y - 0.15 + Math.random() * 0.45,
+        z: z + Math.sin(ang) * r,
+        vx: 0,
+        vy: 2.2 + c * 1.8,
+        vz: 0,
+        color: cols[i % cols.length],
+        maxLife: 0.34,
+        delay: 0,
+        gravity: 0,
+        drag: 0,
+        startScale: 0.6 + c * 0.35,
+        endScale: 0.12,
+        baseOpacity: 0.86,
+        shape: 'streak',
+        alignToVel: true,
+        spiralSpeed: 10 + c * 6,
+        spiralAngle: ang,
+        spiralRadius: r,
+        spiralGrow: -1.65,
+        spiralCx: x,
+        spiralCz: z,
+      });
+    }
+    if (c > 0.5 && Math.random() > 0.55) {
+      this.spawnRing(x, y - 0.45, z, c > 0.8 ? 0xffd13b : 0x38e8ff, 1.35, 0.35, 0.28, 0.55);
+    }
+  }
+
   private claimDecalSlot(): DecalItem | null {
     let oldest = this.decals[0] ?? null;
     for (const d of this.decals) {
@@ -1733,10 +2091,74 @@ export class VfxManager {
         THREE.MathUtils.lerp(d.startScaleZ, d.endScaleZ, t)
       );
     }
+
+    for (const kb of this.koBeams) {
+      if (!kb.active) continue;
+      kb.life += dt;
+      if (kb.life >= kb.maxLife) {
+        kb.active = false;
+        kb.group.visible = false;
+        continue;
+      }
+      const t = kb.life / kb.maxLife;
+      const taper = Math.max(0.1, 1 - t * 0.82);
+      kb.group.scale.set(
+        kb.widthScale * taper,
+        kb.heightScale * (1 + t * 0.22),
+        kb.widthScale * taper
+      );
+      const fade = Math.pow(1 - t, 1.45);
+      kb.outerMat.opacity = 0.42 * fade;
+      kb.coreMat.opacity = 0.56 * fade;
+    }
+
+    for (const lb of this.lightningBolts) {
+      if (!lb.active) continue;
+      lb.life += dt;
+      if (lb.life >= lb.maxLife) {
+        lb.active = false;
+        lb.group.visible = false;
+        continue;
+      }
+      const t = lb.life / lb.maxLife;
+      const flicker = Math.sin(t * 42) > -0.35 ? 1 : 0.35;
+      lb.mat.opacity = lb.baseOpacity * (1 - t) * flicker;
+    }
+
+    if (
+      !this.confettiActive &&
+      (this.currentMap === 'volcano' || this.currentMap === 'pirate' || this.currentMap === 'blackhole')
+    ) {
+      this.stormLightningTimer -= dt;
+      if (this.stormLightningTimer <= 0) {
+        this.stormLightningTimer = 3.4 + Math.random() * 3.2;
+        const ang = (Math.random() - 0.5) * Math.PI * 1.4 - Math.PI * 0.5;
+        const r = 48 + Math.random() * 20;
+        const sx = Math.cos(ang) * r;
+        const sz = Math.sin(ang) * r;
+        const boltColor =
+          this.currentMap === 'volcano'
+            ? 0xff8a33
+            : this.currentMap === 'blackhole'
+            ? 0xc084fc
+            : 0xbae6fd;
+        this.spawnLightningArc(
+          sx,
+          28 + Math.random() * 10,
+          sz,
+          sx + (Math.random() - 0.5) * 14,
+          6 + Math.random() * 5,
+          sz + (Math.random() - 0.5) * 10,
+          boltColor,
+          0.52
+        );
+      }
+    }
   }
 
   public clear(): void {
     this.setConfettiActive(false);
+    this.stormLightningTimer = 2.8;
     for (const p of this.particles) {
       p.active = false;
       p.mesh.visible = false;
@@ -1752,6 +2174,14 @@ export class VfxManager {
     for (const d of this.decals) {
       d.active = false;
       d.mesh.visible = false;
+    }
+    for (const kb of this.koBeams) {
+      kb.active = false;
+      kb.group.visible = false;
+    }
+    for (const lb of this.lightningBolts) {
+      lb.active = false;
+      lb.group.visible = false;
     }
     for (const arc of this.swingArcs) {
       arc.active = false;
@@ -1788,11 +2218,19 @@ export class VfxManager {
     this.starConfettiGeo.dispose();
     this.decalStreakGeo.dispose();
     this.decalScorchGeo.dispose();
+    this.koBeamOuterGeo.dispose();
+    this.koBeamCoreGeo.dispose();
+    this.lightningSegGeo.dispose();
     this.scorchTex.dispose();
     for (const p of this.particles) p.mat.dispose();
     for (const fb of this.fireballs) fb.mat.dispose();
     for (const r of this.rings) r.mat.dispose();
     for (const d of this.decals) d.mat.dispose();
+    for (const kb of this.koBeams) {
+      kb.outerMat.dispose();
+      kb.coreMat.dispose();
+    }
+    for (const lb of this.lightningBolts) lb.mat.dispose();
     for (const arc of this.swingArcs) {
       arc.outerMat.dispose();
       arc.coreMat.dispose();

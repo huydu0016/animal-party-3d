@@ -9,6 +9,8 @@ type AudioContextCtor = typeof AudioContext;
 export class SoundManager {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private slowMoFilter: BiquadFilterNode | null = null;
+  private slowMoActive = false;
   private sfxGain: GainNode | null = null;
   private bgmGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
@@ -32,6 +34,9 @@ export class SoundManager {
   private lastGustMs = 0;
   private lastBlackholePullMs = 0;
   private lastExhaustedMs = 0;
+  private lastBoomMs = 0;
+  private lastFireworkMs = 0;
+  private lastLightningMs = 0;
 
   public unlock(): void {
     if (this.disposed) return;
@@ -131,6 +136,111 @@ export class SoundManager {
     this.noiseBurst(ctx, t, 0.28, 2200, 'bandpass', 0.24, 340);
     this.tone(ctx, t, 'sine', 520, 180, 0.26, 0.18);
     this.tone(ctx, t + 0.14, 'triangle', 660, 990, 0.16, 0.16);
+  }
+
+  public setSlowMoAudio(active: boolean): void {
+    if (this.slowMoActive === active) return;
+    this.slowMoActive = active;
+    if (!this.ctx || !this.slowMoFilter) return;
+    const t = this.ctx.currentTime;
+    try {
+      this.slowMoFilter.frequency.cancelScheduledValues(t);
+    } catch {
+      // Ignore uninitialized automation ranges
+    }
+    this.slowMoFilter.frequency.setTargetAtTime(active ? 520 : 20000, t, 0.045);
+  }
+
+  public playTrailerBoom(): void {
+    const ctx = this.readySfxContext();
+    if (!ctx) return;
+    const now = performance.now();
+    if (now - this.lastBoomMs < 260) return;
+    this.lastBoomMs = now;
+
+    const t = ctx.currentTime;
+    // Deep sub-bass drop (90Hz -> 28Hz) + impact transient
+    this.tone(ctx, t, 'sine', 90, 28, 1.15, 0.44);
+    this.tone(ctx, t, 'triangle', 108, 36, 0.56, 0.22);
+    this.noiseBurst(ctx, t, 0.36, 380, 'lowpass', 0.28, 85);
+
+    // Warm filtered brass swell
+    const brassFilter = ctx.createBiquadFilter();
+    brassFilter.type = 'lowpass';
+    brassFilter.Q.setValueAtTime(1.1, t);
+    brassFilter.frequency.setValueAtTime(320, t);
+    brassFilter.frequency.exponentialRampToValueAtTime(1750, t + 0.42);
+    brassFilter.frequency.exponentialRampToValueAtTime(480, t + 1.32);
+
+    const brassGain = ctx.createGain();
+    brassGain.gain.setValueAtTime(0.001, t);
+    brassGain.gain.linearRampToValueAtTime(0.24, t + 0.26);
+    brassGain.gain.exponentialRampToValueAtTime(0.001, t + 1.35);
+
+    brassFilter.connect(brassGain);
+    if (this.sfxGain) brassGain.connect(this.sfxGain);
+
+    for (const freq of [65.41, 98.0, 130.81, 196.0]) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq, t);
+      osc.connect(brassFilter);
+      osc.start(t);
+      osc.stop(t + 1.38);
+    }
+  }
+
+  public playRoundIntro(): void {
+    const ctx = this.readySfxContext();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    // Sweeping air crane whoosh
+    this.noiseBurst(ctx, t, 0.42, 260, 'bandpass', 0.22, 1900);
+    this.tone(ctx, t, 'sine', 180, 520, 0.32, 0.12);
+    // Heroic toy-box fanfare chord
+    const notes = [261.63, 329.63, 392.0, 523.25];
+    for (let i = 0; i < notes.length; i++) {
+      const onset = t + 0.14 + i * 0.055;
+      this.tone(ctx, onset, 'triangle', notes[i], notes[i] * 1.004, 0.38, 0.15);
+      this.tone(ctx, onset, 'sine', notes[i] * 2, notes[i] * 2, 0.26, 0.06);
+    }
+  }
+
+  public playFirework(): void {
+    const ctx = this.readySfxContext();
+    if (!ctx) return;
+    const now = performance.now();
+    if (now - this.lastFireworkMs < 180) return;
+    this.lastFireworkMs = now;
+
+    const t = ctx.currentTime;
+    this.tone(ctx, t, 'sine', 420, 1850, 0.28, 0.14);
+    this.noiseBurst(ctx, t, 0.26, 2800, 'bandpass', 0.1, 4600);
+
+    const popAt = t + 0.27;
+    this.tone(ctx, popAt, 'sine', 150, 48, 0.22, 0.24);
+    this.noiseBurst(ctx, popAt, 0.18, 2200, 'lowpass', 0.24, 650);
+    const sparkleFreqs = [1320, 1760, 2110, 2640, 1980, 2960];
+    for (let i = 0; i < sparkleFreqs.length; i++) {
+      const st = popAt + 0.03 + i * 0.045;
+      this.tone(ctx, st, 'triangle', sparkleFreqs[i], sparkleFreqs[i] * 0.72, 0.09, 0.075);
+      this.noiseBurst(ctx, st, 0.055, 4200, 'highpass', 0.09, 2600);
+    }
+  }
+
+  public playLightningCrack(): void {
+    const ctx = this.readySfxContext();
+    if (!ctx) return;
+    const now = performance.now();
+    if (now - this.lastLightningMs < 140) return;
+    this.lastLightningMs = now;
+
+    const t = ctx.currentTime;
+    this.noiseBurst(ctx, t, 0.09, 3600, 'highpass', 0.34, 1400);
+    this.tone(ctx, t, 'sawtooth', 1650, 210, 0.11, 0.19);
+    this.tone(ctx, t + 0.025, 'square', 980, 150, 0.09, 0.11);
+    this.noiseBurst(ctx, t + 0.04, 0.56, 320, 'lowpass', 0.28, 70);
+    this.tone(ctx, t + 0.03, 'sine', 96, 34, 0.45, 0.24);
   }
 
   public playAnimalVoice(animal: AnimalId): void {
@@ -470,6 +580,8 @@ export class SoundManager {
       this.ctx = null;
     }
     this.masterGain = null;
+    this.slowMoFilter = null;
+    this.slowMoActive = false;
     this.sfxGain = null;
     this.bgmGain = null;
     this.noiseBuffer = null;
@@ -495,6 +607,10 @@ export class SoundManager {
       compressor.release.setValueAtTime(0.18, ctx.currentTime);
 
       const master = ctx.createGain();
+      const slowMoFilter = ctx.createBiquadFilter();
+      slowMoFilter.type = 'lowpass';
+      slowMoFilter.Q.setValueAtTime(0.85, ctx.currentTime);
+      slowMoFilter.frequency.setValueAtTime(this.slowMoActive ? 520 : 20000, ctx.currentTime);
       const sfx = ctx.createGain();
       const bgm = ctx.createGain();
 
@@ -505,10 +621,12 @@ export class SoundManager {
       sfx.connect(compressor);
       bgm.connect(compressor);
       compressor.connect(master);
-      master.connect(ctx.destination);
+      master.connect(slowMoFilter);
+      slowMoFilter.connect(ctx.destination);
 
       this.ctx = ctx;
       this.masterGain = master;
+      this.slowMoFilter = slowMoFilter;
       this.sfxGain = sfx;
       this.bgmGain = bgm;
       this.noiseBuffer = this.createNoiseBuffer(ctx);

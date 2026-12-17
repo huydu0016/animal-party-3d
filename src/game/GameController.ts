@@ -173,6 +173,8 @@ export class GameController {
   private lastHighlightFighterId: string | null = null;
   private replayPlayedForMatch = false;
   private replayPendingEndSnapshot: GameSnapshot | null = null;
+  private lastCinemaRoundKey: string | null = null;
+  private lastBlackholePhase: string | null = null;
 
   private rafId = 0;
   private lastFrameMs = 0;
@@ -1068,6 +1070,8 @@ export class GameController {
       this.matchOutcomeRecorded = false;
       this.matchLocalKos = 0;
       this.polaroidDataUrl = null;
+      this.lastCinemaRoundKey = null;
+      this.lastBlackholePhase = null;
       this.clearMapVoteTimer();
       this.mapVoteWinnerHandled = null;
       this.resetReplayState();
@@ -1078,6 +1082,7 @@ export class GameController {
       this.replayPendingEndSnapshot = snapshot;
       this.latestSnapshot = snapshot;
       this.lastPhase = snapshot.phase;
+      this.sound.setSlowMoAudio(true);
       return;
     }
 
@@ -1101,6 +1106,7 @@ export class GameController {
 
     const isUrgent = snapshot.phase === 'playing' && snapshot.roundTimer <= 15;
     this.sound.setUrgentBgm(isUrgent);
+    this.handleCinemaEffects(snapshot);
 
     if (snapshot.events.length > 0) {
       this.scene.handleEvents(snapshot.events);
@@ -1127,6 +1133,7 @@ export class GameController {
     }
 
     if (snapshot.phase === 'match_end' && this.lastPhase !== 'match_end') {
+      this.sound.playTrailerBoom();
       this.recordProgressionOnMatchEnd(snapshot);
       if (
         !this.replayPlayedForMatch &&
@@ -1209,13 +1216,110 @@ export class GameController {
   }
 
   private enterPodiumPhase(snapshot: GameSnapshot): void {
+    this.sound.setSlowMoAudio(false);
     this.scene.setModePodium(snapshot);
     this.sound.setAmbientMap(null);
     this.sound.setUrgentBgm(false);
+    this.sound.playFirework();
+    window.setTimeout(() => {
+      if (!this.disposed && this.screen === 'match' && this.latestSnapshot?.phase === 'match_end') {
+        this.sound.playFirework();
+      }
+    }, 480);
+    const winner = snapshot.winnerId
+      ? snapshot.fighters.find((f) => f.id === snapshot.winnerId)
+      : undefined;
+    this.triggerSceneCelebration(this.parseHexColor(winner?.color, 0xffd426));
     this.input.setInMatch(false);
     if (this.localClient) {
       this.ui.showSoloPause(false, this.botDifficulty);
     }
+  }
+
+  private handleCinemaEffects(snapshot: GameSnapshot): void {
+    const slowMoActive =
+      this.replayActive ||
+      (snapshot.phase !== 'match_end' && (snapshot.slowMoTimer ?? 0) > 0.05);
+    this.sound.setSlowMoAudio(slowMoActive);
+
+    if (snapshot.phase === 'playing' && !snapshot.isReplay) {
+      const roundKey = `${snapshot.map}|${snapshot.round}`;
+      if (this.lastCinemaRoundKey !== roundKey) {
+        this.lastCinemaRoundKey = roundKey;
+        this.sound.playRoundIntro();
+      }
+    }
+
+    if (snapshot.hazard?.map === 'blackhole') {
+      if (snapshot.hazard.phase === 'sucking' && this.lastBlackholePhase !== 'sucking') {
+        this.sound.playTrailerBoom();
+      }
+      this.lastBlackholePhase = snapshot.hazard.phase;
+    } else {
+      this.lastBlackholePhase = null;
+    }
+
+    if (snapshot.events.length === 0) return;
+
+    const aliveCount = snapshot.fighters.filter((f) => f.alive).length;
+    for (const ev of snapshot.events) {
+      switch (ev.type) {
+        case 'matchEnd':
+          this.sound.playTrailerBoom();
+          this.triggerSceneCelebration(this.resolveEventColor(snapshot, ev.actorId, 0xffd426));
+          break;
+        case 'roundEnd':
+          this.triggerSceneCelebration(this.resolveEventColor(snapshot, ev.actorId, 0x38bdf8));
+          break;
+        case 'goal':
+          this.sound.playFirework();
+          this.triggerSceneCelebration(this.resolveEventColor(snapshot, ev.actorId, 0x38bdf8));
+          break;
+        case 'candyScore':
+          this.sound.playFirework();
+          this.triggerSceneCelebration(this.resolveEventColor(snapshot, ev.actorId, 0xf472b6));
+          break;
+        case 'explosion':
+          this.sound.playTrailerBoom();
+          break;
+        case 'ko':
+          if ((snapshot.slowMoTimer ?? 0) > 0.05 || aliveCount <= 1) {
+            this.sound.playTrailerBoom();
+          }
+          break;
+        case 'shock':
+        case 'parry':
+        case 'clash':
+          this.sound.playLightningCrack();
+          break;
+        default:
+          break;
+      }
+    }
+  }
+
+  private resolveEventColor(snapshot: GameSnapshot, actorId?: string, fallback = 0xffd426): number {
+    if (!actorId) return fallback;
+    const fighter = snapshot.fighters.find((f) => f.id === actorId);
+    if (!fighter) return fallback;
+    if (fighter.team === 'red') return 0xff5252;
+    if (fighter.team === 'blue') return 0x38bdf8;
+    return this.parseHexColor(fighter.color, fallback);
+  }
+
+  private parseHexColor(color?: string, fallback = 0xffd426): number {
+    if (!color) return fallback;
+    const clean = color.trim().replace(/^#/, '');
+    if (!/^[0-9a-fA-F]{6}$/.test(clean)) return fallback;
+    const parsed = Number.parseInt(clean, 16);
+    return Number.isFinite(parsed) ? parsed : fallback;
+  }
+
+  private triggerSceneCelebration(colorHex?: number): void {
+    const sceneWithCelebration = this.scene as SceneManager & {
+      triggerArenaCelebration?: (colorHex?: number) => void;
+    };
+    sceneWithCelebration.triggerArenaCelebration?.(colorHex);
   }
 
   private publishMatchSnapshotToUI(snapshot: GameSnapshot): void {
@@ -1274,6 +1378,7 @@ export class GameController {
       this.ui.showSoloPause(false, this.botDifficulty);
     }
     this.sound.playReplayWhoosh();
+    this.sound.setSlowMoAudio(true);
     this.ui.showReplayBanner(true, 0.45);
   }
 
@@ -1307,6 +1412,7 @@ export class GameController {
   private finishReplayAndEnterPodium(): void {
     if (!this.replayActive) return;
     this.replayActive = false;
+    this.sound.setSlowMoAudio(false);
     this.replayFrames = [];
     this.ui.showReplayBanner(false);
     const endSnap = this.replayPendingEndSnapshot;
@@ -1898,8 +2004,11 @@ export class GameController {
     this.input.setInMatch(false);
     this.sound.setAmbientMap(null);
     this.sound.setUrgentBgm(false);
+    this.sound.setSlowMoAudio(false);
     this.activeMap = null;
     this.lastPhase = null;
+    this.lastCinemaRoundKey = null;
+    this.lastBlackholePhase = null;
     this.latestSnapshot = null;
     this.matchOutcomeRecorded = false;
     this.matchLocalKos = 0;
@@ -1941,6 +2050,9 @@ export class GameController {
   private cleanupSession(): void {
     this.sound.setAmbientMap(null);
     this.sound.setUrgentBgm(false);
+    this.sound.setSlowMoAudio(false);
+    this.lastCinemaRoundKey = null;
+    this.lastBlackholePhase = null;
     this.clearMapVoteTimer();
     this.mapVoteWinnerHandled = null;
     this.feedRateLimitMs.clear();
@@ -2369,10 +2481,21 @@ export class GameController {
     try {
       const saved = window.localStorage?.getItem('ap_quality');
       if (saved === 'smooth') return 'smooth';
+      if (saved === 'high') return 'high';
       if (saved === 'ultra') return 'ultra';
-      return 'high';
+      if (typeof window !== 'undefined') {
+        const isCoarsePointer =
+          window.matchMedia?.('(hover: none) and (pointer: coarse)')?.matches ||
+          window.matchMedia?.('(pointer: coarse)')?.matches;
+        const isTouchNarrow =
+          window.innerWidth <= 1024 && (isCoarsePointer || (navigator?.maxTouchPoints ?? 0) > 0);
+        if (isCoarsePointer && isTouchNarrow) {
+          return 'high';
+        }
+      }
+      return 'ultra';
     } catch {
-      return 'high';
+      return 'ultra';
     }
   }
 

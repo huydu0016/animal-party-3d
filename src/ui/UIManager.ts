@@ -310,6 +310,9 @@ export class UIManager {
   private timerValueEl: HTMLElement | null = null;
   private teamScoreEl: HTMLElement | null = null;
   private photoFinishEl: HTMLElement | null = null;
+  private matchPointBadgeEl: HTMLElement | null = null;
+  private broadcastCardEl: HTMLElement | null = null;
+  private broadcastTimerId: number | null = null;
   private chaosBannerEl: HTMLElement | null = null;
   private kothBarEl: HTMLElement | null = null;
   private spectatorBannerEl: HTMLElement | null = null;
@@ -335,6 +338,8 @@ export class UIManager {
   private lastTimerUrgent = false;
   private lastTeamScoreKey = '';
   private lastPhotoFinishActive = false;
+  private lastMatchPointActive = false;
+  private lastBroadcastRoundKey = '';
   private lastChaosKey = '';
   private lastCombatKey = '';
   private lastKothKey = '';
@@ -1042,6 +1047,8 @@ export class UIManager {
     this.lastTimerUrgent = false;
     this.lastTeamScoreKey = '';
     this.lastPhotoFinishActive = false;
+    this.lastMatchPointActive = false;
+    this.lastBroadcastRoundKey = '';
     this.lastChaosKey = '';
     this.lastCombatKey = '';
     this.lastKothKey = '';
@@ -1138,10 +1145,22 @@ export class UIManager {
     spectatorBanner.append(specHint, specItemsRow);
     this.spectatorBannerEl = spectatorBanner;
 
+    const matchPointBadge = document.createElement('div');
+    matchPointBadge.className = 'ap-matchpoint-badge ap-hidden';
+    matchPointBadge.textContent = '🔥 HIỆP QUYẾT ĐỊNH!';
+    this.matchPointBadgeEl = matchPointBadge;
+
     const hazardBanner = document.createElement('div');
     hazardBanner.className = 'ap-hazard-banner ap-hidden';
     this.hazardBannerEl = hazardBanner;
-    centerTop.append(timerRow, chaosBanner, kothBar, spectatorBanner, hazardBanner);
+    centerTop.append(
+      timerRow,
+      matchPointBadge,
+      chaosBanner,
+      kothBar,
+      spectatorBanner,
+      hazardBanner
+    );
 
     const topRight = document.createElement('div');
     topRight.className = 'ap-top-right';
@@ -1351,6 +1370,10 @@ export class UIManager {
     this.replayBannerEl = replayBanner;
     this.replayTextEl = replayText;
 
+    const broadcastCard = document.createElement('div');
+    broadcastCard.className = 'ap-broadcast-card ap-hidden';
+    this.broadcastCardEl = broadcastCard;
+
     const dojoPalette = this.buildDojoPalette();
     this.dojoPaletteEl = dojoPalette;
     this.dojoVisibleForMode = false;
@@ -1362,6 +1385,7 @@ export class UIManager {
       touchOverlay,
       dojoPalette,
       replayBanner,
+      broadcastCard,
       roundEnd,
       matchEnd
     );
@@ -1486,6 +1510,37 @@ export class UIManager {
     if (this.photoFinishEl && photoActive !== this.lastPhotoFinishActive) {
       this.lastPhotoFinishActive = photoActive;
       this.photoFinishEl.classList.toggle('ap-hidden', !photoActive);
+    }
+
+    const hasMatchPoint =
+      snapshot.phase === 'playing' &&
+      !snapshot.isReplay &&
+      snapshot.gameMode !== 'dojo' &&
+      snapshot.targetScore > 1 &&
+      (isTeamMode && snapshot.teamScores
+        ? snapshot.teamScores.red >= snapshot.targetScore - 1 ||
+          snapshot.teamScores.blue >= snapshot.targetScore - 1
+        : snapshot.fighters.some((f) => f.score >= snapshot.targetScore - 1));
+    if (this.matchPointBadgeEl && hasMatchPoint !== this.lastMatchPointActive) {
+      this.lastMatchPointActive = hasMatchPoint;
+      this.matchPointBadgeEl.classList.toggle('ap-hidden', !hasMatchPoint);
+    }
+
+    if (this.broadcastCardEl) {
+      if (snapshot.phase === 'playing' && !snapshot.isReplay) {
+        const bKey = `${snapshot.map}|${snapshot.round}`;
+        if (bKey !== this.lastBroadcastRoundKey) {
+          this.lastBroadcastRoundKey = bKey;
+          this.triggerBroadcastCard(snapshot.round, snapshot.map);
+        }
+      } else if (snapshot.phase === 'round_end' || snapshot.phase === 'match_end') {
+        if (this.broadcastTimerId !== null) {
+          window.clearTimeout(this.broadcastTimerId);
+          this.broadcastTimerId = null;
+        }
+        this.broadcastCardEl.classList.add('ap-hidden');
+        this.broadcastCardEl.classList.remove('is-active');
+      }
     }
 
     if (this.chaosBannerEl) {
@@ -4068,7 +4123,31 @@ export class UIManager {
     }
   }
 
+  private triggerBroadcastCard(round: number, map: MapId): void {
+    if (!this.broadcastCardEl) return;
+    if (this.broadcastTimerId !== null) {
+      window.clearTimeout(this.broadcastTimerId);
+      this.broadcastTimerId = null;
+    }
+    const mapName = MAPS[map]?.name ?? map;
+    this.broadcastCardEl.textContent = `🎬 HIỆP ${round} · ${mapName}`;
+    this.broadcastCardEl.classList.remove('ap-hidden', 'is-active');
+    void this.broadcastCardEl.offsetWidth;
+    this.broadcastCardEl.classList.add('is-active');
+    this.broadcastTimerId = window.setTimeout(() => {
+      this.broadcastTimerId = null;
+      if (this.broadcastCardEl) {
+        this.broadcastCardEl.classList.remove('is-active');
+        this.broadcastCardEl.classList.add('ap-hidden');
+      }
+    }, 1600);
+  }
+
   private clearMatchRefs(): void {
+    if (this.broadcastTimerId !== null) {
+      window.clearTimeout(this.broadcastTimerId);
+      this.broadcastTimerId = null;
+    }
     this.menuRoomCodeInput = null;
     this.menuRewardsBtn = null;
     this.menuMuteBtn = null;
@@ -4090,6 +4169,8 @@ export class UIManager {
     this.timerValueEl = null;
     this.teamScoreEl = null;
     this.photoFinishEl = null;
+    this.matchPointBadgeEl = null;
+    this.broadcastCardEl = null;
     this.chaosBannerEl = null;
     this.kothBarEl = null;
     this.spectatorBannerEl = null;
@@ -4114,6 +4195,8 @@ export class UIManager {
     this.lastTimerUrgent = false;
     this.lastTeamScoreKey = '';
     this.lastPhotoFinishActive = false;
+    this.lastMatchPointActive = false;
+    this.lastBroadcastRoundKey = '';
     this.lastChaosKey = '';
     this.lastCombatKey = '';
     this.lastKothKey = '';

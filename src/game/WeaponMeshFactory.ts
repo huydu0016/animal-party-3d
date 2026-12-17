@@ -1101,9 +1101,9 @@ export function createWeaponModel(type: WeaponType): {
         clearcoatRoughness: 0.22,
       });
       const brassMat = new THREE.MeshStandardMaterial({
-        color: 0xf2bf49,
-        roughness: 0.24,
-        metalness: 0.86,
+        color: 0xf4c44e,
+        roughness: 0.18,
+        metalness: 0.9,
       });
       const creamMat = new THREE.MeshStandardMaterial({
         color: 0xfff6e5,
@@ -1321,9 +1321,9 @@ export function createWeaponModel(type: WeaponType): {
         metalness: 0.1,
       });
       const chromeMat = new THREE.MeshStandardMaterial({
-        color: 0xc8d6e5,
-        roughness: 0.2,
-        metalness: 0.88,
+        color: 0xd8e4f0,
+        roughness: 0.16,
+        metalness: 0.92,
       });
       const gripMat = new THREE.MeshStandardMaterial({
         color: 0x1d3557,
@@ -1331,13 +1331,13 @@ export function createWeaponModel(type: WeaponType): {
         metalness: 0.1,
       });
       const cryoCoreMat = new THREE.MeshPhysicalMaterial({
-        color: 0x72efdd,
-        emissive: 0x00b4d8,
-        emissiveIntensity: 0.92,
-        roughness: 0.1,
+        color: 0x7cf5ff,
+        emissive: 0x00ccf5,
+        emissiveIntensity: 1.08,
+        roughness: 0.08,
         clearcoat: 1.0,
         transparent: true,
-        opacity: 0.86,
+        opacity: 0.9,
       });
 
       // Ergonomic grip
@@ -1388,6 +1388,10 @@ export function createWeaponModel(type: WeaponType): {
       canisterCap.rotation.x = Math.PI / 2;
       canisterCap.position.set(0, -0.02, 0.36);
       group.add(canisterCap);
+
+      const muzzleIceGlow = new THREE.Mesh(new THREE.TorusGeometry(0.062, 0.014, 8, 16), cryoCoreMat);
+      muzzleIceGlow.position.set(0, 0.08, 0.59);
+      group.add(muzzleIceGlow);
       break;
     }
 
@@ -1411,11 +1415,14 @@ export function createWeaponModel(type: WeaponType): {
       });
       const chromeMat = new THREE.MeshStandardMaterial({
         color: 0xdbe4ee,
-        roughness: 0.18,
+        roughness: 0.16,
         metalness: 0.92,
       });
-      const arcMat = new THREE.MeshBasicMaterial({
-        color: 0x38e8ff,
+      const arcMat = new THREE.MeshStandardMaterial({
+        color: 0x7af5ff,
+        emissive: 0x22d3ee,
+        emissiveIntensity: 1.18,
+        roughness: 0.14,
       });
 
       // Tactical handle
@@ -2742,7 +2749,12 @@ export function createProjectileVisual(p: ProjectileSnapshot): ProjectileVisual 
         bumpScale: 0.012,
         roughness: 0.84,
       });
-      const sparkMat = new THREE.MeshBasicMaterial({ color: 0xffd166 });
+      const sparkMat = new THREE.MeshStandardMaterial({
+        color: 0xffe478,
+        emissive: 0xffa62b,
+        emissiveIntensity: 1.12,
+        roughness: 0.2,
+      });
 
       const sphere = new THREE.Mesh(new THREE.SphereGeometry(0.22, 18, 14), ironMat);
       sphere.castShadow = true;
@@ -3038,12 +3050,12 @@ export function createCandyVisual(candy: CandySnapshot): CandyVisual {
       metalness: 0.06,
     });
     const goldGlazeMat = new THREE.MeshPhysicalMaterial({
-      color: 0xffd15c,
+      color: 0xffd45e,
       emissive: 0xd97706,
-      emissiveIntensity: 0.36,
-      roughness: 0.18,
-      metalness: 0.32,
-      clearcoat: 0.9,
+      emissiveIntensity: 0.44,
+      roughness: 0.14,
+      metalness: 0.52,
+      clearcoat: 1.0,
     });
     const creamMat = new THREE.MeshStandardMaterial({
       color: 0xfffbeb,
