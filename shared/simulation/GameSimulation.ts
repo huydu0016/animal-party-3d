@@ -152,6 +152,9 @@ interface FighterState {
   attackCooldown: number;
   knockbackTimer: number;
   jumpBufferTimer: number;
+  punchBufferTimer: number;
+  grabBufferTimer: number;
+  dodgeBufferTimer: number;
   attackHitIds: Set<string>;
   swingConsumedDurability: boolean;
   comboStep: 0 | 1 | 2 | 3;
@@ -173,6 +176,7 @@ interface FighterState {
   nunchuckComboTimer: number;
   fallScreamCd: number;
   fogCoughCd: number;
+  hearthWarmCd: number;
   respawnTimer: number;
   ultCharge: number;
   ultActiveTimer: number;
@@ -292,6 +296,11 @@ interface FighterMatchStats {
   blackholeSurvived: number;
   candyScored: number;
   usedWeapon: boolean;
+  cratesBroken: number;
+  freezes: number;
+  ultsUsed: number;
+  maxCombo: number;
+  bossDefeated: boolean;
 }
 
 interface SpectatorQueueMember {
@@ -305,6 +314,13 @@ interface SpectatorQueueMember {
 
 const BALL_RADIUS = 1.15;
 const PUCK_RADIUS = 0.55;
+const GROUND_RAY_OFFSETS: ReadonlyArray<readonly [number, number]> = [
+  [0, 0],
+  [0.26, 0],
+  [-0.26, 0],
+  [0, 0.26],
+  [0, -0.26],
+];
 
 export class GameSimulation {
   private config: MatchConfig;
@@ -362,6 +378,8 @@ export class GameSimulation {
   private ballContactArena: CANNON.ContactMaterial | null = null;
   private ballContactFighter: CANNON.ContactMaterial | null = null;
   private crateContactArena: CANNON.ContactMaterial | null = null;
+  private fighterContactMaterial: CANNON.ContactMaterial;
+  private spawnGraceTimer = 0;
   private ballSpinX = 0;
   private ballSpinZ = 0;
   private ballLastTouchId: string | null = null;
@@ -396,6 +414,8 @@ export class GameSimulation {
   private rayResult = new CANNON.RaycastResult();
   private rayFrom = new CANNON.Vec3();
   private rayTo = new CANNON.Vec3();
+  private scratchForce = new CANNON.Vec3();
+  private scratchImpulse = new CANNON.Vec3();
 
   constructor(config: MatchConfig) {
     this.config = this.cloneConfig(config);
@@ -415,14 +435,17 @@ export class GameSimulation {
     this.ballMaterial = new CANNON.Material('ball');
     this.crateMaterial = new CANNON.Material('crate');
 
-    this.world.addContactMaterial(
-      new CANNON.ContactMaterial(this.fighterMaterial, this.fighterMaterial, {
+    this.fighterContactMaterial = new CANNON.ContactMaterial(
+      this.fighterMaterial,
+      this.fighterMaterial,
+      {
         friction: 0.25,
         restitution: 0.45,
         contactEquationStiffness: 1e7,
         contactEquationRelaxation: 3,
-      }),
+      },
     );
+    this.world.addContactMaterial(this.fighterContactMaterial);
 
     this.startMapOffset = Math.floor(Math.random() * MAP_IDS.length);
     this.initRound(true);
@@ -562,6 +585,11 @@ export class GameSimulation {
         blackholeSurvived: 0,
         candyScored: 0,
         usedWeapon: false,
+        cratesBroken: 0,
+        freezes: 0,
+        ultsUsed: 0,
+        maxCombo: 0,
+        bossDefeated: false,
       };
       this.matchStats.set(id, stats);
     }
@@ -712,6 +740,11 @@ export class GameSimulation {
       const bMeta = BOSSES[bId];
       const by = bId === 'magma_rex' ? 0.9 : bId === 'kraken' ? 0.4 : 0.6;
       const bz = bId === 'kraken' ? 0.5 : 0;
+      const activeCount = this.config.roster.filter((r) => !r.isSpectatorQueue).length;
+      const scaledBossHp =
+        activeCount > 4
+          ? Math.round(bMeta.maxHp * (1 + 0.16 * (activeCount - 4)))
+          : bMeta.maxHp;
       this.bossState = {
         id: bId,
         name: bMeta.name,
@@ -719,8 +752,8 @@ export class GameSimulation {
         y: by,
         z: bz,
         facing: 0,
-        hp: bMeta.maxHp,
-        maxHp: bMeta.maxHp,
+        hp: scaledBossHp,
+        maxHp: scaledBossHp,
         phase: 1,
         action: 'idle',
         actionTimer: 2.0,
@@ -888,8 +921,8 @@ export class GameSimulation {
       this.currentMap === 'custom' ? this.arena.getCustomSpawnPoints?.() : undefined;
     const spawnPoints =
       customSpawns && customSpawns.length > 0 ? customSpawns : mapMeta.spawnPoints;
-    const redSpawnSlots = [0, 2, 4, 1, 3, 5];
-    const blueSpawnSlots = [1, 3, 5, 0, 2, 4];
+    const redSpawnSlots = [0, 2, 4, 6, 8, 1, 3, 5, 7, 9];
+    const blueSpawnSlots = [1, 3, 5, 7, 9, 0, 2, 4, 6, 8];
     let redAssigned = 0;
     let blueAssigned = 0;
     let redTeamCount = workingRoster.filter((r) => r.team === 'red').length;
@@ -919,7 +952,8 @@ export class GameSimulation {
         isTeamMode &&
         (this.currentMap === 'stadium' ||
           this.currentMap === 'candy_factory' ||
-          this.currentMap === 'ice_rink')
+          this.currentMap === 'ice_rink' ||
+          this.currentMap === 'pirate')
       ) {
         if (team === 'red') {
           spawnIdx = redSpawnSlots[redAssigned % redSpawnSlots.length];
@@ -1074,6 +1108,9 @@ export class GameSimulation {
         attackCooldown: 0,
         knockbackTimer: 0,
         jumpBufferTimer: 0,
+        punchBufferTimer: 0,
+        grabBufferTimer: 0,
+        dodgeBufferTimer: 0,
         attackHitIds: new Set<string>(),
         swingConsumedDurability: false,
         comboStep: 0,
@@ -1095,6 +1132,7 @@ export class GameSimulation {
         nunchuckComboTimer: 0,
         fallScreamCd: 0,
         fogCoughCd: 0,
+        hearthWarmCd: 0,
         respawnTimer: 0,
         ultCharge: 0,
         ultActiveTimer: 0,
@@ -1110,6 +1148,10 @@ export class GameSimulation {
       this.fighters.push(fighter);
       this.fighterMap.set(fighter.id, fighter);
     });
+
+    this.spawnGraceTimer = 0.85;
+    this.fighterContactMaterial.restitution = 0.02;
+    this.fighterContactMaterial.contactEquationStiffness = 1e6;
 
     const roundLabel =
       this.effectiveGameMode === 'party_cup'
@@ -1246,6 +1288,13 @@ export class GameSimulation {
     // Playing phase
     this.roundTimer = Math.max(0, this.roundTimer - dt);
     const suddenDeath = this.roundTimer <= 0;
+    if (this.spawnGraceTimer > 0) {
+      this.spawnGraceTimer = Math.max(0, this.spawnGraceTimer - dt);
+      if (this.spawnGraceTimer <= 0) {
+        this.fighterContactMaterial.restitution = 0.45;
+        this.fighterContactMaterial.contactEquationStiffness = 1e7;
+      }
+    }
 
     this.blackholePullEventCd = Math.max(0, this.blackholePullEventCd - dt);
     this.leafBlowerGustCd = Math.max(0, this.leafBlowerGustCd - dt);
@@ -1264,27 +1313,30 @@ export class GameSimulation {
       }
     }
     this.prevBlackholePhase = bhPhase;
-    const hazardForces = this.arena.getFighterHazardForces?.(
-      this.fighters.map((f) => ({
-        id: f.id,
-        x: f.body.position.x,
-        y: f.body.position.y,
-        z: f.body.position.z,
-        alive: f.alive,
-        knockedOut: f.action === 'ko',
-      })),
-    );
+    const hazardForces = this.arena.getFighterHazardForces
+      ? this.arena.getFighterHazardForces(
+          this.fighters.map((f) => ({
+            id: f.id,
+            x: f.body.position.x,
+            y: f.body.position.y,
+            z: f.body.position.z,
+            alive: f.alive && f.action !== 'downed',
+            knockedOut: f.action === 'ko',
+          })),
+        )
+      : undefined;
     if (hazardForces && hazardForces.length > 0) {
       for (const hf of hazardForces) {
         const target = this.fighterMap.get(hf.id);
-        if (!target || !target.alive) continue;
+        if (!target || !target.alive || target.action === 'downed') continue;
         this.releaseGrab(target);
         target.ledgeGrabbing = false;
         if (!target.body.world) {
           this.world.addBody(target.body);
         }
         target.hp = Math.max(0, target.hp - hf.damage);
-        target.body.applyImpulse(new CANNON.Vec3(hf.impulseX, hf.impulseY, hf.impulseZ));
+        this.scratchImpulse.set(hf.impulseX, hf.impulseY, hf.impulseZ);
+        target.body.applyImpulse(this.scratchImpulse);
         target.knockbackTimer = 0.35;
         target.body.wakeUp();
         if (target.hp <= 0 && target.action !== 'ko') {
@@ -1302,17 +1354,21 @@ export class GameSimulation {
       }
     }
 
-    const tileBreakEvents = this.arena.stepDestructibleFloor?.(
-      this.fighters.map((f) => ({
-        id: f.id,
-        x: f.body.position.x,
-        y: f.body.position.y,
-        z: f.body.position.z,
-        alive: f.alive && f.action !== 'downed',
-        knockedOut: f.action === 'ko',
-      })),
-      dt,
-    );
+    this.updateNorthPoleMechanics(dt);
+
+    const tileBreakEvents = this.arena.stepDestructibleFloor
+      ? this.arena.stepDestructibleFloor(
+          this.fighters.map((f) => ({
+            id: f.id,
+            x: f.body.position.x,
+            y: f.body.position.y,
+            z: f.body.position.z,
+            alive: f.alive && f.action !== 'downed',
+            knockedOut: f.action === 'ko',
+          })),
+          dt,
+        )
+      : undefined;
     if (tileBreakEvents && tileBreakEvents.length > 0) {
       for (const te of tileBreakEvents) {
         this.emitEvent(te.type, te.x, te.y, te.z, { text: te.text, intensity: 1.05 });
@@ -1325,7 +1381,7 @@ export class GameSimulation {
 
     // Update bot AI inputs (skip full snapshot build when zero bots are alive)
     if (this.fighters.some((f) => f.isBot && f.alive)) {
-      const snapshotBefore = this.buildSnapshot([]);
+      const snapshotBefore = this.buildSnapshot([], true);
       for (const f of this.fighters) {
         if (f.isBot && f.alive) {
           const snap = snapshotBefore.fighters.find((s) => s.id === f.id);
@@ -1372,13 +1428,15 @@ export class GameSimulation {
     // Apply skywing lateral wind / pirate swell forces
     const wind = this.arena.getWindForce();
     if (wind.fx !== 0 || wind.fz !== 0) {
+      this.scratchForce.set(wind.fx, 0, wind.fz);
       for (const f of this.fighters) {
         if (!f.alive || f.grabbedById || f.ledgeGrabbing || !f.body.world) continue;
-        f.body.applyForce(new CANNON.Vec3(wind.fx, 0, wind.fz), f.body.position);
+        f.body.applyForce(this.scratchForce, f.body.position);
       }
+      this.scratchForce.set(wind.fx * 0.45, 0, wind.fz * 0.45);
       for (const w of this.weapons) {
         if (!w.holderId && !w.dropping && w.body.world) {
-          w.body.applyForce(new CANNON.Vec3(wind.fx * 0.45, 0, wind.fz * 0.45), w.body.position);
+          w.body.applyForce(this.scratchForce, w.body.position);
         }
       }
     }
@@ -1634,6 +1692,9 @@ export class GameSimulation {
     f.invulnTimer = Math.max(0, f.invulnTimer - dt);
     f.powerTimer = Math.max(0, f.powerTimer - dt);
     f.jumpBufferTimer = Math.max(0, f.jumpBufferTimer - dt);
+    f.punchBufferTimer = Math.max(0, f.punchBufferTimer - dt);
+    f.grabBufferTimer = Math.max(0, f.grabBufferTimer - dt);
+    f.dodgeBufferTimer = Math.max(0, f.dodgeBufferTimer - dt);
     f.comboWindowTimer = Math.max(0, f.comboWindowTimer - dt);
     f.ledgeCooldown = Math.max(0, f.ledgeCooldown - dt);
     f.dodgeTimer = Math.max(0, f.dodgeTimer - dt);
@@ -1643,6 +1704,7 @@ export class GameSimulation {
     f.stumbleTimer = Math.max(0, f.stumbleTimer - dt);
     f.fallScreamCd = Math.max(0, f.fallScreamCd - dt);
     f.fogCoughCd = Math.max(0, f.fogCoughCd - dt);
+    f.hearthWarmCd = Math.max(0, f.hearthWarmCd - dt);
     f.climbing = false;
     if (f.nunchuckComboTimer > 0) {
       f.nunchuckComboTimer = Math.max(0, f.nunchuckComboTimer - dt);
@@ -1691,12 +1753,12 @@ export class GameSimulation {
       this.addUltCharge(f, 1.5 * dt);
     }
 
-    if (input.jump && !prev.jump) {
-      f.jumpBufferTimer = 0.12;
-    }
-
     // Downed teammate state in Boss Raid
     if (f.action === 'downed') {
+      f.jumpBufferTimer = 0;
+      f.punchBufferTimer = 0;
+      f.grabBufferTimer = 0;
+      f.dodgeBufferTimer = 0;
       f.guarding = false;
       f.chargeTime = 0;
       f.chargeRatio = 0;
@@ -1755,6 +1817,10 @@ export class GameSimulation {
 
     // Check KO state
     if (f.action === 'ko') {
+      f.jumpBufferTimer = 0;
+      f.punchBufferTimer = 0;
+      f.grabBufferTimer = 0;
+      f.dodgeBufferTimer = 0;
       f.guarding = false;
       f.chargeTime = 0;
       f.chargeRatio = 0;
@@ -1795,6 +1861,10 @@ export class GameSimulation {
 
     // Frozen state: ice slide, locked attacks, mash jump to break out early
     if (f.frozenTimer > 0) {
+      f.jumpBufferTimer = 0;
+      f.punchBufferTimer = 0;
+      f.grabBufferTimer = 0;
+      f.dodgeBufferTimer = 0;
       f.guarding = false;
       f.chargeTime = 0;
       f.chargeRatio = 0;
@@ -1811,6 +1881,10 @@ export class GameSimulation {
 
     // Electric shock / Parry stagger state: jitter stun
     if (f.shockedTimer > 0) {
+      f.jumpBufferTimer = 0;
+      f.punchBufferTimer = 0;
+      f.grabBufferTimer = 0;
+      f.dodgeBufferTimer = 0;
       f.guarding = false;
       f.chargeTime = 0;
       f.chargeRatio = 0;
@@ -1823,16 +1897,28 @@ export class GameSimulation {
       return;
     }
 
+    // Record fresh action input buffers only when fighter is actionable (never during KO/downed/frozen/shocked mash)
+    if (input.jump && !prev.jump) {
+      f.jumpBufferTimer = 0.11;
+    }
+    if (input.punch && !prev.punch) {
+      f.punchBufferTimer = 0.12;
+    }
+    if (input.grab && !prev.grab) {
+      f.grabBufferTimer = 0.12;
+    }
+    if (input.dodge && !prev.dodge) {
+      f.dodgeBufferTimer = 0.12;
+    }
+
     // Ledge grab hold & climb
     if (f.ledgeGrabbing) {
       f.stamina = Math.max(0, f.stamina - 14 * dt);
       f.facing = Math.atan2(f.ledgeInX, f.ledgeInZ);
       f.action = 'ledge_grab';
       f.body.velocity.set(0, 0, 0);
-      f.body.applyForce(
-        new CANNON.Vec3(0, -this.world.gravity.y * PHYSICS.FIGHTER_MASS, 0),
-        f.body.position,
-      );
+      this.scratchForce.set(0, -this.world.gravity.y * PHYSICS.FIGHTER_MASS, 0);
+      f.body.applyForce(this.scratchForce, f.body.position);
 
       const inwardDot = input.moveX * f.ledgeInX + input.moveZ * f.ledgeInZ;
       if (f.jumpBufferTimer > 0 || (input.jump && inwardDot > 0.45)) {
@@ -1905,10 +1991,8 @@ export class GameSimulation {
           f.action = 'ledge_grab';
           f.facing = Math.atan2(f.ledgeInX, f.ledgeInZ);
           f.body.velocity.set(0, 0, 0);
-          f.body.applyForce(
-            new CANNON.Vec3(0, -this.world.gravity.y * PHYSICS.FIGHTER_MASS, 0),
-            f.body.position,
-          );
+          this.scratchForce.set(0, -this.world.gravity.y * PHYSICS.FIGHTER_MASS, 0);
+          f.body.applyForce(this.scratchForce, f.body.position);
           return;
         }
       }
@@ -2020,10 +2104,8 @@ export class GameSimulation {
           f.swimming = false;
         } else {
           // Buoyant waterline spring + counter-gravity
-          f.body.applyForce(
-            new CANNON.Vec3(0, -this.world.gravity.y * PHYSICS.FIGHTER_MASS, 0),
-            f.body.position,
-          );
+          this.scratchForce.set(0, -this.world.gravity.y * PHYSICS.FIGHTER_MASS, 0);
+          f.body.applyForce(this.scratchForce, f.body.position);
           const targetSwimY = waterY - 0.15;
           f.body.velocity.y += ((targetSwimY - pyPos) * 14 - f.body.velocity.y * 3.5) * dt;
           f.action = 'swim';
@@ -2082,7 +2164,7 @@ export class GameSimulation {
       f.swimming = false;
     }
 
-    if (!f.swimming && f.chillProgress > 0) {
+    if (!f.swimming && f.chillProgress > 0 && this.currentMap !== 'north_pole') {
       f.chillProgress = Math.max(0, f.chillProgress - dt * 0.45);
     }
 
@@ -2109,10 +2191,8 @@ export class GameSimulation {
         f.grounded = false;
         if (!isTurbo) f.stamina = Math.max(0, f.stamina - 14 * dt);
         this.checkTriggerExhaustion(f, isTurbo);
-        f.body.applyForce(
-          new CANNON.Vec3(0, -this.world.gravity.y * PHYSICS.FIGHTER_MASS, 0),
-          f.body.position,
-        );
+        this.scratchForce.set(0, -this.world.gravity.y * PHYSICS.FIGHTER_MASS, 0);
+        f.body.applyForce(this.scratchForce, f.body.position);
         f.body.velocity.y = 3.4;
         if (f.body.position.y >= climbWall.maxY - 0.12) {
           const dx = climbWall.x - f.body.position.x;
@@ -2143,10 +2223,11 @@ export class GameSimulation {
       f.exhausted = false;
     }
 
-    // Dodge roll trigger
+    // Dodge roll trigger (supports 120ms input buffer)
     if (
-      input.dodge &&
-      !prev.dodge &&
+      ((input.dodge && !prev.dodge) || f.dodgeBufferTimer > 0) &&
+      !f.guarding &&
+      f.action !== 'parry' &&
       f.dodgeCooldown <= 0 &&
       !f.exhausted &&
       !isCarrying &&
@@ -2157,6 +2238,7 @@ export class GameSimulation {
       f.action !== 'headbutt' &&
       (isTurbo || f.stamina >= 12)
     ) {
+      f.dodgeBufferTimer = 0;
       if (!isTurbo) f.stamina = Math.max(0, f.stamina - 12);
       const ddx = hasMove ? mx : Math.sin(f.facing);
       const ddz = hasMove ? mz : Math.cos(f.facing);
@@ -2264,7 +2346,7 @@ export class GameSimulation {
       f.ultActiveTimer > 0
         ? f.animal === 'fox'
           ? 1.55
-          : f.animal === 'penguin' || f.animal === 'pig'
+          : f.animal === 'penguin' || f.animal === 'pig' || f.animal === 'golden'
             ? 1.45
             : f.animal === 'corgi' || f.animal === 'cat' || f.animal === 'shiba' || f.animal === 'panda'
               ? 1.35
@@ -2286,12 +2368,18 @@ export class GameSimulation {
       if (hasMove) {
         const desiredVx = mx * maxMoveSpeed;
         const desiredVz = mz * maxMoveSpeed;
+        const curVx = f.body.velocity.x;
+        const curVz = f.body.velocity.z;
+        const curHSpeed = Math.hypot(curVx, curVz);
+        const oppDot = curHSpeed > 0.35 ? (mx * curVx + mz * curVz) / curHSpeed : 0;
+        const turnaroundMult = !isLowFrictionMap && oppDot < -0.2 ? 1.42 : 1.0;
         const accel =
           PHYSICS.MOVE_ACCEL *
+          turnaroundMult *
           (isTurbo ? 1.45 : 1.0) *
           (f.grounded ? (isLowFrictionMap ? 0.58 : 1.0) : 0.44);
-        const dvx = desiredVx - f.body.velocity.x;
-        const dvz = desiredVz - f.body.velocity.z;
+        const dvx = desiredVx - curVx;
+        const dvz = desiredVz - curVz;
         const dMag = Math.hypot(dvx, dvz);
         const maxStep = accel * dt;
         if (dMag > 1e-4) {
@@ -2396,21 +2484,29 @@ export class GameSimulation {
       }
     }
 
-    // Press/Hold grab when empty-handed or near weapon/crate/prop
-    if (input.grab) {
-      const grabbed = this.tryGrabOrPickup(f, !prev.grab);
-      if (grabbed) return;
+    // Press/Hold grab when empty-handed or near weapon/crate/prop (supports 120ms buffer + gentle auto-aim)
+    const grabBuffered = f.grabBufferTimer > 0;
+    if (input.grab || grabBuffered) {
+      if ((!prev.grab || grabBuffered) && !f.weaponId) {
+        this.applyMeleeAutoAim(f, hasMove, mx, mz);
+      }
+      const grabbed = this.tryGrabOrPickup(f, !prev.grab || grabBuffered);
+      if (grabbed) {
+        f.grabBufferTimer = 0;
+        return;
+      }
     }
 
     // Combat actions (edge triggered)
-    const fx = Math.sin(f.facing);
-    const fz = Math.cos(f.facing);
+    let fx = Math.sin(f.facing);
+    let fz = Math.cos(f.facing);
 
     const dropkickTrigger =
       (input.dropkick && !prev.dropkick) ||
       (!f.grounded && input.jump && input.punch && !prev.punch);
 
     if (dropkickTrigger && f.attackCooldown <= 0 && f.action !== 'dropkick' && f.action !== 'headbutt') {
+      f.punchBufferTimer = 0;
       f.chargeTime = 0;
       f.chargeRatio = 0;
       f.action = 'dropkick';
@@ -2430,6 +2526,9 @@ export class GameSimulation {
     }
 
     if (input.headbutt && !prev.headbutt && f.attackCooldown <= 0 && f.action !== 'dropkick' && f.action !== 'headbutt') {
+      this.applyMeleeAutoAim(f, hasMove, mx, mz);
+      fx = Math.sin(f.facing);
+      fz = Math.cos(f.facing);
       f.chargeTime = 0;
       f.chargeRatio = 0;
       f.action = 'headbutt';
@@ -2448,9 +2547,11 @@ export class GameSimulation {
       return;
     }
 
-    // Immediate non-chargeable specials/bombs on rising punch
-    if (input.punch && !prev.punch) {
+    // Immediate non-chargeable specials/bombs on rising or buffered punch
+    const freshOrBufferedSpecial = (input.punch && !prev.punch) || f.punchBufferTimer > 0;
+    if (freshOrBufferedSpecial && f.attackCooldown <= 0) {
       if (this.tryActivateInteractiveProp(f)) {
+        f.punchBufferTimer = 0;
         f.action = 'punch';
         f.actionTimer = 0.24;
         f.attackCooldown = 0.32;
@@ -2459,6 +2560,10 @@ export class GameSimulation {
       }
 
       if ((f.weaponType === 'bomb' || f.weaponType === 'sticky_bomb') && f.weaponId) {
+        f.punchBufferTimer = 0;
+        this.applyMeleeAutoAim(f, hasMove, mx, mz);
+        fx = Math.sin(f.facing);
+        fz = Math.cos(f.facing);
         if (f.weaponType === 'sticky_bomb') {
           this.fireSpecialWeapon(f, fx, fz);
         } else {
@@ -2476,10 +2581,13 @@ export class GameSimulation {
           f.weaponType === 'taser' ||
           f.weaponType === 'plunger' ||
           f.weaponType === 'banana') &&
-        f.attackCooldown <= 0 &&
         f.action !== 'dropkick' &&
         f.action !== 'headbutt'
       ) {
+        f.punchBufferTimer = 0;
+        this.applyMeleeAutoAim(f, hasMove, mx, mz);
+        fx = Math.sin(f.facing);
+        fz = Math.cos(f.facing);
         this.fireSpecialWeapon(f, fx, fz);
         return;
       }
@@ -2498,7 +2606,7 @@ export class GameSimulation {
       return;
     }
 
-    // Melee / Barehand: tap (<0.22s) fires normal crisp punch; hold (>=0.22s..1.05s) charges Heavy Smash!
+    // Melee / Barehand: tap (<0.22s) fires normal crisp punch; hold (>=0.22s..1.05s) charges Heavy Smash; supports 120ms buffer!
     const isMeleeCapable =
       !f.weaponType ||
       f.weaponType === 'pan' ||
@@ -2514,6 +2622,7 @@ export class GameSimulation {
       f.action !== 'headbutt'
     ) {
       if (input.punch && f.chargeTime < 1.35) {
+        f.punchBufferTimer = 0;
         f.chargeTime += dt;
         if (f.chargeTime >= 0.14) {
           f.action = 'charge';
@@ -2524,19 +2633,77 @@ export class GameSimulation {
         }
       }
 
-      if (f.chargeTime > 0 && (!input.punch || f.chargeTime >= 1.35)) {
+      const bufferedTap = !input.punch && f.punchBufferTimer > 0 && f.chargeTime === 0;
+      if (bufferedTap || (f.chargeTime > 0 && (!input.punch || f.chargeTime >= 1.35))) {
         const ratio =
           f.chargeTime >= 0.22
             ? Math.max(0, Math.min(1, (f.chargeTime - 0.22) / (1.05 - 0.22)))
             : 0;
+        f.punchBufferTimer = 0;
         f.chargeTime = 0;
         f.chargeRatio = 0;
+        this.applyMeleeAutoAim(f, hasMove, mx, mz);
+        fx = Math.sin(f.facing);
+        fz = Math.cos(f.facing);
         this.launchMeleePunch(f, fx, fz, input.sprint, ratio);
       }
     } else if (f.chargeTime > 0) {
       f.chargeTime = 0;
       f.chargeRatio = 0;
       if (f.action === 'charge') f.action = 'idle';
+    }
+  }
+
+  private applyMeleeAutoAim(
+    f: FighterState,
+    hasMove: boolean,
+    mx: number,
+    mz: number,
+  ): void {
+    const fx = Math.sin(f.facing);
+    const fz = Math.cos(f.facing);
+    if (hasMove && mx * fx + mz * fz < -0.25) {
+      return;
+    }
+    const maxCos = Math.cos((22 * Math.PI) / 180);
+    const px = f.body.position.x;
+    const py = f.body.position.y;
+    const pz = f.body.position.z;
+    let bestDist = Infinity;
+    let bestDx = 0;
+    let bestDz = 0;
+
+    for (const t of this.fighters) {
+      if (t.id === f.id || !t.alive || t.action === 'downed' || this.isFriendly(f, t)) continue;
+      const dx = t.body.position.x - px;
+      const dy = Math.abs(t.body.position.y - py);
+      const dz = t.body.position.z - pz;
+      const dist = Math.hypot(dx, dz);
+      if (dist < 0.08 || dist > 2.45 || dy > 1.8) continue;
+      const dot = (dx * fx + dz * fz) / dist;
+      if (dot >= maxCos && dist < bestDist) {
+        bestDist = dist;
+        bestDx = dx;
+        bestDz = dz;
+      }
+    }
+
+    if (this.bossState && this.bossState.hp > 0) {
+      const dx = this.bossState.x - px;
+      const dz = this.bossState.z - pz;
+      const dist = Math.hypot(dx, dz);
+      if (dist >= 0.1 && dist <= 3.6) {
+        const dot = (dx * fx + dz * fz) / dist;
+        if (dot >= maxCos && dist < bestDist) {
+          bestDist = dist;
+          bestDx = dx;
+          bestDz = dz;
+        }
+      }
+    }
+
+    if (bestDist < Infinity) {
+      f.facing = Math.atan2(bestDx, bestDz);
     }
   }
 
@@ -2637,7 +2804,23 @@ export class GameSimulation {
       if (!wasGrounded && f.preStepVy < -14.0) {
         f.stumbleTimer = Math.max(f.stumbleTimer, 0.55);
       }
-      if (this.arena.isOverSafeGround(f.body.position.x, f.body.position.z, 0.2)) {
+      const tiles = this.arena.getDestructibleTiles?.();
+      let onFragileTile = false;
+      if (tiles) {
+        for (let ti = 0; ti < tiles.length; ti++) {
+          const t = tiles[ti];
+          if (
+            !t.broken &&
+            t.maxHp <= 1 &&
+            Math.abs(f.body.position.x - t.x) <= t.wx * 0.5 + 0.1 &&
+            Math.abs(f.body.position.z - t.z) <= t.wz * 0.5 + 0.1
+          ) {
+            onFragileTile = true;
+            break;
+          }
+        }
+      }
+      if (!onFragileTile && this.arena.isOverSafeGround(f.body.position.x, f.body.position.z, 0.45)) {
         f.lastSafePos = [f.body.position.x, f.body.position.y, f.body.position.z];
       }
     } else {
@@ -2863,14 +3046,8 @@ export class GameSimulation {
     const p = f.body.position;
     const rayLen = PHYSICS.FIGHTER_RADIUS + 0.18;
 
-    const offsets: Array<[number, number]> = [
-      [0, 0],
-      [0.26, 0],
-      [-0.26, 0],
-      [0, 0.26],
-      [0, -0.26],
-    ];
-    for (const [ox, oz] of offsets) {
+    for (let i = 0; i < GROUND_RAY_OFFSETS.length; i++) {
+      const [ox, oz] = GROUND_RAY_OFFSETS[i];
       this.rayFrom.set(p.x + ox, p.y, p.z + oz);
       this.rayTo.set(p.x + ox, p.y - rayLen, p.z + oz);
       this.rayResult.reset();
@@ -3104,6 +3281,7 @@ export class GameSimulation {
         return;
       }
       if (input.punch && !prev.punch) {
+        f.punchBufferTimer = 0;
         const fx = Math.sin(f.facing);
         const fz = Math.cos(f.facing);
         candy.carrierIds = candy.carrierIds.filter((id) => id !== f.id);
@@ -3134,6 +3312,8 @@ export class GameSimulation {
       }
       const shouldThrow = !input.grab || (input.punch && !prev.punch);
       if (shouldThrow) {
+        f.punchBufferTimer = 0;
+        f.grabBufferTimer = 0;
         const fx = Math.sin(f.facing);
         const fz = Math.cos(f.facing);
         f.carriedCrateId = null;
@@ -3170,6 +3350,8 @@ export class GameSimulation {
 
     const shouldThrow = !input.grab || (input.punch && !prev.punch);
     if (shouldThrow) {
+      f.punchBufferTimer = 0;
+      f.grabBufferTimer = 0;
       const fx = Math.sin(f.facing);
       const fz = Math.cos(f.facing);
       const mult = (f.powerTimer > 0 ? 1.45 : 1.0) * this.customRules.knockbackMult;
@@ -3493,6 +3675,7 @@ export class GameSimulation {
         if (
           target.id === f.id ||
           !target.alive ||
+          target.action === 'downed' ||
           target.invulnTimer > 0 ||
           target.dodgeTimer > 0 ||
           this.isFriendly(f, target)
@@ -3633,6 +3816,7 @@ export class GameSimulation {
         if (
           target.id === f.id ||
           !target.alive ||
+          target.action === 'downed' ||
           target.invulnTimer > 0 ||
           this.isFriendly(f, target)
         ) {
@@ -3931,6 +4115,7 @@ export class GameSimulation {
       if (
         target.id === f.id ||
         !target.alive ||
+        target.action === 'downed' ||
         target.invulnTimer > 0 ||
         target.dodgeTimer > 0 ||
         f.attackHitIds.has(target.id) ||
@@ -4024,6 +4209,7 @@ export class GameSimulation {
         if (
           target.id === f.id ||
           !target.alive ||
+          target.action === 'downed' ||
           target.invulnTimer > 0 ||
           target.dodgeTimer > 0 ||
           f.attackHitIds.has(target.id) ||
@@ -4056,6 +4242,8 @@ export class GameSimulation {
         target.lastHitTimer = 5.5;
         f.comboCount += 1;
         f.comboCountTimer = 2.6;
+        const mStats = this.getOrCreateStats(f.id);
+        mStats.maxCombo = Math.max(mStats.maxCombo, f.comboCount);
         target.body.velocity.x += dirX * 5.2 * malletKb;
         target.body.velocity.y = Math.max(target.body.velocity.y, 4.8 * malletKb);
         target.body.velocity.z += dirZ * 5.2 * malletKb;
@@ -4126,6 +4314,7 @@ export class GameSimulation {
       if (
         target.id === f.id ||
         !target.alive ||
+        target.action === 'downed' ||
         target.invulnTimer > 0 ||
         target.dodgeTimer > 0 ||
         f.attackHitIds.has(target.id) ||
@@ -4198,6 +4387,7 @@ export class GameSimulation {
       if (
         target.id === f.id ||
         !target.alive ||
+        target.action === 'downed' ||
         target.invulnTimer > 0 ||
         target.dodgeTimer > 0 ||
         f.attackHitIds.has(target.id) ||
@@ -4290,6 +4480,8 @@ export class GameSimulation {
       target.lastHitTimer = 5.5;
       attacker.comboCount += 1;
       attacker.comboCountTimer = 2.6;
+      const atkStats = this.getOrCreateStats(attacker.id);
+      atkStats.maxCombo = Math.max(atkStats.maxCombo, attacker.comboCount);
       if (!isUltDamage) {
         this.addUltCharge(attacker, 14);
       }
@@ -4301,7 +4493,10 @@ export class GameSimulation {
     const oneHit = this.customRules.oneHitKo;
     const ultResist =
       target.ultActiveTimer > 0 &&
-      (target.animal === 'pig' || target.animal === 'panda' || target.animal === 'croc')
+      (target.animal === 'pig' ||
+        target.animal === 'panda' ||
+        target.animal === 'croc' ||
+        target.animal === 'golden')
         ? 0.25
         : 1.0;
     const kbMult = this.customRules.knockbackMult * (oneHit ? 1.6 : 1) * ultResist;
@@ -4366,6 +4561,10 @@ export class GameSimulation {
     f.throwFollowThrough = false;
     f.malletAoeDone = false;
     f.needsImmediatePunchHit = false;
+    f.jumpBufferTimer = 0;
+    f.punchBufferTimer = 0;
+    f.grabBufferTimer = 0;
+    f.dodgeBufferTimer = 0;
     f.body.angularDamping = 0.2;
     this.emitEvent('ko', f.body.position.x, f.body.position.y + 0.8, f.body.position.z, {
       actorId: f.id,
@@ -4408,6 +4607,10 @@ export class GameSimulation {
     f.throwFollowThrough = false;
     f.malletAoeDone = false;
     f.needsImmediatePunchHit = false;
+    f.jumpBufferTimer = 0;
+    f.punchBufferTimer = 0;
+    f.grabBufferTimer = 0;
+    f.dodgeBufferTimer = 0;
     f.tiltX = 0;
     f.tiltZ = 0;
     f.spinY = 0;
@@ -4638,7 +4841,7 @@ export class GameSimulation {
     });
 
     for (const f of this.fighters) {
-      if (!f.alive) continue;
+      if (!f.alive || f.action === 'downed') continue;
       const dx = f.body.position.x - bx;
       const dy = f.body.position.y - by;
       const dz = f.body.position.z - bz;
@@ -4744,7 +4947,7 @@ export class GameSimulation {
 
       if (p.kind === 'jump_pad' && p.cooldown <= 0) {
         for (const f of this.fighters) {
-          if (!f.alive || f.action === 'ko' || f.grabbedById || f.frozenTimer > 0) continue;
+          if (!f.alive || f.action === 'ko' || f.action === 'downed' || f.grabbedById || f.frozenTimer > 0) continue;
           const distXZ = Math.hypot(f.body.position.x - p.x, f.body.position.z - p.z);
           const dy = Math.abs(f.body.position.y - p.y);
           if (distXZ <= 1.2 && dy <= 1.15) {
@@ -4833,13 +5036,18 @@ export class GameSimulation {
     }
   }
 
-  private spawnSpecificWeapon(type: WeaponType, initialFuse = 0): void {
-    const pt = this.arena.getSafeDropPoint(Math.random);
+  private spawnSpecificWeapon(
+    type: WeaponType,
+    initialFuse = 0,
+    ptOverride?: { x: number; y: number; z: number },
+  ): void {
+    const pt = ptOverride ?? this.arena.getSafeDropPoint(Math.random);
     const id = `wpn_${++this.weaponSeq}`;
+    const dropY = ptOverride ? 3.2 : pt.y + 8.5;
     const body = new CANNON.Body({
       mass: 0.7,
       material: this.weaponMaterial,
-      position: new CANNON.Vec3(pt.x, pt.y + 8.5, pt.z),
+      position: new CANNON.Vec3(pt.x, dropY, pt.z),
       linearDamping: 0.45,
       angularDamping: 0.7,
       collisionFilterGroup: COL_WEAPON,
@@ -4852,7 +5060,7 @@ export class GameSimulation {
       type,
       body,
       x: pt.x,
-      y: pt.y + 8.5,
+      y: dropY,
       z: pt.z,
       vx: 0,
       vy: -3.2,
@@ -4935,6 +5143,10 @@ export class GameSimulation {
     }
     const idx = this.crates.indexOf(crate);
     if (idx !== -1) this.crates.splice(idx, 1);
+
+    if (attackerId) {
+      this.getOrCreateStats(attackerId).cratesBroken += 1;
+    }
 
     this.emitEvent('crateBreak', cx, cy + 0.4, cz, {
       actorId: attackerId,
@@ -5033,7 +5245,7 @@ export class GameSimulation {
         c.thrownTimer = Math.max(0, c.thrownTimer - dt);
         const speed = c.body.velocity.length();
         for (const f of this.fighters) {
-          if (!f.alive || f.id === c.throwerId || f.dodgeTimer > 0 || f.invulnTimer > 0) continue;
+          if (!f.alive || f.action === 'downed' || f.id === c.throwerId || f.dodgeTimer > 0 || f.invulnTimer > 0) continue;
           const dist = Math.hypot(
             f.body.position.x - c.body.position.x,
             f.body.position.y - c.body.position.y,
@@ -5175,6 +5387,7 @@ export class GameSimulation {
         for (const f of this.fighters) {
           if (
             !f.alive ||
+            f.action === 'downed' ||
             f.invulnTimer > 0 ||
             f.dodgeTimer > 0 ||
             f.grabbedById ||
@@ -5553,6 +5766,9 @@ export class GameSimulation {
           );
           target.frozenTimer = 2.8;
           target.body.linearDamping = 0.05;
+          if (owner && owner.id !== target.id) {
+            this.getOrCreateStats(owner.id).freezes += 1;
+          }
           this.emitEvent('freeze', target.body.position.x, target.body.position.y + 0.6, target.body.position.z, {
             actorId: owner?.id,
             targetId: target.id,
@@ -5670,7 +5886,7 @@ export class GameSimulation {
     const distinctKeys = new Set<string>();
 
     for (const f of this.fighters) {
-      if (!f.alive || f.action === 'ko') continue;
+      if (!f.alive || f.action === 'ko' || f.action === 'downed') continue;
       const distXZ = Math.hypot(f.body.position.x - koth.x, f.body.position.z - koth.z);
       const dy = Math.abs(f.body.position.y - koth.y);
       if (distXZ <= koth.radius && dy <= 1.6) {
@@ -5789,7 +6005,7 @@ export class GameSimulation {
   private generateMatchAwards(): MatchAward[] {
     const awards: MatchAward[] = [];
     const pickTop = (
-      metric: Exclude<keyof FighterMatchStats, 'usedWeapon'>,
+      metric: Exclude<keyof FighterMatchStats, 'usedWeapon' | 'bossDefeated'>,
       emoji: string,
       title: string,
       detailFn: (count: number) => string,
@@ -5814,12 +6030,30 @@ export class GameSimulation {
       }
     };
 
-    pickTop('kos', '👑', 'Vua Hạ Đo Ván', (c) => `${c} cú KO chớp nhoáng`);
+    pickTop('kos', '🥊', 'Vua Hất Cẳng', (c) => `${c} cú KO chớp nhoáng`);
+    pickTop('parries', '🛡️', 'Thánh Phản Đòn', (c) => `${c} pha phản đòn xuất thần`);
+    pickTop('cratesBroken', '💣', 'Chuyên Gia Phá Hoại', (c) => `Đập vỡ ${c} hộp quà`);
+    pickTop('slips', '🍌', 'Vua Tấu Hài', (c) => `Khiến đối thủ té ${c} lần`);
+    pickTop('freezes', '❄️', 'Pháp Sư Băng Giá', (c) => `Đóng băng đối thủ ${c} lần`);
+    pickTop('ultsUsed', '⚡', 'Chiến Thần Chiêu Cuối', (c) => `Tung ${c} chiêu cuối rực rỡ`);
     pickTop('goals', '⚽', 'Vua Phá Lưới', (c) => `${c} bàn thắng siêu đẳng`);
-    pickTop('slips', '🍌', 'Nghệ Sĩ Trượt Chuối', (c) => `Khiến đối thủ té ${c} lần`);
     pickTop('ledgeSaves', '🧗', 'Bậc Thầy Bám Mép', (c) => `${c} pha bám mép thoát chết`);
     pickTop('ringOuts', '🚀', 'Chuyên Gia Tiễn Khách', (c) => `Hất ${c} đối thủ khỏi sàn`);
     pickTop('bombsEaten', '💥', 'Nam Châm Hút Bom', (c) => `Ăn trọn ${c} quả bom nổ`);
+
+    if (awards.length === 0 && this.fighters.length > 0) {
+      const star =
+        (this.winnerId ? this.fighterMap.get(this.winnerId) : undefined) ??
+        this.fighters.find((f) => f.alive) ??
+        this.fighters[0];
+      awards.push({
+        fighterId: star.id,
+        name: star.name,
+        emoji: '🏆',
+        title: 'Ngôi Sao Giáng Sinh',
+        detail: 'Tỏa sáng rực rỡ nhất đêm tiệc!',
+      });
+    }
 
     return awards.slice(0, 4);
   }
@@ -6244,6 +6478,28 @@ export class GameSimulation {
         }
       }
     }
+
+    for (const cd of this.candies) {
+      const p = cd.body.position;
+      const v = cd.body.velocity;
+      if (
+        !Number.isFinite(p.x) ||
+        !Number.isFinite(p.y) ||
+        !Number.isFinite(p.z) ||
+        !Number.isFinite(v.x) ||
+        !Number.isFinite(v.y) ||
+        !Number.isFinite(v.z)
+      ) {
+        p.set(0, 1.4, 0);
+        v.set(0, 0, 0);
+        cd.body.angularVelocity.set(0, 0, 0);
+      } else {
+        const s = v.length();
+        if (s > PHYSICS.MAX_SPEED) {
+          v.scale(PHYSICS.MAX_SPEED / s, v);
+        }
+      }
+    }
   }
 
   private emitEvent(
@@ -6263,7 +6519,7 @@ export class GameSimulation {
     });
   }
 
-  private buildSnapshot(events: GameEvent[]): GameSnapshot {
+  private buildSnapshot(events: GameEvent[], forBotAI = false): GameSnapshot {
     const rules = this.activeRoundRules;
     const isHockey = rules === 'hockey';
     const fighters: FighterSnapshot[] = this.fighters.map((f) => ({
@@ -6303,7 +6559,7 @@ export class GameSimulation {
       emoteTimer: f.emoteTimer,
       invulnTimer: f.invulnTimer,
       accessory: f.accessory,
-      loadout: { ...f.loadout },
+      loadout: forBotAI ? f.loadout : { ...f.loadout },
       skin: f.skin,
       trail: f.trail,
       title: f.title,
@@ -6417,18 +6673,25 @@ export class GameSimulation {
       rules === 'boss_raid';
 
     const matchStatsOut: Record<string, MatchPlayerStats> = {};
-    for (const f of this.fighters) {
-      const s = this.getOrCreateStats(f.id);
-      matchStatsOut[f.id] = {
-        kos: s.kos,
-        falls: s.falls,
-        parries: s.parries,
-        selfBonks: s.selfBonks,
-        shovelElims: s.shovelElims,
-        blackholeSurvived: s.blackholeSurvived,
-        candyScored: s.candyScored,
-        usedWeapon: s.usedWeapon,
-      };
+    if (!forBotAI) {
+      for (const f of this.fighters) {
+        const s = this.getOrCreateStats(f.id);
+        matchStatsOut[f.id] = {
+          kos: s.kos,
+          falls: s.falls,
+          parries: s.parries,
+          selfBonks: s.selfBonks,
+          shovelElims: s.shovelElims,
+          blackholeSurvived: s.blackholeSurvived,
+          candyScored: s.candyScored,
+          usedWeapon: s.usedWeapon,
+          cratesBroken: s.cratesBroken,
+          bossDefeated: s.bossDefeated,
+          maxCombo: s.maxCombo,
+          freezes: s.freezes,
+          ultsUsed: s.ultsUsed,
+        };
+      }
     }
 
     return {
@@ -6489,7 +6752,7 @@ export class GameSimulation {
             }
           : null,
       matchStats: matchStatsOut,
-      customRules: { ...this.customRules },
+      customRules: forBotAI ? this.customRules : { ...this.customRules },
       boss: this.bossState
         ? {
             id: this.bossState.id,
@@ -6600,7 +6863,7 @@ export class GameSimulation {
     });
 
     for (const f of this.fighters) {
-      if (!f.alive) continue;
+      if (!f.alive || f.action === 'downed') continue;
       if (proj.kind === 'mini_bomb' && this.isFriendly(owner, f)) continue;
       const dx = f.body.position.x - bx;
       const dy = f.body.position.y - by;
@@ -6807,6 +7070,16 @@ export class GameSimulation {
       const f = this.fighters[i];
       if (f.alive || f.respawnTimer > 0) continue;
       let sp = rules === 'obstacle_race' ? f.lastSafePos : f.spawnPos;
+      if (rules === 'obstacle_race' && !this.arena.isOverSafeGround(sp[0], sp[2], 0.35)) {
+        if (this.currentMap === 'gauntlet') {
+          if (f.raceCheckpoint >= 3) sp = [0, 1.2, -4.0];
+          else if (f.raceCheckpoint >= 2) sp = [0, 1.2, 4.5];
+          else if (f.raceCheckpoint >= 1) sp = [0, 1.2, 19.5];
+          else sp = f.spawnPos;
+        } else {
+          sp = f.spawnPos;
+        }
+      }
       if (rules === 'candy_heist') {
         const slot =
           f.team === 'red'
@@ -6824,6 +7097,10 @@ export class GameSimulation {
       f.lastHitWeapon = null;
       f.lastHitTimer = 0;
       f.invulnTimer = 1.0;
+      f.jumpBufferTimer = 0;
+      f.punchBufferTimer = 0;
+      f.grabBufferTimer = 0;
+      f.dodgeBufferTimer = 0;
       f.action = 'idle';
       f.body.linearDamping = 0.35;
       f.body.angularDamping = 0.95;
@@ -6858,10 +7135,8 @@ export class GameSimulation {
       const dy = 1.4 - f.body.position.y;
       const dz = 0 - f.body.position.z;
       const d = Math.hypot(dx, dy, dz) || 1;
-      f.body.applyForce(
-        new CANNON.Vec3((dx / d) * pullBase, (dy / d) * (pullBase * 0.42), (dz / d) * pullBase),
-        f.body.position,
-      );
+      this.scratchForce.set((dx / d) * pullBase, (dy / d) * (pullBase * 0.42), (dz / d) * pullBase);
+      f.body.applyForce(this.scratchForce, f.body.position);
       if (!emitted && bh.phase === 'sucking' && this.blackholePullEventCd <= 0) {
         emitted = true;
         this.blackholePullEventCd = 1.35;
@@ -6893,32 +7168,142 @@ export class GameSimulation {
   }
 
   private applyConveyorForces(): void {
-    const conv = this.arena.getConveyorForce?.();
-    if (!conv) return;
-    const axis = conv.axis ?? 'x';
-    const minZ = conv.minZ ?? -conv.maxAbsZ;
-    const maxZ = conv.maxZ ?? conv.maxAbsZ;
+    const zones =
+      this.arena.getConveyorZones?.() ??
+      (() => {
+        const single = this.arena.getConveyorForce?.();
+        if (!single) return [];
+        return [
+          {
+            beltDir: single.beltDir,
+            beltSpeed: single.beltSpeed,
+            minX: single.minX,
+            maxX: single.maxX,
+            minZ: single.minZ ?? -single.maxAbsZ,
+            maxZ: single.maxZ ?? single.maxAbsZ,
+            axis: single.axis ?? 'x',
+          },
+        ];
+      })();
+    if (zones.length === 0) return;
 
-    for (const f of this.fighters) {
-      if (!f.alive || !f.grounded || !f.body.world || f.anchoredPropId) continue;
-      const px = f.body.position.x;
-      const pz = f.body.position.z;
-      if (px >= conv.minX && px <= conv.maxX && pz >= minZ && pz <= maxZ) {
-        if (axis === 'z') {
-          f.body.applyForce(new CANNON.Vec3(0, 0, conv.beltDir * 14), f.body.position);
-        } else {
-          f.body.applyForce(new CANNON.Vec3(conv.beltDir * 14, 0, 0), f.body.position);
+    for (const conv of zones) {
+      const axis = conv.axis;
+      const forceMag = (conv.beltSpeed / 2.8) * 14;
+      for (const f of this.fighters) {
+        if (!f.alive || !f.grounded || !f.body.world || f.anchoredPropId) continue;
+        const px = f.body.position.x;
+        const pz = f.body.position.z;
+        if (px >= conv.minX && px <= conv.maxX && pz >= conv.minZ && pz <= conv.maxZ) {
+          if (axis === 'z') {
+            this.scratchForce.set(0, 0, conv.beltDir * forceMag);
+          } else {
+            this.scratchForce.set(conv.beltDir * forceMag, 0, 0);
+          }
+          f.body.applyForce(this.scratchForce, f.body.position);
+        }
+      }
+      for (const c of this.crates) {
+        if (c.grabbedBy || !c.body.world || c.body.position.y > 1.25) continue;
+        const cx = c.body.position.x;
+        const cz = c.body.position.z;
+        if (cx >= conv.minX && cx <= conv.maxX && cz >= conv.minZ && cz <= conv.maxZ) {
+          c.body.wakeUp();
+          const crateForce = (conv.beltSpeed / 2.8) * 18;
+          if (axis === 'z') {
+            this.scratchForce.set(0, 0, conv.beltDir * crateForce);
+          } else {
+            this.scratchForce.set(conv.beltDir * crateForce, 0, 0);
+          }
+          c.body.applyForce(this.scratchForce, c.body.position);
+        }
+      }
+      for (const w of this.weapons) {
+        if (w.holderId || w.dropping || !w.body.world) continue;
+        const wx = w.body.position.x;
+        const wz = w.body.position.z;
+        if (wx >= conv.minX && wx <= conv.maxX && wz >= conv.minZ && wz <= conv.maxZ) {
+          if (axis === 'z') {
+            this.scratchForce.set(0, 0, conv.beltDir * 6);
+          } else {
+            this.scratchForce.set(conv.beltDir * 6, 0, 0);
+          }
+          w.body.applyForce(this.scratchForce, w.body.position);
         }
       }
     }
-    for (const w of this.weapons) {
-      if (w.holderId || w.dropping || !w.body.world) continue;
-      if (w.body.position.z >= minZ && w.body.position.z <= maxZ) {
-        if (axis === 'z') {
-          w.body.applyForce(new CANNON.Vec3(0, 0, conv.beltDir * 6), w.body.position);
-        } else {
-          w.body.applyForce(new CANNON.Vec3(conv.beltDir * 6, 0, 0), w.body.position);
+  }
+
+  private updateNorthPoleMechanics(dt: number): void {
+    if (this.currentMap !== 'north_pole' || this.phase !== 'playing') return;
+    const haz = this.arena.getHazardSnapshot();
+    if (haz.map !== 'north_pole') return;
+
+    if (this.arena.consumeSleighDrop?.()) {
+      const safeDropNearCenter = (): { x: number; y: number; z: number } => {
+        for (let attempt = 0; attempt < 12; attempt++) {
+          const x = (Math.random() * 2 - 1) * 7.0;
+          const z = (Math.random() * 2 - 1) * 3.5;
+          if (Math.hypot(x, z) >= 1.55) {
+            return { x, y: Math.hypot(x, z) <= 2.85 ? 0.25 : 0, z };
+          }
         }
+        return { x: 3.4, y: 0, z: 1.5 };
+      };
+      for (let k = 0; k < 2; k++) {
+        if (this.crates.length < 6) {
+          this.spawnCrate(k === 0 ? 'mystery' : 'wooden', safeDropNearCenter());
+        }
+      }
+      const festivePool: WeaponType[] = ['candy', 'bomb', 'freeze'];
+      const chosen = festivePool[Math.floor(Math.random() * festivePool.length)];
+      if (this.customRules.weaponRate !== 'off') {
+        this.spawnSpecificWeapon(chosen, 0, safeDropNearCenter());
+      }
+      this.emitEvent('sleighDrop', haz.sleighX, 4.5, haz.sleighZ, {
+        weaponType: chosen,
+        text: '🛷 QUÀ TỪ BẦU TRỜI!',
+        intensity: 1.35,
+      });
+    }
+
+    for (const f of this.fighters) {
+      if (!f.alive || f.action === 'downed') continue;
+      const dist = Math.hypot(f.body.position.x, f.body.position.z);
+      if (dist <= haz.hearthRadius) {
+        const wasCold = f.chillProgress > 0.22;
+        if (f.chillProgress > 0) {
+          f.chillProgress = Math.max(0, f.chillProgress - 0.55 * dt);
+        }
+        f.stamina = Math.min(PHYSICS.MAX_STAMINA, f.stamina + 6.0 * dt);
+        if (f.exhausted && f.stamina >= 25) {
+          f.exhausted = false;
+          f.exhaustedTimer = 0;
+        }
+        if (wasCold && f.hearthWarmCd <= 0) {
+          f.hearthWarmCd = 2.6;
+          this.emitEvent('hearthWarm', f.body.position.x, f.body.position.y + 0.85, f.body.position.z, {
+            actorId: f.id,
+            animal: f.animal,
+            text: '🔥 ẤM ÁP!',
+            intensity: 1.0,
+          });
+        }
+      } else if (haz.blizzardActive && f.frozenTimer <= 0) {
+        f.chillProgress = Math.min(1, f.chillProgress + 0.18 * dt);
+        if (f.chillProgress >= 1.0) {
+          f.frozenTimer = 1.4;
+          f.body.linearDamping = 0.05;
+          f.chillProgress = 0.28;
+          this.getOrCreateStats(f.id);
+          this.emitEvent('freeze', f.body.position.x, f.body.position.y + 0.7, f.body.position.z, {
+            targetId: f.id,
+            text: '❄️ CÓNG BÃO TUYẾT!',
+            intensity: 1.25,
+          });
+        }
+      } else if (!haz.blizzardActive && f.chillProgress > 0) {
+        f.chillProgress = Math.max(0, f.chillProgress - 0.22 * dt);
       }
     }
   }
@@ -6944,7 +7329,7 @@ export class GameSimulation {
 
     const center = this.arena.getKothCenter();
     for (const f of this.fighters) {
-      if (!f.alive || f.action === 'ko') continue;
+      if (!f.alive || f.action === 'ko' || f.action === 'downed') continue;
       const dist = Math.hypot(f.body.position.x - center.x, f.body.position.z - center.z);
       if (dist > this.fogRadius) {
         f.hp = Math.max(0, f.hp - 12 * dt);
@@ -7274,6 +7659,9 @@ export class GameSimulation {
         attackCooldown: 0,
         knockbackTimer: 0,
         jumpBufferTimer: 0,
+        punchBufferTimer: 0,
+        grabBufferTimer: 0,
+        dodgeBufferTimer: 0,
         attackHitIds: new Set<string>(),
         swingConsumedDurability: false,
         comboStep: 0,
@@ -7295,6 +7683,7 @@ export class GameSimulation {
         nunchuckComboTimer: 0,
         fallScreamCd: 0,
         fogCoughCd: 0,
+        hearthWarmCd: 0,
         respawnTimer: 0,
         ultCharge: 0,
         ultActiveTimer: 0,
@@ -7327,6 +7716,7 @@ export class GameSimulation {
 
   private activateUltimate(f: FighterState): void {
     const meta = ULTIMATES[f.animal];
+    this.getOrCreateStats(f.id).ultsUsed += 1;
     f.ultCharge = 0;
     f.ultActiveTimer = meta.duration;
     f.ultTickCd = 0;
@@ -7385,6 +7775,54 @@ export class GameSimulation {
       this.radialUltHit(f, 5.5, 18, 11.5, 5.2, '🦆 SÓNG ÂM QUẠC!');
       if (this.bossState && this.bossState.hp > 0 && Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 7.0) {
         this.damageBoss(45, f.id, undefined, true);
+      }
+    } else if (f.animal === 'golden') {
+      f.body.velocity.set(fx * 14.5, Math.max(f.body.velocity.y, 4.8), fz * 14.5);
+      f.powerTimer = Math.max(f.powerTimer, 2.4);
+      for (const ally of this.fighters) {
+        if (!ally.alive || ally.action === 'downed') continue;
+        if (ally.id === f.id || this.isFriendly(f, ally)) {
+          if (Math.hypot(ally.body.position.x - pos.x, ally.body.position.z - pos.z) <= 7.5) {
+            ally.stamina = PHYSICS.MAX_STAMINA;
+            ally.exhausted = false;
+            ally.powerTimer = Math.max(ally.powerTimer, 2.4);
+            this.emitEvent('powerup', ally.body.position.x, ally.body.position.y + 0.8, ally.body.position.z, {
+              actorId: ally.id,
+              animal: ally.animal,
+              text: '🌟 TĂNG TỐC!',
+              intensity: 1.15,
+            });
+          }
+        }
+      }
+      this.radialUltHit(f, 5.8, 30, 14.5, 8.2, '🌟 HÚC HOÀNG KIM!');
+      if (this.bossState && this.bossState.hp > 0 && Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 6.8) {
+        this.damageBoss(100, f.id, undefined, true, 0.9);
+      }
+    } else if (f.animal === 'husky') {
+      for (const t of this.fighters) {
+        if (t.id === f.id || !t.alive || t.action === 'downed' || this.isFriendly(f, t)) continue;
+        const dx = t.body.position.x - pos.x;
+        const dy = t.body.position.y - pos.y;
+        const dz = t.body.position.z - pos.z;
+        const distXZ = Math.hypot(dx, dz);
+        if (distXZ > 6.8 || Math.abs(dy) > 3.2) continue;
+        const dirX = distXZ > 0.05 ? dx / distXZ : fx;
+        const dirZ = distXZ > 0.05 ? dz / distXZ : fz;
+        f.ultHitIds.add(t.id);
+        this.applyHitToTarget(f, t, 24, dirX * 13.0, 6.2, dirZ * 13.0, '❄️ HÚ BÃO TUYẾT!', undefined, 1.45, true);
+        t.frozenTimer = Math.max(t.frozenTimer, 2.0);
+        t.body.linearDamping = 0.05;
+        this.getOrCreateStats(f.id).freezes += 1;
+        this.emitEvent('freeze', t.body.position.x, t.body.position.y + 0.65, t.body.position.z, {
+          actorId: f.id,
+          targetId: t.id,
+          text: '❄️ ĐÓNG BĂNG!',
+          intensity: 1.25,
+        });
+      }
+      if (this.bossState && this.bossState.hp > 0 && Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 8.0) {
+        this.damageBoss(95, f.id, undefined, true, 1.2);
       }
     }
   }
@@ -7474,6 +7912,7 @@ export class GameSimulation {
         if (Math.hypot(t.body.position.x - pos.x, t.body.position.z - pos.z) <= 2.6) {
           f.ultHitIds.add(t.id);
           t.frozenTimer = Math.max(t.frozenTimer, 2.0);
+          this.getOrCreateStats(f.id).freezes += 1;
           this.applyHitToTarget(f, t, 18, fx * 9, 4.5, fz * 9, '❄️ BÃO TUYẾT!', undefined, 1.3, true);
         }
       }
@@ -7502,6 +7941,49 @@ export class GameSimulation {
           const dz = t.body.position.z - pos.z;
           const d = Math.hypot(dx, dz) || 1;
           this.applyHitToTarget(f, t, 26, (dx / d) * 14, 7.2, (dz / d) * 14, f.animal === 'fox' ? '🔥 ĐUÔI LỬA!' : '💥 ỦI SẠCH!', undefined, 1.4, true);
+        }
+      }
+      if (this.bossState && this.bossState.hp > 0 && !f.ultHitIds.has('__boss__') && Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 4.5) {
+        f.ultHitIds.add('__boss__');
+        this.damageBoss(95, f.id, undefined, true);
+      }
+    } else if (f.animal === 'golden' && f.ultTickCd <= 0) {
+      f.ultTickCd = 0.25;
+      f.stamina = PHYSICS.MAX_STAMINA;
+      f.exhausted = false;
+      for (const t of this.fighters) {
+        if (t.id === f.id || !t.alive || t.action === 'downed' || this.isFriendly(f, t) || f.ultHitIds.has(t.id)) continue;
+        if (Math.hypot(t.body.position.x - pos.x, t.body.position.z - pos.z) <= 2.4) {
+          f.ultHitIds.add(t.id);
+          const dx = t.body.position.x - pos.x;
+          const dz = t.body.position.z - pos.z;
+          const d = Math.hypot(dx, dz) || 1;
+          this.applyHitToTarget(f, t, 26, (dx / d) * 14.5, 7.6, (dz / d) * 14.5, '🌟 HÚC HOÀNG KIM!', undefined, 1.4, true);
+        }
+      }
+      if (this.bossState && this.bossState.hp > 0 && !f.ultHitIds.has('__boss__') && Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 4.5) {
+        f.ultHitIds.add('__boss__');
+        this.damageBoss(95, f.id, undefined, true);
+      }
+    } else if (f.animal === 'husky' && f.ultTickCd <= 0) {
+      f.ultTickCd = 0.35;
+      for (const t of this.fighters) {
+        if (t.id === f.id || !t.alive || t.action === 'downed' || this.isFriendly(f, t) || f.ultHitIds.has(t.id)) continue;
+        if (Math.hypot(t.body.position.x - pos.x, t.body.position.z - pos.z) <= 3.0) {
+          f.ultHitIds.add(t.id);
+          t.frozenTimer = Math.max(t.frozenTimer, 2.0);
+          t.body.linearDamping = 0.05;
+          this.getOrCreateStats(f.id).freezes += 1;
+          const dx = t.body.position.x - pos.x;
+          const dz = t.body.position.z - pos.z;
+          const d = Math.hypot(dx, dz) || 1;
+          this.applyHitToTarget(f, t, 18, (dx / d) * 11.0, 5.2, (dz / d) * 11.0, '❄️ BÃO TUYẾT!', undefined, 1.3, true);
+          this.emitEvent('freeze', t.body.position.x, t.body.position.y + 0.65, t.body.position.z, {
+            actorId: f.id,
+            targetId: t.id,
+            text: '❄️ ĐÓNG BĂNG!',
+            intensity: 1.2,
+          });
         }
       }
       if (this.bossState && this.bossState.hp > 0 && !f.ultHitIds.has('__boss__') && Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 4.5) {
@@ -7554,6 +8036,9 @@ export class GameSimulation {
       b.hp = 0;
       b.action = 'defeated';
       b.telegraphs = [];
+      for (const fighter of this.fighters) {
+        this.getOrCreateStats(fighter.id).bossDefeated = true;
+      }
       this.emitEvent('bossDefeat', b.x, b.y + 1.8, b.z, {
         actorId: attackerId,
         text: '🏆 HẠ GỤC TRÙM!',
@@ -7770,7 +8255,7 @@ export class GameSimulation {
     for (const f of this.fighters) {
       if (!f.alive) continue;
       const pz = f.body.position.z;
-      const pct = Math.max(0, Math.min(100, Math.round(((32 - pz) / 64.5) * 100)));
+      const pct = Math.max(0, Math.min(99, Math.round(((32 - pz) / 64.5) * 100)));
       if (pct > f.raceProgress) f.raceProgress = pct;
 
       if (pz <= 19 && f.raceCheckpoint < 1) {
@@ -7783,18 +8268,21 @@ export class GameSimulation {
         this.emitEvent('raceCheckpoint', f.body.position.x, f.body.position.y + 0.8, pz, { actorId: f.id, text: '🚩 CHECKPOINT 2!' });
       } else if (pz <= -7.2 && f.raceCheckpoint < 3) {
         f.raceCheckpoint = 3;
-        f.lastSafePos = [0, 1.2, -5.0];
+        f.lastSafePos = [0, 1.2, -4.0];
         this.emitEvent('raceCheckpoint', f.body.position.x, f.body.position.y + 0.8, pz, { actorId: f.id, text: '🚩 CẦU KÍNH!' });
       }
 
       if (pz <= -32.5 && f.body.position.y > -2.5) {
+        const justFinished = f.raceProgress < 100;
         f.raceProgress = 100;
-        this.emitEvent('raceFinish', f.body.position.x, f.body.position.y + 1.0, pz, {
-          actorId: f.id,
-          animal: f.animal,
-          text: '🏁 VỀ ĐÍCH!',
-          intensity: 1.55,
-        });
+        if (justFinished) {
+          this.emitEvent('raceFinish', f.body.position.x, f.body.position.y + 1.0, pz, {
+            actorId: f.id,
+            animal: f.animal,
+            text: '🏁 VỀ ĐÍCH!',
+            intensity: 1.55,
+          });
+        }
         if (this.activeRoundRules === 'obstacle_race') {
           this.awardFighterRoundWin(f);
           return;
@@ -7863,6 +8351,9 @@ export class GameSimulation {
     }
     this.fighters = [];
     this.fighterMap.clear();
+    this.spectators = [];
+    this.spectatorMap.clear();
+    this.bossState = null;
     this.weapons = [];
     this.crates = [];
     this.candies = [];

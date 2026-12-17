@@ -50,6 +50,8 @@ export const ANIMAL_IDS: AnimalId[] = [
   'pig',
   'otter',
   'dino',
+  'golden',
+  'husky',
 ];
 
 export const ANIMALS: Record<AnimalId, AnimalMetadata> = {
@@ -173,14 +175,36 @@ export const ANIMALS: Record<AnimalId, AnimalMetadata> = {
     accentColor: '#ff7b54',
     tagline: 'Gai lưng mềm xốp, gầm vang cả sàn đấu!',
   },
+  golden: {
+    id: 'golden',
+    name: 'Chó Vàng Golden',
+    subtitle: 'Chú chó vàng thân thiện & siêu lì đòn',
+    emoji: '🐕',
+    primaryColor: '#e6b35c',
+    secondaryColor: '#fff3d6',
+    accentColor: '#38bdf8',
+    tagline: 'Lông vàng óng ả — lao húc không ngại va chạm!',
+  },
+  husky: {
+    id: 'husky',
+    name: 'Chó Husky Ngáo',
+    subtitle: 'Chiến binh tuyết với tiếng hú bão băng',
+    emoji: '🐺',
+    primaryColor: '#64748b',
+    secondaryColor: '#f8fafc',
+    accentColor: '#38bdf8',
+    tagline: 'Gương mặt biểu cảm tấu hài — hú vang đóng băng cả sàn!',
+  },
 };
 
 export const ACCESSORY_IDS: AccessoryId[] = [
   'none',
-  'goggles',
-  'sunglasses',
+  'santa_hat',
+  'reindeer_antlers',
   'beanie',
   'crown',
+  'goggles',
+  'sunglasses',
   'scarf',
   'cape',
   'angel_wings',
@@ -192,6 +216,18 @@ export const ACCESSORIES: Record<AccessoryId, AccessoryMetadata> = {
     name: 'Mặc định',
     emoji: '✨',
     description: 'Thú bông nguyên bản mềm mịn, không phụ kiện!',
+  },
+  santa_hat: {
+    id: 'santa_hat',
+    name: 'Mũ Noel',
+    emoji: '🎅',
+    description: 'Mũ Ông Già Noel nhung đỏ ấm áp với cục bông tuyết trắng!',
+  },
+  reindeer_antlers: {
+    id: 'reindeer_antlers',
+    name: 'Sừng Tuần Lộc',
+    emoji: '🦌',
+    description: 'Cặp sừng tuần lộc Giáng Sinh gắn chuông vàng leng keng!',
   },
   goggles: {
     id: 'goggles',
@@ -607,6 +643,22 @@ export const ULTIMATES: Record<AnimalId, UltimateMetadata> = {
     color: '#34d399',
     duration: 4.0,
   },
+  golden: {
+    id: 'golden',
+    name: 'Cú Húc Hoàng Kim',
+    emoji: '🌟',
+    description: 'Bọc hào quang hoàng kim lao húc càn quét sàn đấu!',
+    color: '#ffd23f',
+    duration: 2.4,
+  },
+  husky: {
+    id: 'husky',
+    name: 'Hú Bão Tuyết',
+    emoji: '❄️',
+    description: 'Hú vang gọi cơn bão tuyết đẩy văng & đóng băng đối thủ!',
+    color: '#38bdf8',
+    duration: 2.2,
+  },
 };
 
 export const DEFAULT_LOADOUT: AccessoryLoadout = {
@@ -615,23 +667,32 @@ export const DEFAULT_LOADOUT: AccessoryLoadout = {
   back: 'none',
 };
 
+function isHeadAccessory(val: unknown): val is AccessoryLoadout['head'] {
+  return (
+    val === 'none' ||
+    val === 'beanie' ||
+    val === 'crown' ||
+    val === 'santa_hat' ||
+    val === 'reindeer_antlers'
+  );
+}
+
 export function normalizeLoadout(
   loadout?: Partial<AccessoryLoadout> | null,
   fallbackAcc?: AccessoryId,
 ): AccessoryLoadout {
   const base: AccessoryLoadout = { ...DEFAULT_LOADOUT };
-  if (fallbackAcc === 'beanie' || fallbackAcc === 'crown') base.head = fallbackAcc;
-  else if (fallbackAcc === 'goggles' || fallbackAcc === 'sunglasses') base.eyes = fallbackAcc;
-  else if (fallbackAcc === 'scarf' || fallbackAcc === 'cape' || fallbackAcc === 'angel_wings') {
+  if (fallbackAcc && fallbackAcc !== 'none' && isHeadAccessory(fallbackAcc)) {
+    base.head = fallbackAcc;
+  } else if (fallbackAcc === 'goggles' || fallbackAcc === 'sunglasses') {
+    base.eyes = fallbackAcc;
+  } else if (fallbackAcc === 'scarf' || fallbackAcc === 'cape' || fallbackAcc === 'angel_wings') {
     base.back = fallbackAcc;
   }
 
   if (!loadout) return base;
   return {
-    head:
-      loadout.head === 'beanie' || loadout.head === 'crown' || loadout.head === 'none'
-        ? loadout.head
-        : base.head,
+    head: isHeadAccessory(loadout.head) ? loadout.head : base.head,
     eyes:
       loadout.eyes === 'goggles' || loadout.eyes === 'sunglasses' || loadout.eyes === 'none'
         ? loadout.eyes
@@ -668,6 +729,7 @@ export const MAP_IDS: MapId[] = [
   'ice_rink',
   'gauntlet',
   'sky_tower',
+  'north_pole',
 ];
 
 export const MAPS: Record<MapId, MapMetadata> = {
@@ -680,12 +742,16 @@ export const MAPS: Record<MapId, MapMetadata> = {
     killY: -5.5,
     roundDuration: 90,
     spawnPoints: [
-      [-6.0, 1.2, -3.0],
-      [0, 1.2, -3.3],
-      [6.0, 1.2, -3.0],
-      [-6.0, 1.2, 3.0],
-      [0, 1.2, 3.3],
-      [6.0, 1.2, 3.0],
+      [-5.0, 1.2, -2.9],
+      [5.0, 1.2, -2.9],
+      [-5.0, 1.2, 2.9],
+      [5.0, 1.2, 2.9],
+      [-9.2, 1.2, -2.4],
+      [9.2, 1.2, -2.4],
+      [-9.2, 1.2, 2.4],
+      [9.2, 1.2, 2.4],
+      [-11.8, 1.2, 0],
+      [11.8, 1.2, 0],
     ],
   },
   iceberg: {
@@ -697,12 +763,16 @@ export const MAPS: Record<MapId, MapMetadata> = {
     killY: -6.0,
     roundDuration: 90,
     spawnPoints: [
-      [-5.2, 1.2, 0],
-      [5.2, 1.2, 0],
-      [-2.6, 1.2, -4.5],
-      [2.6, 1.2, -4.5],
-      [-2.6, 1.2, 4.5],
-      [2.6, 1.2, 4.5],
+      [-3.2, 1.2, -2.4],
+      [3.2, 1.2, -2.4],
+      [-3.2, 1.2, 2.4],
+      [3.2, 1.2, 2.4],
+      [-9.8, 1.2, 0],
+      [9.8, 1.2, 0],
+      [-4.9, 1.2, -8.49],
+      [4.9, 1.2, -8.49],
+      [-4.9, 1.2, 8.49],
+      [4.9, 1.2, 8.49],
     ],
   },
   skywing: {
@@ -714,12 +784,16 @@ export const MAPS: Record<MapId, MapMetadata> = {
     killY: -8.0,
     roundDuration: 90,
     spawnPoints: [
-      [-5.6, 1.4, -2.0],
-      [0, 1.4, -4.6],
-      [4.4, 1.4, -2.0],
-      [-5.6, 1.4, 2.0],
-      [0, 1.4, 4.6],
-      [4.4, 1.4, 2.0],
+      [-4.2, 1.4, 0],
+      [4.2, 1.4, 0],
+      [-1.6, 1.4, -8.6],
+      [1.6, 1.4, -8.6],
+      [0, 1.4, -5.0],
+      [-1.6, 1.4, 8.6],
+      [1.6, 1.4, 8.6],
+      [0, 1.4, 5.0],
+      [-8.6, 1.6, -2.6],
+      [-8.6, 1.6, 2.6],
     ],
   },
   train: {
@@ -731,12 +805,16 @@ export const MAPS: Record<MapId, MapMetadata> = {
     killY: -5.5,
     roundDuration: 90,
     spawnPoints: [
-      [-7.0, 1.2, -1.8],
-      [-2.2, 1.2, -2.0],
-      [2.2, 1.2, -2.0],
-      [-7.0, 1.2, 1.8],
-      [2.2, 1.2, 2.0],
-      [10.6, 1.2, 0],
+      [-6.4, 1.2, -1.8],
+      [-6.4, 1.2, 1.8],
+      [-7.4, 1.2, 0],
+      [-2.8, 1.2, -1.9],
+      [2.8, 1.2, -1.9],
+      [-2.8, 1.2, 1.9],
+      [2.8, 1.2, 1.9],
+      [10.2, 1.2, -1.6],
+      [10.2, 1.2, 1.6],
+      [11.8, 1.2, 0],
     ],
   },
   volcano: {
@@ -754,6 +832,10 @@ export const MAPS: Record<MapId, MapMetadata> = {
       [-5.4, 1.2, 2.4],
       [5.4, 1.2, 2.4],
       [0, 1.2, 5.8],
+      [-8.49, 1.2, -8.49],
+      [8.49, 1.2, -8.49],
+      [-8.49, 1.2, 8.49],
+      [8.49, 1.2, 8.49],
     ],
   },
   stadium: {
@@ -765,12 +847,16 @@ export const MAPS: Record<MapId, MapMetadata> = {
     killY: -6.0,
     roundDuration: 90,
     spawnPoints: [
-      [-6.0, 1.2, 0],
-      [6.0, 1.2, 0],
-      [-4.2, 1.2, -3.5],
-      [4.2, 1.2, -3.5],
-      [-4.2, 1.2, 3.5],
-      [4.2, 1.2, 3.5],
+      [-3.2, 1.2, 0],
+      [3.2, 1.2, 0],
+      [-5.2, 1.2, -4.0],
+      [5.2, 1.2, -4.0],
+      [-5.2, 1.2, 4.0],
+      [5.2, 1.2, 4.0],
+      [-8.8, 1.2, -2.6],
+      [8.8, 1.2, -2.6],
+      [-8.8, 1.2, 2.6],
+      [8.8, 1.2, 2.6],
     ],
   },
   hotpot: {
@@ -782,12 +868,16 @@ export const MAPS: Record<MapId, MapMetadata> = {
     killY: -2.2,
     roundDuration: 90,
     spawnPoints: [
-      [-4.6, 1.2, -2.2],
-      [4.6, 1.2, -2.2],
-      [-4.6, 1.2, 2.2],
-      [4.6, 1.2, 2.2],
-      [0, 1.2, -3.2],
-      [0, 1.2, 3.2],
+      [-6.7, 1.2, -4.4],
+      [6.7, 1.2, 4.4],
+      [-4.4, 1.2, -2.7],
+      [4.4, 1.2, 2.7],
+      [-5.6, 1.2, 3.6],
+      [5.6, 1.2, -3.6],
+      [0, 1.2, -3.6],
+      [0, 1.2, 3.6],
+      [-12.0, 1.2, -1.0],
+      [12.0, 1.2, 1.0],
     ],
   },
   pirate: {
@@ -799,12 +889,16 @@ export const MAPS: Record<MapId, MapMetadata> = {
     killY: -3.2,
     roundDuration: 90,
     spawnPoints: [
-      [-6.0, 1.2, -2.4],
-      [-6.0, 1.2, 2.4],
-      [-4.6, 1.2, 0],
-      [6.0, 1.2, -2.4],
-      [6.0, 1.2, 2.4],
-      [4.6, 1.2, 0],
+      [-5.4, 1.2, -1.6],
+      [5.4, 1.2, -1.6],
+      [-8.4, 1.2, -1.6],
+      [8.4, 1.2, -1.6],
+      [-5.6, 1.2, 2.2],
+      [5.6, 1.2, 2.2],
+      [-8.8, 1.2, 2.2],
+      [8.8, 1.2, 2.2],
+      [-5.2, 1.2, 5.6],
+      [5.2, 1.2, 5.6],
     ],
   },
   blackhole: {
@@ -816,12 +910,16 @@ export const MAPS: Record<MapId, MapMetadata> = {
     killY: -5.5,
     roundDuration: 90,
     spawnPoints: [
-      [-5.5, 1.2, 0],
-      [5.5, 1.2, 0],
-      [-2.75, 1.2, -4.76],
-      [2.75, 1.2, -4.76],
-      [-2.75, 1.2, 4.76],
-      [2.75, 1.2, 4.76],
+      [-4.5, 1.2, 0],
+      [4.5, 1.2, 0],
+      [0, 1.2, -4.5],
+      [0, 1.2, 4.5],
+      [-8.4, 1.2, -2.4],
+      [8.4, 1.2, -2.4],
+      [-8.4, 1.2, 2.4],
+      [8.4, 1.2, 2.4],
+      [0, 1.2, -8.4],
+      [0, 1.2, 8.4],
     ],
   },
   candy_factory: {
@@ -833,12 +931,16 @@ export const MAPS: Record<MapId, MapMetadata> = {
     killY: -5.5,
     roundDuration: 90,
     spawnPoints: [
-      [-6.0, 1.2, 0],
-      [6.0, 1.2, 0],
-      [-4.5, 1.2, -3.5],
-      [4.5, 1.2, -3.5],
-      [-4.5, 1.2, 3.5],
-      [4.5, 1.2, 3.5],
+      [-4.2, 1.2, -4.2],
+      [4.2, 1.2, -4.2],
+      [-4.2, 1.2, 4.2],
+      [4.2, 1.2, 4.2],
+      [-8.4, 1.2, -4.2],
+      [8.4, 1.2, -4.2],
+      [-8.4, 1.2, 4.2],
+      [8.4, 1.2, 4.2],
+      [-6.4, 1.2, 0],
+      [6.4, 1.2, 0],
     ],
   },
   ice_rink: {
@@ -850,12 +952,16 @@ export const MAPS: Record<MapId, MapMetadata> = {
     killY: -5.5,
     roundDuration: 90,
     spawnPoints: [
-      [-6.0, 1.2, 0],
-      [6.0, 1.2, 0],
-      [-4.2, 1.2, -3.5],
-      [4.2, 1.2, -3.5],
-      [-4.2, 1.2, 3.5],
-      [4.2, 1.2, 3.5],
+      [-3.4, 1.2, 0],
+      [3.4, 1.2, 0],
+      [-5.4, 1.2, -4.2],
+      [5.4, 1.2, -4.2],
+      [-5.4, 1.2, 4.2],
+      [5.4, 1.2, 4.2],
+      [-9.2, 1.2, -3.0],
+      [9.2, 1.2, -3.0],
+      [-9.2, 1.2, 3.0],
+      [9.2, 1.2, 3.0],
     ],
   },
   gauntlet: {
@@ -867,12 +973,16 @@ export const MAPS: Record<MapId, MapMetadata> = {
     killY: -6.5,
     roundDuration: 105,
     spawnPoints: [
-      [-3.0, 1.2, 31.0],
-      [0, 1.2, 31.5],
-      [3.0, 1.2, 31.0],
-      [-3.0, 1.2, 33.5],
-      [0, 1.2, 34.0],
-      [3.0, 1.2, 33.5],
+      [-3.4, 1.2, 30.5],
+      [0, 1.2, 30.5],
+      [3.4, 1.2, 30.5],
+      [-1.7, 1.2, 32.0],
+      [1.7, 1.2, 32.0],
+      [-3.4, 1.2, 33.5],
+      [0, 1.2, 33.5],
+      [3.4, 1.2, 33.5],
+      [-1.7, 1.2, 35.0],
+      [1.7, 1.2, 35.0],
     ],
   },
   sky_tower: {
@@ -884,12 +994,38 @@ export const MAPS: Record<MapId, MapMetadata> = {
     killY: -5.5,
     roundDuration: 105,
     spawnPoints: [
-      [-3.5, 9.6, -2.5],
-      [3.5, 9.6, -2.5],
-      [-3.5, 9.6, 2.5],
-      [3.5, 9.6, 2.5],
-      [0, 9.6, -3.5],
-      [0, 9.6, 3.5],
+      [-4.2, 9.6, -4.2],
+      [4.2, 9.6, -4.2],
+      [-4.2, 9.6, 4.2],
+      [4.2, 9.6, 4.2],
+      [0, 9.6, -4.2],
+      [0, 9.6, 4.2],
+      [-4.2, 9.6, 0],
+      [4.2, 9.6, 0],
+      [-0.9, 9.6, -0.9],
+      [0.9, 9.6, 0.9],
+    ],
+  },
+  north_pole: {
+    id: 'north_pole',
+    name: 'Làng Bắc Cực & Xưởng Quà',
+    description:
+      'Đấu trường Giáng Sinh với Lò Sưởi giữ ấm chống bão tuyết, băng chuyền hộp quà và Xe Tuần Lộc thả quà từ trời!',
+    hazardLabel: 'Bão tuyết lạnh cóng, băng chuyền quà & Xe Tuần Lộc',
+    friction: 0.24,
+    killY: -6.0,
+    roundDuration: 95,
+    spawnPoints: [
+      [-2.6, 1.2, -4.2],
+      [2.6, 1.2, -4.2],
+      [-5.6, 1.2, -2.6],
+      [5.6, 1.2, -2.6],
+      [-4.0, 1.2, 0],
+      [4.0, 1.2, 0],
+      [-5.6, 1.2, 2.6],
+      [5.6, 1.2, 2.6],
+      [-2.6, 1.2, 4.2],
+      [2.6, 1.2, 4.2],
     ],
   },
   plaza: {
@@ -901,12 +1037,16 @@ export const MAPS: Record<MapId, MapMetadata> = {
     killY: -5.0,
     roundDuration: 999,
     spawnPoints: [
-      [-4.5, 1.2, 4.5],
-      [4.5, 1.2, 4.5],
-      [-4.5, 1.2, -4.5],
-      [4.5, 1.2, -4.5],
-      [0, 1.2, 6.0],
-      [0, 1.2, -6.0],
+      [-3.2, 1.2, -1.4],
+      [3.2, 1.2, -1.4],
+      [-3.2, 1.2, 1.8],
+      [3.2, 1.2, 1.8],
+      [-7.8, 1.2, -0.6],
+      [7.8, 1.2, -0.6],
+      [-4.8, 1.2, 5.2],
+      [4.8, 1.2, 5.2],
+      [-8.6, 1.2, 5.6],
+      [8.6, 1.2, 5.6],
     ],
   },
   custom: {
@@ -918,12 +1058,16 @@ export const MAPS: Record<MapId, MapMetadata> = {
     killY: -6.0,
     roundDuration: 90,
     spawnPoints: [
-      [-4.5, 1.2, -2.5],
-      [0, 1.2, -3.0],
-      [4.5, 1.2, -2.5],
-      [-4.5, 1.2, 2.5],
-      [0, 1.2, 3.0],
-      [4.5, 1.2, 2.5],
+      [-4.5, 1.2, -3.5],
+      [4.5, 1.2, -3.5],
+      [0, 1.2, -4.0],
+      [-4.8, 1.2, 0],
+      [-1.6, 1.2, 0],
+      [1.6, 1.2, 0],
+      [4.8, 1.2, 0],
+      [-4.5, 1.2, 3.5],
+      [0, 1.2, 4.0],
+      [4.5, 1.2, 3.5],
     ],
   },
 };
@@ -1167,7 +1311,7 @@ export const GAME_MODES: Record<GameMode, GameModeMetadata> = {
   },
   teams: {
     id: 'teams',
-    name: 'Đấu Đội 3v3',
+    name: 'Đấu Đội',
     emoji: '🚩',
     description: 'Chia phe Đỏ vs Xanh phối hợp hất văng đối thủ!',
   },
@@ -1248,7 +1392,7 @@ export const SOLO_MODES: Record<SoloMode, SoloModeMetadata> = {
     id: 'classic',
     name: 'Loạn Đấu',
     emoji: '👑',
-    description: 'Sinh tồn cổ điển đấu 3–5 Bot AI',
+    description: 'Sinh tồn cổ điển tối đa 10 thú bông (1–9 Bot AI)',
   },
   weapons: {
     id: 'weapons',
@@ -1406,6 +1550,8 @@ export const BOT_NAMES: string[] = [
   'Nem Rán',
   'Sầu Riêng',
   'Tôm Hùm',
+  'Bánh Gừng',
+  'Ca Cao Nóng',
 ];
 
 export const PLAYER_COLORS: string[] = [
@@ -1415,6 +1561,10 @@ export const PLAYER_COLORS: string[] = [
   '#1982c4',
   '#9b5de5',
   '#ff7b00',
+  '#06d6a0',
+  '#ff4d94',
+  '#38bdf8',
+  '#f1f5f9',
 ];
 
 export const PHYSICS = {
@@ -1426,13 +1576,13 @@ export const PHYSICS = {
   MOVE_ACCEL: 38,
   SPRINT_MULTIPLIER: 1.38,
   JUMP_VELOCITY: 10.6,
-  COYOTE_TIME: 0.12,
+  COYOTE_TIME: 0.14,
   MAX_HP: 100,
   MAX_STAMINA: 100,
   KO_DURATION: 3.2,
   ROUND_END_DURATION: 3.8,
   DEFAULT_TARGET_SCORE: 3,
-  MAX_FIGHTERS: 6,
+  MAX_FIGHTERS: 10,
 } as const;
 
 export const DEFAULT_INPUT: PlayerInput = {

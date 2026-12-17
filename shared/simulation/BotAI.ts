@@ -222,7 +222,7 @@ export class BotAI {
     const enemies = snapshot.fighters.filter(
       (f) => f.id !== bot.id && f.alive && !(bot.team && f.team && bot.team === f.team),
     );
-    const nearestEnemy = this.findClosestFighter(bot, enemies);
+    const nearestEnemy = this.findClosestFighter(bot, enemies, snapshot.fighters.length >= 7);
 
     const huntRadius =
       personality === 'grappler'
@@ -506,6 +506,24 @@ export class BotAI {
             moveZ = dz / len;
             sprint = bot.stamina > 14 && !bot.exhausted;
           }
+        }
+      }
+    } else if (snapshot.hazard.map === 'north_pole') {
+      const np = snapshot.hazard;
+      if (np.blizzardActive && (bot.chillProgress ?? 0) > 0.35) {
+        const distCenter = Math.hypot(bot.x, bot.z);
+        if (distCenter > np.hearthRadius - 0.6) {
+          hazardUrgent = true;
+          // Target warm ring r ~ 2.2 around central hearth plinth avoiding central 0.72m firebox pillar
+          const len = distCenter || 1;
+          const tx = (bot.x / len) * 2.2;
+          const tz = (bot.z / len) * 2.2;
+          const dx = tx - bot.x;
+          const dz = tz - bot.z;
+          const d = Math.hypot(dx, dz) || 1;
+          moveX = dx / d;
+          moveZ = dz / d;
+          sprint = bot.stamina > 16 && !bot.exhausted;
         }
       }
     }
@@ -1283,6 +1301,13 @@ export class BotAI {
     if (snapshot.hazard.map === 'candy_factory' || snapshot.hazard.map === 'ice_rink' || snapshot.hazard.map === 'plaza') {
       return { x: 0, z: 0 };
     }
+    if (snapshot.hazard.map === 'north_pole') {
+      const d = Math.hypot(bot.x, bot.z);
+      if (d > 1.2) {
+        return { x: (bot.x / d) * 2.2, z: (bot.z / d) * 2.2 };
+      }
+      return { x: 2.2, z: 0 };
+    }
     if (snapshot.hazard.map === 'sky_tower' && snapshot.destructibleTiles) {
       let best = { x: 0, z: 0 };
       let bestScore = Infinity;
@@ -1359,13 +1384,25 @@ export class BotAI {
   private findClosestFighter(
     bot: FighterSnapshot,
     list: FighterSnapshot[],
+    distributeCrowd = false,
   ): FighterSnapshot | null {
     let best: FighterSnapshot | null = null;
-    let bestDist = Infinity;
+    let bestScore = Infinity;
     for (const f of list) {
       const d = this.distXZ(bot, f);
-      if (d < bestDist) {
-        bestDist = d;
+      let score = d;
+      if (distributeCrowd && d > 2.2) {
+        let h = 2166136261;
+        for (let i = 0; i < bot.id.length; i++) {
+          h = Math.imul(h ^ bot.id.charCodeAt(i), 16777619);
+        }
+        for (let i = 0; i < f.id.length; i++) {
+          h = Math.imul(h ^ f.id.charCodeAt(i), 16777619);
+        }
+        score += (((h >>> 0) % 1000) / 1000) * 3.8;
+      }
+      if (score < bestScore) {
+        bestScore = score;
         best = f;
       }
     }

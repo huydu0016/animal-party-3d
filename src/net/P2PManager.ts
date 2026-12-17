@@ -585,19 +585,25 @@ export class P2PManager {
       window.clearTimeout(retryTimer);
       this.retryTimers.delete(peerId);
     }
+    this.earlyIceByPeer.delete(peerId);
     const link = this.peers.get(peerId);
     if (!link) return;
     this.peers.delete(peerId);
-    try {
-      link.unreliable?.close();
-    } catch {
-      // ignore
+    for (const ch of [link.unreliable, link.reliable]) {
+      if (!ch) continue;
+      ch.onopen = null;
+      ch.onmessage = null;
+      ch.onclose = null;
+      ch.onerror = null;
+      try {
+        ch.close();
+      } catch {
+        // ignore
+      }
     }
-    try {
-      link.reliable?.close();
-    } catch {
-      // ignore
-    }
+    link.pc.onicecandidate = null;
+    link.pc.ondatachannel = null;
+    link.pc.onconnectionstatechange = null;
     try {
       link.pc.close();
     } catch {

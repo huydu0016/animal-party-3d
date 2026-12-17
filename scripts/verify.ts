@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import * as CANNON from 'cannon-es';
 import WebSocket from 'ws';
 import {
   ANIMAL_IDS,
@@ -9,10 +10,12 @@ import {
   DEFAULT_CUSTOM_RULES,
   DEFAULT_INPUT,
   MAP_IDS,
+  MAPS,
   PHYSICS,
   ULTIMATES,
   WEAPON_TYPES,
 } from '../shared/constants';
+import { buildArena } from '../shared/simulation/ArenaBuilder';
 import { GameSimulation } from '../shared/simulation/GameSimulation';
 import type {
   BossId,
@@ -323,11 +326,11 @@ function verifyScriptedCombatAndWeapons(): void {
       } else if (p1.weaponType === 'bomb' && !threwBomb) {
         pickedUpBomb = true;
         aimTicks++;
-        // Aim toward center conning tower face (0, 0) and throw mid-fuse so bomb explodes over deck
-        const dx = 0.0 - p1.x;
+        // Aim along the main submarine deck toward (-7.5, 0) and throw late-fuse so bomb explodes on deck
+        const dx = -7.5 - p1.x;
         const dz = 0.0 - p1.z;
         const d = Math.hypot(dx, dz) || 1;
-        const shouldThrow = aimTicks >= 130;
+        const shouldThrow = aimTicks >= 185;
         input = makeInput({ moveX: dx / d, moveZ: dz / d, punch: shouldThrow });
         if (shouldThrow) threwBomb = true;
       }
@@ -379,6 +382,7 @@ function verifyMapSimulation(mapId: MapId): void {
   let sawPirateWave = false;
   let sawBlackholePull = false;
   let sawCandyBelt = false;
+  let sawNorthPoleBelt = false;
   let sawGauntletActive = false;
   let sawSkyTowerTiles = false;
   let sawElimination = false;
@@ -447,6 +451,8 @@ function verifyMapSimulation(mapId: MapId): void {
       if (snap.hazard.phase === 'sucking' && snap.hazard.pullStrength > 0.2) sawBlackholePull = true;
     } else if (snap.hazard.map === 'candy_factory') {
       if (Math.abs(snap.hazard.beltOffset) > 0.1) sawCandyBelt = true;
+    } else if (snap.hazard.map === 'north_pole') {
+      if (Math.abs(snap.hazard.beltOffset) > 0.1) sawNorthPoleBelt = true;
     } else if (snap.hazard.map === 'gauntlet') {
       if (Math.abs(snap.hazard.sweeperAngle1) > 0.1 && Math.abs(snap.hazard.beltOffset) > 0.05) {
         sawGauntletActive = true;
@@ -614,6 +620,8 @@ function verifyMapSimulation(mapId: MapId): void {
     assert.ok(sawBlackholePull, 'blackhole: sucking phase should activate pullStrength > 0');
   } else if (mapId === 'candy_factory') {
     assert.ok(sawCandyBelt, 'candy_factory: beltOffset should scroll continuously');
+  } else if (mapId === 'north_pole') {
+    assert.ok(sawNorthPoleBelt, 'north_pole: beltOffset should scroll continuously');
   } else if (mapId === 'gauntlet') {
     assert.ok(sawGauntletActive, 'gauntlet: sweepers and conveyor belt should animate');
   } else if (mapId === 'sky_tower') {
@@ -720,19 +728,23 @@ function verifyBotDifficultiesAndModes(): void {
     assert.equal(snap.fighters.length, 2, 'Duel mode should have exactly 2 fighters');
   }
   duelSim.dispose();
-  // Verify all 12 AnimalIds instantiate and simulate cleanly
-  for (let batch = 0; batch < 2; batch++) {
+  // Verify all 14 AnimalIds instantiate and simulate cleanly
+  for (let batch = 0; batch * 6 < ANIMAL_IDS.length; batch++) {
     const batchAnimals = ANIMAL_IDS.slice(batch * 6, batch * 6 + 6);
+    const roster = batchAnimals.map((animal, idx) => ({
+      id: `a_${animal}`,
+      name: animal,
+      animal,
+      isBot: idx > 0,
+      color: '#ff595e',
+    }));
+    if (roster.length < 2) {
+      roster.push({ id: 'a_pad', name: 'pad', animal: 'corgi', isBot: true, color: '#1982c4' });
+    }
     const batchSim = new GameSimulation({
-      map: batch === 0 ? 'train' : 'volcano',
+      map: batch % 2 === 0 ? 'train' : 'volcano',
       targetScore: 3,
-      roster: batchAnimals.map((animal, idx) => ({
-        id: `a_${animal}`,
-        name: animal,
-        animal,
-        isBot: idx > 0,
-        color: '#ff595e',
-      })),
+      roster,
     });
     for (let t = 0; t < 60; t++) {
       batchSim.step(PHYSICS.FIXED_DT);
@@ -742,7 +754,7 @@ function verifyBotDifficultiesAndModes(): void {
   }
 
   console.log(
-    `   ✓ chill/normal/chaos difficulties, setBotDifficulty(), weapons mode (maxUnheld=${maxUnheld}), duel 1v1, and all 12 animals verified.`
+    `   ✓ chill/normal/chaos difficulties, setBotDifficulty(), weapons mode (maxUnheld=${maxUnheld}), duel 1v1, and all ${ANIMAL_IDS.length} animals verified.`
   );
 }
 
@@ -771,17 +783,26 @@ function verifyNewModesAndMechanics(): void {
     const p1 = snapBefore.fighters.find((f) => f.id === 'red_1')!;
     const p2 = snapBefore.fighters.find((f) => f.id === 'blue_1')!;
 
-    // Position red_1 slightly west of ball to drive it East into +X goal (x > 12.15 => Red scores)
-    const approachX = ball.x - 1.15;
-    const approachZ = ball.z;
+    // Approach behind the ball along the shot line toward East goal (13.2, 0) so Red drives it on target
+    const toGoalX = 13.2 - ball.x;
+    const toGoalZ = 0 - ball.z;
+    const toGoalLen = Math.hypot(toGoalX, toGoalZ) || 1;
+    const dirGoalX = toGoalX / toGoalLen;
+    const dirGoalZ = toGoalZ / toGoalLen;
+    const approachX = ball.x - dirGoalX * 1.15;
+    const approachZ = ball.z - dirGoalZ * 1.15;
     const dx = approachX - p1.x;
     const dz = approachZ - p1.z;
     const d = Math.hypot(dx, dz);
-    const aligned = p1.x < ball.x && Math.abs(p1.z - ball.z) < 0.9;
-    const driveX = aligned ? ball.x + 1.0 - p1.x : dx;
-    const driveZ = aligned ? ball.z - p1.z : dz;
+    const toBallX = ball.x - p1.x;
+    const toBallZ = ball.z - p1.z;
+    const toBallLen = Math.hypot(toBallX, toBallZ) || 1;
+    const dotGoal = (toBallX / toBallLen) * dirGoalX + (toBallZ / toBallLen) * dirGoalZ;
+    const aligned = p1.x < ball.x && dotGoal > 0.85 && Math.hypot(toBallX, toBallZ) < 2.25;
+    const driveX = aligned ? dirGoalX * 2.0 : dx;
+    const driveZ = aligned ? dirGoalZ * 2.0 : dz;
     const driveLen = Math.hypot(driveX, driveZ) || 1;
-    const closeToBall = Math.hypot(ball.x - p1.x, ball.z - p1.z) < 2.25 && aligned;
+    const closeToBall = aligned;
 
     soccerSim.setInput(
       'red_1',
@@ -2141,15 +2162,33 @@ function verifyWave4BSeason2(): void {
           }),
         );
       } else {
-        // Kite near altar edge (-5.6, 0) cleanly away from roar/slam while h2 takes boss telegraphs
-        const dxOut = -5.6 - h1.x;
-        const dzOut = 0 - h1.z;
+        // Kite cleanly outside roar (r=6.4) & any meteor telegraph while staying inside volcano octagon (apothem ~7.75)
+        let targetX = -6.9;
+        let targetZ = 0;
+        let shouldDodge = false;
+        for (const tl of b.telegraphs) {
+          const tdx = h1.x - tl.x;
+          const tdz = h1.z - tl.z;
+          const td = Math.hypot(tdx, tdz);
+          if (td <= tl.radius + 0.7) {
+            if (tl.progress > 0.72) shouldDodge = true;
+            // Shift along safe circle r=6.9 away from meteor
+            const ang = Math.atan2(h1.z, h1.x) + 0.9;
+            targetX = Math.cos(ang) * 6.9;
+            targetZ = Math.sin(ang) * 6.9;
+            break;
+          }
+        }
+        const dxOut = targetX - h1.x;
+        const dzOut = targetZ - h1.z;
         const dOut = Math.hypot(dxOut, dzOut) || 1;
         rexSim.setInput(
           'h1',
           makeInput({
-            moveX: dOut > 0.8 ? dxOut / dOut : 0,
-            moveZ: dOut > 0.8 ? dzOut / dOut : 0,
+            moveX: dOut > 0.6 ? dxOut / dOut : 0,
+            moveZ: dOut > 0.6 ? dzOut / dOut : 0,
+            sprint: dOut > 1.8 && h1.stamina > 25,
+            dodge: shouldDodge,
           }),
         );
       }
@@ -2317,8 +2356,10 @@ function verifyWave4BSeason2(): void {
   assert.ok(sawVoidStun, 'mecha_void: reflected boss_orb must stun boss');
   voidSim.dispose();
 
-  // D1. All 12 Animal Ultimates verified cleanly in Practice Dojo (8 punches vs dummy -> +14% ultCharge each -> ult: true)
+  // D1. All 14 Animal Ultimates verified cleanly in Practice Dojo (8 punches vs dummy -> +14% ultCharge each -> ult: true)
   const ultAnimalsSeen = new Set<string>();
+  let sawGoldenSurge = false;
+  let sawHuskyFreeze = false;
   const dojoUltSim = new GameSimulation({
     map: 'stadium',
     targetScore: 3,
@@ -2364,13 +2405,32 @@ function verifyWave4BSeason2(): void {
       if (after.events.some((e) => e.type === 'ultimate' && e.actorId === 'ult_tester' && e.animal === animal)) {
         popped = true;
         ultAnimalsSeen.add(animal);
+        if (animal === 'golden') {
+          const selfAfter = after.fighters.find((f) => f.id === 'ult_tester');
+          if (
+            after.events.some((e) => e.type === 'powerup' && e.actorId === 'ult_tester') &&
+            (selfAfter?.powerTimer ?? 0) > 1.5
+          ) {
+            sawGoldenSurge = true;
+          }
+        }
+        if (animal === 'husky') {
+          if (
+            after.events.some((e) => e.type === 'freeze' && e.actorId === 'ult_tester') &&
+            after.fighters.some((f) => f.isDummy && (f.frozenTimer ?? 0) > 1.0)
+          ) {
+            sawHuskyFreeze = true;
+          }
+        }
       }
       if (popped && after.fighters[0].ultActiveTimer === 0) break;
     }
     assert.ok(popped, `Expected animal "${animal}" to charge and trigger its Ultimate`);
   }
   dojoUltSim.dispose();
-  assert.equal(ultAnimalsSeen.size, 12, 'All 12 Animal Ultimates must trigger');
+  assert.equal(ultAnimalsSeen.size, 14, 'All 14 Animal Ultimates must trigger');
+  assert.ok(sawGoldenSurge, 'golden Ultimate must trigger heroic speed/power surge');
+  assert.ok(sawHuskyFreeze, 'husky Ultimate must emit blizzard freeze shockwave on nearby foes');
 
   // D2. Boss Defeat ('bossDefeat' + match_end) with 4 fighters raiding magma_rex
   const raidAnimals = ANIMAL_IDS.slice(0, 4);
@@ -2490,43 +2550,81 @@ function verifyWave4BSeason2(): void {
   let sawGlassBreak = false;
   let sawCheckpoint = false;
   let sawFinish = false;
-  for (let i = 0; i < 1800; i++) {
+  for (let i = 0; i < 3000; i++) {
     const cur = raceSim.getSnapshot();
     if (cur.phase !== 'playing') break;
     const r1 = cur.fighters.find((f) => f.id === 'racer1')!;
     const r2 = cur.fighters.find((f) => f.id === 'racer2')!;
 
-    // Align r1 onto next solid glass pane (strictly ahead: t.z < r1.z - 0.7) and jump gaps between rows
-    let targetX1 = 0;
-    let jumpGlass = false;
-    if (r1.z < 0 && r1.z > -22.5 && cur.destructibleTiles) {
+    // Align r1 onto next solid glass pane (braking slightly before side-switching across rows so all 64 glass layouts clear cleanly)
+    let mx1 = 0;
+    let mz1 = -1;
+    let jump1 = false;
+    let sprint1 = r1.stamina > 22 && !r1.exhausted;
+    if (r1.z < -5.5 && r1.z > -22.5 && cur.destructibleTiles) {
+      const curSolid = cur.destructibleTiles.find(
+        (t) => t.glass && !t.broken && t.maxHp > 10 && Math.abs(t.z - r1.z) <= 1.25,
+      );
       const nextSolid = cur.destructibleTiles
-        .filter((t) => t.glass && !t.broken && t.maxHp > 10 && t.z < r1.z - 0.7)
+        .filter((t) => t.glass && !t.broken && t.maxHp > 10 && t.z < r1.z - 0.85)
         .sort((a, b) => b.z - a.z)[0];
-      if (nextSolid) {
-        targetX1 = nextSolid.x;
-        if (r1.z < -6.8 && r1.z - nextSolid.z <= 2.95 && r1.z - nextSolid.z >= 1.5) {
-          jumpGlass = true;
+      if (curSolid && nextSolid && Math.sign(curSolid.x) !== Math.sign(nextSolid.x)) {
+        const launchX = Math.sign(curSolid.x) * 0.85;
+        if (Math.abs(r1.x - launchX) > 0.6 || r1.z > curSolid.z + 0.1) {
+          mx1 = Math.abs(launchX - r1.x) > 0.2 ? Math.sign(launchX - r1.x) * 0.85 : 0;
+          mz1 = r1.z > curSolid.z - 0.3 ? -0.45 : 0;
+          sprint1 = false;
+        } else {
+          const dx = nextSolid.x - r1.x;
+          const dz = nextSolid.z - r1.z;
+          const dl = Math.hypot(dx, dz) || 1;
+          mx1 = dx / dl;
+          mz1 = dz / dl;
+          jump1 = true;
         }
+      } else if (nextSolid) {
+        const dx = nextSolid.x - r1.x;
+        const dz = nextSolid.z - r1.z;
+        const dl = Math.hypot(dx, dz) || 1;
+        mx1 = dx / dl;
+        mz1 = dz / dl;
+        if (r1.z - nextSolid.z <= 2.25 && r1.z - nextSolid.z >= 1.15) {
+          jump1 = true;
+        }
+      } else if (curSolid) {
+        const dx = curSolid.x - r1.x;
+        mx1 = Math.abs(dx) > 0.2 ? Math.sign(dx) * 0.5 : 0;
+        mz1 = -1;
+        if (r1.z <= curSolid.z - 0.3) jump1 = true;
       }
+    } else {
+      const nextSolid = cur.destructibleTiles
+        ?.filter((t) => t.glass && !t.broken && t.maxHp > 10 && t.z < r1.z - 0.7)
+        .sort((a, b) => b.z - a.z)[0];
+      let goalX = r1.z <= -22.2 || r1.z >= -3.5 ? 0 : r1.x;
+      if (r1.z < -3.5 && r1.z >= -7.5 && nextSolid) {
+        goalX = nextSolid.x;
+      } else if (r1.z < 8.5 && r1.z > -3.5) {
+        goalX = Math.sin(i * 0.05) * 1.2;
+      }
+      const dx = goalX - r1.x;
+      mx1 = Math.abs(dx) > 0.2 ? Math.sign(dx) * 0.85 : 0;
+      mz1 = -1;
+      const nearObs = (r1.z >= 21.2 && r1.z <= 23.0) || (r1.z >= 15.2 && r1.z <= 17.0);
+      const edge =
+        (r1.z <= 27.7 && r1.z >= 26.8) ||
+        (r1.z <= 11.7 && r1.z >= 10.8) ||
+        (r1.z <= -4.65 && r1.z >= -5.6) ||
+        (r1.z <= -29.3 && r1.z >= -30.5);
+      jump1 = nearObs || edge;
     }
-    const nearObstacleJump =
-      Math.abs(r1.z - 21.0) < 1.8 ||
-      Math.abs(r1.z - 15.0) < 1.8 ||
-      jumpGlass;
-    const edgeJump =
-      (r1.z <= 27.7 && r1.z >= 26.8) ||
-      (r1.z <= 11.7 && r1.z >= 10.8) ||
-      (r1.z <= -4.65 && r1.z >= -5.6) ||
-      (r1.z <= -29.3 && r1.z >= -30.5);
-    const dx1 = targetX1 - r1.x;
     raceSim.setInput(
       'racer1',
       makeInput({
-        moveX: Math.abs(dx1) > 0.2 ? Math.sign(dx1) * 0.9 : 0,
-        moveZ: -1,
-        sprint: r1.stamina > 22 && !r1.exhausted,
-        jump: r1.grounded && (edgeJump || nearObstacleJump),
+        moveX: mx1,
+        moveZ: mz1,
+        sprint: sprint1,
+        jump: r1.grounded && jump1,
       }),
     );
 
@@ -2683,6 +2781,399 @@ function verifyWave4BSeason2(): void {
   );
 }
 
+function verifyWave8BNorthPoleAndAwards(): void {
+  console.log('2h. Verifying Wave 8B (north_pole hearth/conveyors/blizzard/sleighDrop + extended matchStats & MVP awards)...');
+
+  // 1) Collider geometry (courtyard y=0, hearth plinth y=0.25, center firebox pillar r=0.72) + opposing conveyors + blizzard vs hearth + sleighDrop
+  const npSim = new GameSimulation({
+    map: 'north_pole',
+    targetScore: 1,
+    gameMode: 'brawl',
+    roster: [
+      { id: 'np_cold', name: 'ColdTest', animal: 'golden', isBot: false, color: '#ff595e' },
+      { id: 'np_warm', name: 'WarmTest', animal: 'husky', isBot: false, color: '#38bdf8' },
+    ],
+    customRules: {
+      ...DEFAULT_CUSTOM_RULES,
+      weaponRate: 'off',
+      enableChaos: false,
+      enablePoisonFog: false,
+    },
+  });
+
+  // Settle on courtyard (top y=0 -> sphere center y ~ FIGHTER_RADIUS 0.55)
+  for (let i = 0; i < 45; i++) npSim.step(PHYSICS.FIXED_DT);
+  const settled = npSim.getSnapshot();
+  assert.equal(settled.hazard.map, 'north_pole');
+  const fCold0 = settled.fighters.find((f) => f.id === 'np_cold')!;
+  assert.ok(Math.abs(fCold0.y - PHYSICS.FIGHTER_RADIUS) < 0.12, `Expected courtyard ground y~0.55, got ${fCold0.y}`);
+
+  // Walk np_warm toward center (0, 0): must settle onto raised hearth plinth (top y=0.25 -> sphere y ~ 0.80) and be blocked by 0.72m firebox pillar
+  for (let i = 0; i < 150; i++) {
+    const cur = npSim.getSnapshot().fighters.find((f) => f.id === 'np_warm')!;
+    const d = Math.hypot(cur.x, cur.z) || 1;
+    npSim.setInput(
+      'np_warm',
+      makeInput({
+        moveX: -cur.x / d,
+        moveZ: -cur.z / d,
+      }),
+    );
+    npSim.step(PHYSICS.FIXED_DT);
+  }
+  const onPlinth = npSim.getSnapshot().fighters.find((f) => f.id === 'np_warm')!;
+  const plinthDist = Math.hypot(onPlinth.x, onPlinth.z);
+  assert.ok(plinthDist >= 1.05 && plinthDist <= 2.6, `Expected hearth pillar to block center at r~1.27, got r=${plinthDist}`);
+  assert.ok(Math.abs(onPlinth.y - (0.25 + PHYSICS.FIGHTER_RADIUS)) < 0.15, `Expected hearth plinth y~0.80, got ${onPlinth.y}`);
+
+  // Run opposing North/South conveyor test: walk np_cold onto South belt (z=+6.3) and np_warm onto North belt (z=-6.3)
+  npSim.resetMatch();
+  for (let i = 0; i < 40; i++) npSim.step(PHYSICS.FIXED_DT);
+  for (let i = 0; i < 120; i++) {
+    const s = npSim.getSnapshot();
+    const fc = s.fighters.find((f) => f.id === 'np_cold')!;
+    const fw = s.fighters.find((f) => f.id === 'np_warm')!;
+    const dcZ = 6.3 - fc.z;
+    const dwZ = -6.3 - fw.z;
+    npSim.setInput('np_cold', makeInput({ moveX: -fc.x * 0.25, moveZ: Math.abs(dcZ) > 0.35 ? Math.sign(dcZ) : 0 }));
+    npSim.setInput('np_warm', makeInput({ moveX: -fw.x * 0.25, moveZ: Math.abs(dwZ) > 0.35 ? Math.sign(dwZ) : 0 }));
+    npSim.step(PHYSICS.FIXED_DT);
+  }
+  // Coast with zero player input on both belts -> opposing X velocities!
+  for (let i = 0; i < 45; i++) {
+    npSim.setInput('np_cold', makeInput());
+    npSim.setInput('np_warm', makeInput());
+    npSim.step(PHYSICS.FIXED_DT);
+  }
+  const beltSnap = npSim.getSnapshot();
+  const fcBelt = beltSnap.fighters.find((f) => f.id === 'np_cold')!;
+  const fwBelt = beltSnap.fighters.find((f) => f.id === 'np_warm')!;
+  assert.ok(
+    fcBelt.vx * fwBelt.vx < -0.5,
+    `Expected opposing North/South conveyor belts on north_pole (fc.vx=${fcBelt.vx}, fw.vx=${fwBelt.vx})`,
+  );
+
+  // Move np_cold outside hearth (x=7.5, z=0) and np_warm inside hearth (x=2.2, z=0), advance through sleighDrop (14s) and blizzard (18s -> chill freeze)
+  npSim.resetMatch();
+  for (let i = 0; i < 40; i++) npSim.step(PHYSICS.FIXED_DT);
+  let sawSleighActive = false;
+  let sawSleighDrop = false;
+  let sawBlizzard = false;
+  let sawBlizzardFreeze = false;
+  let sawHearthWarm = false;
+  let chilledPeakOutside = 0;
+  let movedIntoHearthToWarm = false;
+
+  for (let tick = 0; tick < 2100; tick++) {
+    const cur = npSim.getSnapshot();
+    const fc = cur.fighters.find((f) => f.id === 'np_cold')!;
+    const fw = cur.fighters.find((f) => f.id === 'np_warm')!;
+    const haz = cur.hazard.map === 'north_pole' ? cur.hazard : null;
+
+    if (haz?.sleighActive) sawSleighActive = true;
+    if (haz?.blizzardActive) sawBlizzard = true;
+
+    // Warm fighter stays safely inside hearthRadius (2.2, 0)
+    const dwx = 2.2 - fw.x;
+    const dwz = 0 - fw.z;
+    const dw = Math.hypot(dwx, dwz) || 1;
+    npSim.setInput(
+      'np_warm',
+      makeInput({ moveX: dw > 0.35 ? dwx / dw : 0, moveZ: dw > 0.35 ? dwz / dw : 0 }),
+    );
+
+    // Cold fighter stands outside hearth at (7.5, 0) until frozen once by blizzard, then runs into hearth (2.2, 0) to melt chill & trigger hearthWarm!
+    const targetColdX = movedIntoHearthToWarm ? -2.2 : 7.5;
+    const dcx = targetColdX - fc.x;
+    const dcz = 0 - fc.z;
+    const dc = Math.hypot(dcx, dcz) || 1;
+    npSim.setInput(
+      'np_cold',
+      makeInput({ moveX: dc > 0.45 ? dcx / dc : 0, moveZ: dc > 0.45 ? dcz / dc : 0 }),
+    );
+
+    npSim.step(PHYSICS.FIXED_DT);
+    const evSnap = npSim.flushSnapshot();
+    assertFiniteSnapshot(evSnap, `north_pole@${tick}`);
+    const fcAfter = evSnap.fighters.find((f) => f.id === 'np_cold')!;
+    const fwAfter = evSnap.fighters.find((f) => f.id === 'np_warm')!;
+    if ((fcAfter.chillProgress ?? 0) > chilledPeakOutside) {
+      chilledPeakOutside = fcAfter.chillProgress ?? 0;
+    }
+    assert.equal(fwAfter.chillProgress ?? 0, 0, 'Fighter inside hearthRadius must stay warm (chillProgress=0)');
+
+    for (const ev of evSnap.events) {
+      if (ev.type === 'sleighDrop') sawSleighDrop = true;
+      if (ev.type === 'freeze' && ev.targetId === 'np_cold') {
+        sawBlizzardFreeze = true;
+        movedIntoHearthToWarm = true;
+      }
+      if (ev.type === 'hearthWarm' && ev.actorId === 'np_cold') {
+        sawHearthWarm = true;
+      }
+    }
+    if (sawSleighActive && sawSleighDrop && sawBlizzard && sawBlizzardFreeze && sawHearthWarm) break;
+  }
+
+  assert.ok(sawSleighActive, 'north_pole: Santa sleigh must sweep across map');
+  assert.ok(sawSleighDrop, 'north_pole: sleigh midpoint must emit sleighDrop and drop gifts');
+  assert.ok(sawBlizzard, 'north_pole: blizzardActive must trigger after 18s');
+  assert.ok(chilledPeakOutside > 0.5 && sawBlizzardFreeze, 'north_pole: blizzard outside hearth must chill and freeze fighter');
+  assert.ok(sawHearthWarm, 'north_pole: entering hearth while chilled must melt chill and emit hearthWarm');
+  assert.ok(npSim.getSnapshot().crates.length >= 2 || npSim.getSnapshot().weapons.length >= 1, 'north_pole: sleighDrop must spawn crates/weapon');
+  npSim.dispose();
+
+  // 2) Guaranteed fallback award ('Ngôi Sao Giáng Sinh') on clean zero-action win + funny awards on crate break
+  const awSim = new GameSimulation({
+    map: 'north_pole',
+    targetScore: 1,
+    gameMode: 'brawl',
+    roster: makeRoster(2, 0),
+    customRules: {
+      ...DEFAULT_CUSTOM_RULES,
+      weaponRate: 'off',
+      enableChaos: false,
+      enablePoisonFog: false,
+    },
+  });
+  for (let i = 0; i < 40; i++) awSim.step(PHYSICS.FIXED_DT);
+  for (let i = 0; i < 240; i++) {
+    awSim.setInput('human_2', makeInput({ moveX: 1, moveZ: 0, sprint: true }));
+    awSim.step(PHYSICS.FIXED_DT);
+    if (awSim.getSnapshot().phase === 'match_end') break;
+  }
+  const awEnd = awSim.getSnapshot();
+  assert.equal(awEnd.phase, 'match_end');
+  assert.ok((awEnd.awards?.length ?? 0) >= 1, 'match_end must always expose at least 1 MVP award (fallback Ngôi Sao Giáng Sinh)');
+  assert.equal(awEnd.awards?.[0]?.title, 'Ngôi Sao Giáng Sinh');
+  assert.ok(awEnd.matchStats?.['human_1'] && 'cratesBroken' in awEnd.matchStats['human_1']);
+  assert.ok('freezes' in awEnd.matchStats['human_1'] && 'ultsUsed' in awEnd.matchStats['human_1']);
+  awSim.dispose();
+
+  console.log(
+    '   ✓ Wave 8B (north_pole hearth/conveyors/blizzard/sleighDrop, extended matchStats & MVP awards) verified.',
+  );
+}
+
+function verifyWave10B10PlayerAndControls(): void {
+  console.log(
+    '2i. Verifying Wave 10B (16x10=160 spawns over solid ground, 10P stress across 5 arenas + 5v5 teams + Boss HP scaling + buffers/turnaround/auto-aim)...',
+  );
+
+  // 1) Verify ALL 16 x 10 = 160 spawn points land cleanly over solid ArenaBuilder ground
+  let verifiedSpawns = 0;
+  for (const mapId of Object.keys(MAPS) as MapId[]) {
+    const meta = MAPS[mapId];
+    assert.equal(meta.spawnPoints.length, 10, `Map "${mapId}" must define 10 spawnPoints`);
+    const world = new CANNON.World();
+    const fMat = new CANNON.Material('fighter');
+    const wMat = new CANNON.Material('weapon');
+    const arena = buildArena(world, mapId, fMat, wMat, { isSoccerMode: mapId === 'stadium' });
+    meta.spawnPoints.forEach(([sx, sy, sz], idx) => {
+      assert.ok(
+        arena.isOverSafeGround(sx, sz, 0.45),
+        `Spawn ${mapId}[${idx}] (${sx},${sy},${sz}) must be over safe ground`,
+      );
+      const surfY = arena.getSurfaceY(sx, sz);
+      assert.ok(surfY !== null && sy >= surfY + 0.5, `Spawn ${mapId}[${idx}] surfaceY check failed (surfY=${surfY}, sy=${sy})`);
+      assert.equal(arena.getEliminationType(sy), null, `Spawn ${mapId}[${idx}] must not trigger immediate elimination`);
+      verifiedSpawns += 1;
+    });
+    arena.dispose();
+  }
+  assert.equal(verifiedSpawns, 160, 'Expected 160 validated spawn points across 16 maps');
+
+  // 2) 10-Fighter Stress Simulation Test across north_pole, pirate, submarine, stadium (5v5), and plaza for 320 ticks
+  const stressMaps: Array<{ map: MapId; gameMode: 'brawl' | 'teams' | 'plaza' }> = [
+    { map: 'north_pole', gameMode: 'brawl' },
+    { map: 'pirate', gameMode: 'teams' },
+    { map: 'submarine', gameMode: 'brawl' },
+    { map: 'stadium', gameMode: 'teams' },
+    { map: 'plaza', gameMode: 'plaza' },
+  ];
+  for (const cfg of stressMaps) {
+    const roster10 = makeRoster(2, 8);
+    assert.equal(roster10.length, 10);
+    const sim10 = new GameSimulation({
+      map: cfg.map,
+      gameMode: cfg.gameMode,
+      targetScore: 3,
+      roster: roster10,
+      customRules: {
+        ...DEFAULT_CUSTOM_RULES,
+        weaponRate: 'normal',
+        enablePoisonFog: false,
+      },
+    });
+    const init10 = sim10.getSnapshot();
+    assert.equal(init10.fighters.length, 10, `${cfg.map}: expected 10 active fighters`);
+    if (cfg.gameMode === 'teams') {
+      const reds = init10.fighters.filter((f) => f.team === 'red');
+      const blues = init10.fighters.filter((f) => f.team === 'blue');
+      assert.equal(reds.length, 5, `${cfg.map} teams: expected 5 Red fighters`);
+      assert.equal(blues.length, 5, `${cfg.map} teams: expected 5 Blue fighters`);
+      if (cfg.map === 'stadium' || cfg.map === 'pirate') {
+        assert.ok(reds.every((f) => f.x < 0), `${cfg.map}: all 5 Red fighters must spawn on West side`);
+        assert.ok(blues.every((f) => f.x > 0), `${cfg.map}: all 5 Blue fighters must spawn on East side`);
+      }
+    }
+
+    for (let tick = 0; tick < 320; tick++) {
+      sim10.setInput('human_1', makeInput({ moveX: Math.sin(tick * 0.05) * 0.6, punch: tick % 25 === 0 }));
+      sim10.setInput('human_2', makeInput({ moveZ: Math.cos(tick * 0.05) * 0.6, jump: tick % 50 === 0 }));
+      sim10.step(PHYSICS.FIXED_DT);
+      const snap = sim10.flushSnapshot();
+      assertFiniteSnapshot(snap, `10p_${cfg.map}@${tick}`);
+      // Zero tick-1 / spawn-grace fallouts during initial 45 ticks (0.75s)
+      if (tick === 45) {
+        const alive45 = snap.fighters.filter((f) => f.alive).length;
+        assert.equal(alive45, 10, `${cfg.map}: expected all 10 fighters alive after spawn grace (got ${alive45})`);
+      }
+    }
+    sim10.dispose();
+  }
+
+  // 3) 10-Player Boss Raid HP Scaling check
+  const boss4Sim = new GameSimulation({
+    map: 'volcano',
+    gameMode: 'boss_raid',
+    bossId: 'magma_rex',
+    targetScore: 1,
+    roster: makeRoster(4, 0),
+  });
+  const boss10Sim = new GameSimulation({
+    map: 'volcano',
+    gameMode: 'boss_raid',
+    bossId: 'magma_rex',
+    targetScore: 1,
+    roster: makeRoster(2, 8),
+  });
+  assert.equal(boss4Sim.getSnapshot().boss?.maxHp, BOSSES.magma_rex.maxHp);
+  const expectedBoss10Hp = Math.round(BOSSES.magma_rex.maxHp * (1 + 0.16 * 6));
+  assert.equal(
+    boss10Sim.getSnapshot().boss?.maxHp,
+    expectedBoss10Hp,
+    `Expected 10P Boss HP=${expectedBoss10Hp}`,
+  );
+  boss4Sim.dispose();
+  boss10Sim.dispose();
+
+  // 4) Office Combat Feel checks: 110ms jump buffer (no mid-air double jump), 120ms punch buffer, 1.42x turnaround, +/-22deg auto-aim
+  const feelSim = new GameSimulation({
+    map: 'stadium',
+    targetScore: 3,
+    roster: [
+      { id: 'hero', name: 'OfficeHero', animal: 'corgi', isBot: false, color: '#ff595e' },
+      { id: 'target', name: 'DummyBot', animal: 'cat', isBot: false, color: '#1982c4' },
+    ],
+    customRules: {
+      ...DEFAULT_CUSTOM_RULES,
+      weaponRate: 'off',
+      enableChaos: false,
+      enablePoisonFog: false,
+    },
+  });
+  for (let i = 0; i < 40; i++) feelSim.step(PHYSICS.FIXED_DT);
+
+  // Jump once, then buffer jump 4 ticks (67ms < 110ms) before touching down -> must cleanly auto-jump right on landing!
+  let midAirJumps = 0;
+  feelSim.setInput('hero', makeInput({ jump: true }));
+  feelSim.step(PHYSICS.FIXED_DT);
+  feelSim.setInput('hero', makeInput({ jump: false }));
+  let rejumpedOnLanding = false;
+  let wasAirborne = true;
+  let touchedGroundOnce = false;
+  for (let t = 0; t < 80; t++) {
+    const before = feelSim.getSnapshot().fighters[0];
+    // Try double jump mid-air at tick 12 -> vy must NOT spike upward in mid-air
+    const tryDouble = t === 12;
+    // Buffer jump 4 ticks before expected landing around t=46 -> wait for falling y < 1.1
+    const preLandBuffer = wasAirborne && !touchedGroundOnce && before.vy < -1.0 && before.y < 1.05 && before.y > 0.62;
+    feelSim.setInput('hero', makeInput({ jump: tryDouble || preLandBuffer }));
+    feelSim.step(PHYSICS.FIXED_DT);
+    const after = feelSim.getSnapshot().fighters[0];
+    if (tryDouble && after.vy > before.vy + 2.0) midAirJumps += 1;
+    if (after.grounded) touchedGroundOnce = true;
+    if (touchedGroundOnce && after.vy > 4.0) {
+      rejumpedOnLanding = true;
+      break;
+    }
+    wasAirborne = !after.grounded;
+  }
+  assert.equal(midAirJumps, 0, 'Mid-air jump press must never trigger double jump');
+  assert.ok(rejumpedOnLanding, 'Pre-landing jump within 110ms buffer must trigger clean jump on landing');
+
+  // Punch buffer (120ms): fire punch 1, tap punch 2 near end of cooldown (~4 ticks before recovery) and release -> must execute punch 2 automatically!
+  for (let i = 0; i < 45; i++) {
+    feelSim.setInput('hero', makeInput());
+    feelSim.step(PHYSICS.FIXED_DT);
+  }
+  feelSim.setInput('hero', makeInput({ punch: true }));
+  feelSim.step(PHYSICS.FIXED_DT);
+  feelSim.setInput('hero', makeInput({ punch: false }));
+  let bufferedPunchFired = false;
+  for (let t = 0; t < 35; t++) {
+    // Punch 1 cooldown is ~0.35s (~21 ticks). Buffer tap at t=17 (4 ticks before 21 = ~67ms < 120ms) and release at t=18
+    feelSim.setInput('hero', makeInput({ punch: t === 17 }));
+    feelSim.step(PHYSICS.FIXED_DT);
+    const curAction = feelSim.getSnapshot().fighters[0].action;
+    if (t >= 18 && curAction === 'punch') {
+      bufferedPunchFired = true;
+      break;
+    }
+  }
+  assert.ok(bufferedPunchFired, 'Punch pressed inside 120ms recovery buffer must execute automatically');
+
+  // Auto-aim + 1.42x turnaround: hero sprints East (+X), suddenly reverses West (-X) -> strong turnaround deceleration; walk close to target within +/-20deg and punch -> faces target and hits!
+  feelSim.resetMatch();
+  for (let i = 0; i < 40; i++) feelSim.step(PHYSICS.FIXED_DT);
+  for (let i = 0; i < 30; i++) {
+    feelSim.setInput('hero', makeInput({ moveX: 1, sprint: true }));
+    feelSim.step(PHYSICS.FIXED_DT);
+  }
+  const vxBeforeTurn = feelSim.getSnapshot().fighters[0].vx;
+  for (let i = 0; i < 6; i++) {
+    feelSim.setInput('hero', makeInput({ moveX: -1, sprint: true }));
+    feelSim.step(PHYSICS.FIXED_DT);
+  }
+  const vxAfterTurn = feelSim.getSnapshot().fighters[0].vx;
+  assert.ok(
+    vxBeforeTurn > 4.0 && vxAfterTurn < vxBeforeTurn - 3.6,
+    `Turnaround must decelerate briskly (before=${vxBeforeTurn}, after6ticks=${vxAfterTurn})`,
+  );
+
+  // Walk hero near target, align slightly off-axis (~15 deg within 2.4m), tap punch -> gentle auto-aim must hit target!
+  feelSim.resetMatch();
+  for (let i = 0; i < 40; i++) feelSim.step(PHYSICS.FIXED_DT);
+  let autoAimHit = false;
+  for (let i = 0; i < 180; i++) {
+    const s = feelSim.getSnapshot();
+    const h = s.fighters[0];
+    const tgt = s.fighters[1];
+    const dx = tgt.x - h.x;
+    const dz = tgt.z - h.z;
+    const d = Math.hypot(dx, dz) || 1;
+    // Slight 14-degree offset while closing in, then stop turning and tap punch within 2.0m
+    if (d > 1.75) {
+      const ang = Math.atan2(dx, dz) + 0.24;
+      feelSim.setInput('hero', makeInput({ moveX: Math.sin(ang), moveZ: Math.cos(ang), sprint: true }));
+    } else {
+      feelSim.setInput('hero', makeInput({ punch: i % 8 === 0 }));
+    }
+    feelSim.step(PHYSICS.FIXED_DT);
+    if (feelSim.flushSnapshot().events.some((e) => e.type === 'hit' && e.actorId === 'hero')) {
+      autoAimHit = true;
+      break;
+    }
+  }
+  assert.ok(autoAimHit, 'Gentle +/-22deg auto-aim within 2.45m must connect punch on slightly off-angle target');
+  feelSim.dispose();
+
+  console.log(
+    '   ✓ Wave 10B (160 spawns, 10P stress x 5 arenas, 5v5 teams, Boss HP scale, buffers, 1.42x turnaround & +/-22deg auto-aim) verified.',
+  );
+}
+
 class WsTestClient {
   readonly ws: WebSocket;
   readonly messages: ServerMessage[] = [];
@@ -2835,6 +3326,16 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
     assert.equal(manifestRes.status, 200, 'GET /models/manifest.json should return 200');
     const manifestJson = (await manifestRes.json()) as { models?: Record<string, string> };
     assert.ok(manifestJson && typeof manifestJson.models === 'object', 'manifest.json must contain models object');
+    for (const modelAnimal of ['corgi', 'croc', 'dino', 'otter', 'golden', 'husky'] as const) {
+      const modelPath = manifestJson.models[modelAnimal];
+      assert.equal(modelPath, `/models/${modelAnimal}.glb`, `manifest must list /models/${modelAnimal}.glb`);
+      const glbRes = await fetch(`http://127.0.0.1:3456${modelPath}`);
+      assert.equal(glbRes.status, 200, `GET ${modelPath} should return HTTP 200`);
+      const glbBuf = await glbRes.arrayBuffer();
+      assert.ok(glbBuf.byteLength > 1000, `Expected non-empty binary for ${modelPath}, got ${glbBuf.byteLength}B`);
+      const magic = new TextDecoder().decode(new Uint8Array(glbBuf, 0, 4));
+      assert.equal(magic, 'glTF', `${modelPath} must start with glTF binary magic header`);
+    }
 
     const client1 = new WsTestClient('ws://127.0.0.1:3456/ws');
     const client2 = new WsTestClient('ws://127.0.0.1:3456/ws');
@@ -2953,7 +3454,7 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
     const listed = roomsBody.rooms.find((r) => r.roomCode === roomCode);
     assert.ok(listed, `Expected GET /api/rooms to list active room ${roomCode}`);
     assert.equal(listed.playerCount, 2);
-    assert.equal(listed.maxFighters, 6);
+    assert.equal(listed.maxFighters, PHYSICS.MAX_FIGHTERS);
     assert.equal(listed.spectatorCount, 0);
     assert.equal(listed.phase, 'playing');
     assert.equal(
@@ -3160,9 +3661,9 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
       p2pGuest.close();
     }
 
-    // 6) Verify 7-player Spectator Queue (>6 cap), fair rotation on play_again, sessionLeaderboard, onFireStreak & WS dojo_spawn_weapon
+    // 6) Verify 11-player Spectator Queue (>10 active cap), auto-server on >=7 humans, leave rotation, play_again rotation, sessionLeaderboard, onFireStreak & WS dojo_spawn_weapon
     const qClients: WsTestClient[] = [];
-    for (let i = 0; i < 7; i++) {
+    for (let i = 0; i < 11; i++) {
       const qc = new WsTestClient('ws://127.0.0.1:3456/ws');
       await qc.open();
       qClients.push(qc);
@@ -3180,7 +3681,7 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
       assert.equal(qJoined0.type, 'room_joined');
       const qCode = qJoined0.roomCode;
 
-      for (let i = 1; i < 7; i++) {
+      for (let i = 1; i < 11; i++) {
         qClients[i].send({
           type: 'join_room',
           roomCode: qCode,
@@ -3191,30 +3692,59 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
       }
 
       const fullLobbyMsg = await qHost.waitFor(
-        (m) => m.type === 'lobby_state' && m.lobby.players.length === 7,
+        (m) => m.type === 'lobby_state' && m.lobby.players.length === 11,
       );
       assert.equal(fullLobbyMsg.type, 'lobby_state');
-      assert.equal(fullLobbyMsg.lobby.maxRoomPlayers, 10, 'LobbyState must report maxRoomPlayers = 10');
-      assert.equal(fullLobbyMsg.lobby.maxFighters, 6, 'LobbyState must report maxFighters = 6');
+      assert.equal(fullLobbyMsg.lobby.maxRoomPlayers, 12, 'LobbyState must report maxRoomPlayers = 12');
+      assert.equal(fullLobbyMsg.lobby.maxFighters, 10, 'LobbyState must report maxFighters = 10');
       assert.equal(
         fullLobbyMsg.lobby.players.filter((p) => !p.isSpectatorQueue).length,
-        6,
-        'First 6 players must be active fighters',
+        10,
+        'First 10 players must be active fighters',
       );
-      const q7Id = qClients[6].playerId!;
+      const q11Id = qClients[10].playerId!;
       assert.equal(
-        fullLobbyMsg.lobby.players.find((p) => p.id === q7Id)?.isSpectatorQueue,
+        fullLobbyMsg.lobby.players.find((p) => p.id === q11Id)?.isSpectatorQueue,
         true,
-        '7th player must enter with isSpectatorQueue: true',
+        '11th player must enter with isSpectatorQueue: true',
       );
 
-      const rooms7Res = await fetch('http://127.0.0.1:3456/api/rooms');
-      assert.equal(rooms7Res.status, 200);
-      const rooms7Json = (await rooms7Res.json()) as { rooms: PublicRoomInfo[] };
-      const listedQ = rooms7Json.rooms.find((r) => r.roomCode === qCode);
-      assert.ok(listedQ, 'GET /api/rooms must include 7-player room');
-      assert.equal(listedQ.playerCount, 7);
+      const rooms11Res = await fetch('http://127.0.0.1:3456/api/rooms');
+      assert.equal(rooms11Res.status, 200);
+      const rooms11Json = (await rooms11Res.json()) as { rooms: PublicRoomInfo[] };
+      const listedQ = rooms11Json.rooms.find((r) => r.roomCode === qCode);
+      assert.ok(listedQ, 'GET /api/rooms must include 11-player room');
+      assert.equal(listedQ.playerCount, 11);
+      assert.equal(listedQ.maxFighters, 10);
       assert.equal(listedQ.spectatorCount, 1);
+
+      // Verify when an active player leaves in lobby, 11th queued player promotes to active immediately, then re-join fills queue again
+      const leavingClient = qClients[9];
+      leavingClient.send({ type: 'leave_room' });
+      const promotedLobbyMsg = await qHost.waitFor(
+        (m) =>
+          m.type === 'lobby_state' &&
+          m.lobby.players.length === 10 &&
+          m.lobby.players.find((p) => p.id === q11Id)?.isSpectatorQueue === false,
+      );
+      assert.equal(promotedLobbyMsg.type, 'lobby_state');
+      // Re-join leavingClient as 11th -> becomes new queued spectator (qLastId)
+      leavingClient.send({
+        type: 'join_room',
+        roomCode: qCode,
+        name: 'QPlayer11Rejoin',
+        animal: 'husky',
+      });
+      await leavingClient.waitFor((m) => m.type === 'room_joined');
+      const rejoinedLobbyMsg = await qHost.waitFor(
+        (m) =>
+          m.type === 'lobby_state' &&
+          m.lobby.players.length === 11 &&
+          m.lobby.players.find((p) => p.id === leavingClient.playerId)?.isSpectatorQueue === true,
+      );
+      assert.equal(rejoinedLobbyMsg.type, 'lobby_state');
+      const qQueuedId = leavingClient.playerId!;
+      const qQueuedClient = leavingClient;
 
       qHost.send({
         type: 'update_settings',
@@ -3242,36 +3772,39 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
           m.lobby.settings.customRules?.enableColdSwim === false,
       );
 
-      qHost.send({ type: 'start_game', mode: 'server' });
-      const m1Start = await qHost.waitFor((m) => m.type === 'game_snapshot' && m.snapshot.map === 'iceberg');
+      // Even if client requests mode: 'p2p' with 10 active humans (>=7), server enforces authoritative game_snapshot!
+      qHost.send({ type: 'start_game', mode: 'p2p' });
+      const m1Start = await qHost.waitFor(
+        (m) => m.type === 'game_snapshot' && !m.snapshot.isPlaza && m.snapshot.map === 'iceberg',
+      );
       assert.equal(m1Start.type, 'game_snapshot');
-      assert.equal(m1Start.snapshot.fighters.length, 6, 'Match fighters must remain capped at 6');
+      assert.equal(m1Start.snapshot.fighters.length, 10, 'Match fighters must support all 10 active players');
       assert.ok(
-        !m1Start.snapshot.fighters.some((f) => f.id === q7Id),
-        'Queued spectator q7 must not spawn in fighters',
+        !m1Start.snapshot.fighters.some((f) => f.id === qQueuedId),
+        '11th queued spectator must not spawn in fighters',
       );
 
-      // Queued spectator q7 throws a mini_bomb live during Match 1
-      qClients[6].send({
+      // Queued 11th spectator throws a mini_bomb live during Match 1
+      qQueuedClient.send({
         type: 'input',
         input: makeInput({ punch: true, spectatorItem: 'mini_bomb', seq: 1 }),
       });
       const specThrowSnap = await qHost.waitFor(
         (m) =>
           m.type === 'game_snapshot' &&
-          Boolean(m.snapshot.projectiles?.some((p) => p.kind === 'mini_bomb' && p.ownerId === q7Id)),
+          Boolean(m.snapshot.projectiles?.some((p) => p.kind === 'mini_bomb' && p.ownerId === qQueuedId)),
       );
       assert.equal(specThrowSnap.type, 'game_snapshot');
 
-      // Eliminate players 2..6 quickly by walking radially outward off iceberg with enableColdSwim: false
+      // Eliminate active non-host fighters quickly by walking radially outward off iceberg with enableColdSwim: false
       const m1OutVecs = new Map<string, { mx: number; mz: number }>();
       for (const f of m1Start.snapshot.fighters) {
         const d = Math.hypot(f.x, f.z) || 1;
         m1OutVecs.set(f.id, { mx: f.x / d, mz: f.z / d });
       }
       for (let tick = 0; tick < 180; tick++) {
-        for (let idx = 1; idx < 6; idx++) {
-          const qc = qClients[idx];
+        for (const qc of qClients.slice(1)) {
+          if (qc === qQueuedClient) continue;
           const vec = (qc.playerId ? m1OutVecs.get(qc.playerId) : null) ?? { mx: 0, mz: 1 };
           qc.send({
             type: 'input',
@@ -3293,13 +3826,13 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
       const lb1 = m1EndMsg.snapshot.sessionLeaderboard?.find((e) => e.playerId === qHost.playerId);
       assert.ok(lb1 && lb1.wins === 1 && lb1.winStreak === 1, 'sessionLeaderboard must record Match 1 win');
 
-      // play_again -> queued q7 rotates FAIRLY into active fighters, while Match 2 runs for Host winStreak = 2
+      // play_again -> queued 11th player rotates FAIRLY into active fighters, while Match 2 runs for Host winStreak = 2
       const prePlayAgainIdx = qHost.messages.length;
       qHost.send({ type: 'play_again' });
       await qHost.waitFor(
         (m) =>
           m.type === 'lobby_state' &&
-          m.lobby.players.find((p) => p.id === q7Id)?.isSpectatorQueue === false,
+          m.lobby.players.find((p) => p.id === qQueuedId)?.isSpectatorQueue === false,
       );
       const m2Start = await qHost.waitFor(
         (m) =>
@@ -3307,10 +3840,10 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
           m.type === 'game_snapshot' &&
           !m.snapshot.isPlaza &&
           m.snapshot.phase === 'playing' &&
-          m.snapshot.fighters.some((f) => f.id === q7Id),
+          m.snapshot.fighters.some((f) => f.id === qQueuedId),
       );
       assert.equal(m2Start.type, 'game_snapshot');
-      assert.equal(m2Start.snapshot.fighters.length, 6);
+      assert.equal(m2Start.snapshot.fighters.length, 10);
 
       // Eliminate all active non-host fighters in Match 2 so Host hits winStreak === 2 -> onFireStreak === true
       const activeNonHostIds = new Set(
@@ -3380,7 +3913,7 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
       }
 
       console.log(
-        '   ✓ WS 7-player Spectator Queue, fair rotation, spectator bomb, sessionLeaderboard, onFireStreak, GET /api/rooms & dojo_spawn_weapon verified.',
+        '   ✓ WS 11-player Spectator Queue (>10 cap), 7+ server enforcement, leave promotion, fair rotation, sessionLeaderboard, onFireStreak, GET /api/rooms & dojo_spawn_weapon verified.',
       );
 
       // 7) Verify Season 2.0 WS Live Lobby Plaza (isPlaza: true, plaza_interact, vote pad -> settings.map) & set_custom_map
@@ -3518,8 +4051,10 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  assert.equal(ANIMAL_IDS.length, 12, 'Expected 12 animals in ANIMAL_IDS');
-  assert.equal(MAP_IDS.length, 13, 'Expected 13 maps in MAP_IDS');
+  assert.equal(ANIMAL_IDS.length, 14, 'Expected 14 animals in ANIMAL_IDS');
+  assert.equal(Object.keys(ULTIMATES).length, 14, 'Expected 14 animals in ULTIMATES');
+  assert.equal(MAP_IDS.length, 14, 'Expected 14 maps in MAP_IDS');
+  assert.equal(Object.keys(MAPS).length, 16, 'Expected 16 total maps in MAPS');
   assert.equal(WEAPON_TYPES.length, 13, 'Expected 13 weapon types in WEAPON_TYPES');
   verifyScriptedCombatAndWeapons();
   for (const mapId of MAP_IDS) {
@@ -3531,6 +4066,8 @@ async function main(): Promise<void> {
   verifyWave2BFidelity();
   verifyWave3BFeatures();
   verifyWave4BSeason2();
+  verifyWave8BNorthPoleAndAwards();
+  verifyWave10B10PlayerAndControls();
   await verifyMultiplayerServerE2E();
   console.log('\nALL AUTOMATED VERIFICATION CHECKS PASSED!');
 }

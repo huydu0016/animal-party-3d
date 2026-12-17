@@ -1,5 +1,109 @@
 import type { AnimalId, FighterSnapshot, GameEvent, MapId, WeaponType } from '../../shared/types';
 
+export type BgmTheme = 'christmas' | 'pirate' | 'space' | 'boss' | 'party';
+
+interface BgmPatternSpec {
+  bpm: number;
+  melody: number[];
+  bass: number[];
+  lead: 'marimba' | 'synth' | 'brass';
+  sleigh: boolean;
+  celesta: boolean;
+}
+
+const BGM_PATTERNS: Record<BgmTheme, BgmPatternSpec> = {
+  christmas: {
+    bpm: 128,
+    melody: [
+      523.25, 0, 659.25, 783.99, 0, 659.25, 880.0, 783.99,
+      698.46, 0, 880.0, 1046.5, 0, 880.0, 783.99, 659.25,
+      587.33, 0, 698.46, 880.0, 0, 783.99, 659.25, 587.33,
+      523.25, 659.25, 783.99, 0, 1046.5, 0, 783.99, 0,
+    ],
+    bass: [
+      130.81, 0, 196.0, 0, 130.81, 0, 196.0, 0,
+      174.61, 0, 220.0, 0, 174.61, 0, 196.0, 0,
+      146.83, 0, 196.0, 0, 196.0, 0, 146.83, 0,
+      130.81, 0, 196.0, 0, 130.81, 164.81, 196.0, 0,
+    ],
+    lead: 'marimba',
+    sleigh: true,
+    celesta: true,
+  },
+  pirate: {
+    bpm: 134,
+    melody: [
+      293.66, 349.23, 440.0, 0, 523.25, 440.0, 392.0, 349.23,
+      329.63, 392.0, 493.88, 0, 440.0, 392.0, 349.23, 329.63,
+      293.66, 349.23, 440.0, 523.25, 587.33, 0, 523.25, 440.0,
+      392.0, 440.0, 523.25, 392.0, 349.23, 329.63, 293.66, 0,
+    ],
+    bass: [
+      146.83, 0, 220.0, 0, 146.83, 0, 220.0, 0,
+      130.81, 0, 196.0, 0, 130.81, 0, 196.0, 0,
+      146.83, 0, 220.0, 0, 174.61, 0, 220.0, 0,
+      196.0, 0, 130.81, 0, 146.83, 0, 146.83, 0,
+    ],
+    lead: 'marimba',
+    sleigh: false,
+    celesta: false,
+  },
+  space: {
+    bpm: 124,
+    melody: [
+      440.0, 523.25, 659.25, 783.99, 880.0, 783.99, 659.25, 523.25,
+      349.23, 440.0, 523.25, 659.25, 698.46, 659.25, 523.25, 440.0,
+      392.0, 493.88, 587.33, 783.99, 659.25, 587.33, 493.88, 392.0,
+      440.0, 659.25, 880.0, 0, 783.99, 659.25, 523.25, 0,
+    ],
+    bass: [
+      110.0, 0, 110.0, 0, 164.81, 0, 110.0, 0,
+      87.31, 0, 87.31, 0, 130.81, 0, 174.61, 0,
+      98.0, 0, 98.0, 0, 146.83, 0, 196.0, 0,
+      110.0, 0, 164.81, 0, 220.0, 0, 164.81, 0,
+    ],
+    lead: 'synth',
+    sleigh: false,
+    celesta: true,
+  },
+  boss: {
+    bpm: 142,
+    melody: [
+      329.63, 0, 392.0, 493.88, 0, 523.25, 493.88, 392.0,
+      329.63, 0, 440.0, 523.25, 0, 587.33, 523.25, 493.88,
+      293.66, 0, 349.23, 440.0, 0, 493.88, 440.0, 392.0,
+      329.63, 493.88, 659.25, 0, 587.33, 523.25, 493.88, 392.0,
+    ],
+    bass: [
+      82.41, 82.41, 0, 123.47, 82.41, 0, 164.81, 0,
+      82.41, 82.41, 0, 130.81, 82.41, 0, 146.83, 0,
+      73.42, 73.42, 0, 110.0, 98.0, 0, 123.47, 0,
+      82.41, 0, 123.47, 146.83, 164.81, 0, 123.47, 0,
+    ],
+    lead: 'brass',
+    sleigh: false,
+    celesta: false,
+  },
+  party: {
+    bpm: 132,
+    melody: [
+      698.46, 0, 880.0, 783.99, 0, 698.46, 587.33, 698.46,
+      783.99, 0, 987.77, 880.0, 0, 783.99, 659.25, 783.99,
+      659.25, 0, 783.99, 1046.5, 0, 880.0, 783.99, 698.46,
+      587.33, 698.46, 880.0, 0, 1046.5, 0, 880.0, 0,
+    ],
+    bass: [
+      174.61, 0, 261.63, 0, 174.61, 0, 220.0, 0,
+      196.0, 0, 293.66, 0, 196.0, 0, 246.94, 0,
+      130.81, 0, 196.0, 0, 174.61, 0, 220.0, 0,
+      146.83, 0, 196.0, 0, 130.81, 0, 196.0, 0,
+    ],
+    lead: 'marimba',
+    sleigh: false,
+    celesta: false,
+  },
+};
+
 type AudioContextCtor = typeof AudioContext;
 
 /**
@@ -23,6 +127,7 @@ export class SoundManager {
   private nextStepTime = 0;
   private bgmStep = 0;
   private urgentBgm = false;
+  private bgmTheme: BgmTheme = 'christmas';
 
   private currentAmbientMap: MapId | null = null;
   private activeAmbientMap: MapId | null = null;
@@ -30,6 +135,8 @@ export class SoundManager {
 
   private readonly seenEventIds = new Set<string>();
   private readonly seenEventOrder: string[] = [];
+  private readonly pendingTimers = new Set<number>();
+  private readonly scratchFighterMap = new Map<string, FighterSnapshot>();
   private lastScreamMs = 0;
   private lastGustMs = 0;
   private lastBlackholePullMs = 0;
@@ -38,9 +145,23 @@ export class SoundManager {
   private lastFireworkMs = 0;
   private lastLightningMs = 0;
   private lastBossHitMs = 0;
+  private lastFootstepMs = 0;
+  private lastCheerMs = 0;
+  private lastHearthWarmMs = 0;
+
+  private static activeInstance: SoundManager | null = null;
+
+  constructor() {
+    SoundManager.activeInstance = this;
+  }
+
+  public static playFestiveChimeActive(): void {
+    SoundManager.activeInstance?.playFestiveChime();
+  }
 
   public unlock(): void {
     if (this.disposed) return;
+    SoundManager.activeInstance = this;
     const ctx = this.ensureContext();
     if (!ctx) return;
 
@@ -88,6 +209,79 @@ export class SoundManager {
 
   public setUrgentBgm(urgent: boolean): void {
     this.urgentBgm = urgent;
+  }
+
+  public setBgmTheme(theme: BgmTheme): void {
+    this.bgmTheme = theme;
+  }
+
+  public playFootstep(map: MapId): void {
+    const now = performance.now();
+    if (now - this.lastFootstepMs < 190) return;
+    const ctx = this.readySfxContext();
+    if (!ctx) return;
+    this.lastFootstepMs = now;
+
+    const t = ctx.currentTime;
+    if (map === 'north_pole' || map === 'plaza') {
+      // Crisp powder snow crunch
+      this.noiseBurst(ctx, t, 0.06, 1750, 'bandpass', 0.052, 2450);
+      this.tone(ctx, t, 'sine', 124, 76, 0.048, 0.04);
+    } else if (map === 'iceberg' || map === 'ice_rink') {
+      // Delicate skate frost scrape
+      this.noiseBurst(ctx, t, 0.075, 2500, 'bandpass', 0.045, 3750);
+      this.tone(ctx, t, 'triangle', 1420, 1760, 0.032, 0.018);
+    } else if (
+      map === 'pirate' ||
+      map === 'train' ||
+      map === 'candy_factory' ||
+      map === 'hotpot'
+    ) {
+      // Hollow warm timber plank step
+      this.tone(ctx, t, 'sine', 112, 68, 0.055, 0.065);
+      this.noiseBurst(ctx, t, 0.035, 620, 'lowpass', 0.035, 260);
+    } else if (
+      map === 'submarine' ||
+      map === 'skywing' ||
+      map === 'blackhole' ||
+      map === 'gauntlet' ||
+      map === 'sky_tower'
+    ) {
+      // Clean metallic deck tap
+      this.tone(ctx, t, 'triangle', 260, 145, 0.04, 0.042);
+      this.noiseBurst(ctx, t, 0.025, 2800, 'highpass', 0.03, 1800);
+    } else {
+      // Stone / stadium turf step
+      this.tone(ctx, t, 'sine', 144, 84, 0.045, 0.052);
+      this.noiseBurst(ctx, t, 0.04, 920, 'bandpass', 0.032, 420);
+    }
+  }
+
+  public playCrowdCheer(intensity = 1): void {
+    const now = performance.now();
+    if (now - this.lastCheerMs < 1200) return;
+    const ctx = this.readySfxContext();
+    if (!ctx) return;
+    this.lastCheerMs = now;
+
+    const scale = Math.max(0.5, Math.min(1.5, intensity));
+    const t = ctx.currentTime;
+    // Swelling filtered crowd cheer + happy stadium whistle shimmer
+    this.noiseBurst(ctx, t, 0.72, 580, 'bandpass', 0.14 * scale, 1480);
+    this.noiseBurst(ctx, t + 0.08, 0.68, 1080, 'bandpass', 0.11 * scale, 1960);
+    this.tonePitchCurve(
+      ctx,
+      t + 0.04,
+      'triangle',
+      [
+        [0, 2320],
+        [0.09, 2790],
+        [0.2, 2560],
+        [0.34, 2880],
+      ],
+      0.36,
+      0.065 * scale
+    );
   }
 
   public playUiClick(): void {
@@ -361,6 +555,47 @@ export class SoundManager {
         this.tone(ctx, t + 0.15, 'triangle', 320, 520, 0.08, 0.15);
         break;
       }
+      case 'golden': {
+        // Warm cheerful golden retriever woof ("woof-woof!")
+        this.formantNote(ctx, t, 'sawtooth', 265, 395, 225, 760, 0.115, 0.23);
+        this.tone(ctx, t, 'sine', 155, 215, 0.1, 0.12);
+        this.formantNote(ctx, t + 0.14, 'sawtooth', 310, 470, 260, 880, 0.125, 0.24);
+        this.tone(ctx, t + 0.14, 'sine', 180, 240, 0.11, 0.12);
+        break;
+      }
+      case 'husky': {
+        // Hilarious expressive husky "a-WOOO-oooh!" dramatic pitch-sliding howl
+        this.formantNote(ctx, t, 'sawtooth', 290, 480, 360, 920, 0.09, 0.17);
+        this.tonePitchCurve(
+          ctx,
+          t + 0.06,
+          'triangle',
+          [
+            [0, 340],
+            [0.1, 650],
+            [0.23, 775],
+            [0.33, 670],
+            [0.44, 745],
+            [0.59, 395],
+          ],
+          0.61,
+          0.25
+        );
+        this.tonePitchCurve(
+          ctx,
+          t + 0.07,
+          'sine',
+          [
+            [0, 680],
+            [0.12, 1290],
+            [0.26, 1520],
+            [0.57, 790],
+          ],
+          0.58,
+          0.08
+        );
+        break;
+      }
     }
   }
 
@@ -369,7 +604,8 @@ export class SoundManager {
     const ctx = this.readySfxContext();
     if (!ctx) return;
 
-    const fighterMap = new Map<string, FighterSnapshot>();
+    const fighterMap = this.scratchFighterMap;
+    fighterMap.clear();
     for (const f of fighters) {
       fighterMap.set(f.id, f);
     }
@@ -606,14 +842,30 @@ export class SoundManager {
           this.playPlazaGacha(ctx);
           break;
         }
+        case 'sleighDrop': {
+          this.playSleighDrop(ctx, intensity);
+          break;
+        }
+        case 'hearthWarm': {
+          this.playHearthWarm(ctx);
+          break;
+        }
       }
     }
   }
 
   public dispose(): void {
     this.disposed = true;
+    if (SoundManager.activeInstance === this) {
+      SoundManager.activeInstance = null;
+    }
     this.stopBgmLoop();
     this.stopAmbient();
+    for (const tid of this.pendingTimers) {
+      window.clearTimeout(tid);
+    }
+    this.pendingTimers.clear();
+    this.scratchFighterMap.clear();
     if (this.ctx) {
       void this.ctx.close().catch(() => {
         // Ignore close errors
@@ -721,44 +973,162 @@ export class SoundManager {
     const bgmGain = this.bgmGain;
     if (!ctx || !bgmGain || ctx.state !== 'running' || this.muted || !this.bgmEnabled) return;
 
-    const baseStepDur = 60 / 128 / 2; // 128 BPM eighth notes (~0.234s)
+    const pattern = BGM_PATTERNS[this.bgmTheme];
+    const baseStepDur = 60 / pattern.bpm / 2;
     const stepDur = this.urgentBgm ? baseStepDur / 1.24 : baseStepDur;
     if (this.nextStepTime < ctx.currentTime - 0.5) {
       this.nextStepTime = ctx.currentTime + 0.04;
     }
 
-    // Cheerful bouncy C-major / F-major / G-major marimba party pattern (32 steps = 4 bars)
-    const melodyNotes = [
-      523.25, 0, 659.25, 783.99, 0, 659.25, 880.0, 783.99,
-      698.46, 0, 880.0, 1046.5, 0, 880.0, 783.99, 659.25,
-      587.33, 0, 698.46, 880.0, 0, 783.99, 659.25, 587.33,
-      523.25, 659.25, 783.99, 0, 1046.5, 0, 783.99, 0,
-    ];
-    const bassNotes = [
-      130.81, 0, 196.0, 0, 130.81, 0, 196.0, 0,
-      174.61, 0, 220.0, 0, 174.61, 0, 196.0, 0,
-      146.83, 0, 196.0, 0, 196.0, 0, 146.83, 0,
-      130.81, 0, 196.0, 0, 130.81, 164.81, 196.0, 0,
-    ];
-
     while (this.nextStepTime < ctx.currentTime + 0.25) {
       const idx = this.bgmStep % 32;
-      const mel = melodyNotes[idx];
-      const bass = bassNotes[idx];
+      const mel = pattern.melody[idx];
+      const bass = pattern.bass[idx];
 
       if (mel > 0) {
-        this.playMarimbaNote(ctx, bgmGain, this.nextStepTime, mel, 0.22, 0.16);
+        this.playBgmLeadNote(ctx, bgmGain, this.nextStepTime, mel, 0.22, 0.155, pattern.lead);
+        if (pattern.celesta && (idx % 4 === 0 || idx === 11 || idx === 29)) {
+          this.playCelestaSparkle(ctx, bgmGain, this.nextStepTime, mel * 2, 0.036);
+        }
       }
       if (bass > 0) {
-        this.playBouncyBass(ctx, bgmGain, this.nextStepTime, bass, 0.18, 0.2);
+        const bassVol = pattern.lead === 'brass' ? 0.22 : 0.19;
+        this.playBouncyBass(ctx, bgmGain, this.nextStepTime, bass, 0.18, bassVol);
       }
       if (idx % 2 === 1) {
-        this.playShaker(ctx, bgmGain, this.nextStepTime, 0.045);
+        this.playShaker(ctx, bgmGain, this.nextStepTime, pattern.lead === 'brass' ? 0.055 : 0.042);
+        if (pattern.sleigh) {
+          this.playSleighBell(ctx, bgmGain, this.nextStepTime, idx % 4 === 3 ? 0.036 : 0.024);
+        }
       }
 
       this.bgmStep = (this.bgmStep + 1) % 32;
       this.nextStepTime += stepDur;
     }
+  }
+
+  private playBgmLeadNote(
+    ctx: AudioContext,
+    dest: AudioNode,
+    t: number,
+    freq: number,
+    dur: number,
+    vol: number,
+    lead: BgmPatternSpec['lead']
+  ): void {
+    if (lead === 'marimba') {
+      this.playMarimbaNote(ctx, dest, t, freq, dur, vol);
+      return;
+    }
+    const osc = ctx.createOscillator();
+    const filter = ctx.createBiquadFilter();
+    const g = ctx.createGain();
+    osc.type = lead === 'brass' ? 'sawtooth' : 'triangle';
+    osc.frequency.setValueAtTime(freq, t);
+
+    filter.type = 'lowpass';
+    filter.Q.setValueAtTime(lead === 'brass' ? 2.2 : 1.4, t);
+    filter.frequency.setValueAtTime(lead === 'brass' ? 1650 : 2200, t);
+    filter.frequency.exponentialRampToValueAtTime(lead === 'brass' ? 680 : 1200, t + dur);
+
+    const v = lead === 'brass' ? vol * 0.72 : vol * 0.85;
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(v, t + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+
+    osc.connect(filter);
+    filter.connect(g);
+    g.connect(dest);
+    osc.start(t);
+    osc.stop(t + dur + 0.02);
+  }
+
+  private playSleighDrop(ctx: AudioContext, intensity = 1): void {
+    if (!this.sfxGain) return;
+    const t = ctx.currentTime;
+    const notes = [880, 1046.5, 1318.5, 1567.98, 2093.0];
+    notes.forEach((freq, idx) => {
+      this.playCelestaSparkle(ctx, this.sfxGain!, t + idx * 0.045, freq, 0.1 * Math.min(1.2, intensity));
+    });
+    this.playSleighBell(ctx, this.sfxGain, t + 0.02, 0.095);
+    this.playSleighBell(ctx, this.sfxGain, t + 0.14, 0.085);
+    this.playSleighBell(ctx, this.sfxGain, t + 0.25, 0.07);
+  }
+
+  private playHearthWarm(ctx: AudioContext): void {
+    const now = performance.now();
+    if (now - this.lastHearthWarmMs < 600) return;
+    this.lastHearthWarmMs = now;
+    const t = ctx.currentTime;
+    this.tone(ctx, t, 'sine', 261.63, 293.66, 0.22, 0.055);
+    this.tone(ctx, t + 0.05, 'triangle', 392.0, 440.0, 0.2, 0.04);
+    this.noiseBurst(ctx, t + 0.02, 0.045, 2900, 'highpass', 0.032, 1800);
+  }
+
+  public playFestiveChime(): void {
+    const ctx = this.readySfxContext();
+    if (!ctx || !this.sfxGain) return;
+    const t = ctx.currentTime;
+    const notes = [1046.5, 1318.5, 1567.98, 2093.0];
+    for (let i = 0; i < notes.length; i++) {
+      this.playCelestaSparkle(ctx, this.sfxGain, t + i * 0.052, notes[i], 0.12 - i * 0.012);
+    }
+    this.playSleighBell(ctx, this.sfxGain, t + 0.02, 0.085);
+    this.playSleighBell(ctx, this.sfxGain, t + 0.13, 0.07);
+  }
+
+  private playCelestaSparkle(
+    ctx: AudioContext,
+    dest: AudioNode,
+    t: number,
+    freq: number,
+    vol: number
+  ): void {
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(Math.min(4800, freq), t);
+
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(vol, t + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+
+    osc.connect(g);
+    g.connect(dest);
+    osc.start(t);
+    osc.stop(t + 0.3);
+  }
+
+  private playSleighBell(ctx: AudioContext, dest: AudioNode, t: number, vol: number): void {
+    const jingle = ctx.createOscillator();
+    const jg = ctx.createGain();
+    jingle.type = 'sine';
+    jingle.frequency.setValueAtTime(4186, t);
+    jg.gain.setValueAtTime(0.001, t);
+    jg.gain.linearRampToValueAtTime(vol * 0.45, t + 0.004);
+    jg.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+    jingle.connect(jg);
+    jg.connect(dest);
+    jingle.start(t);
+    jingle.stop(t + 0.1);
+
+    if (!this.noiseBuffer) return;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.Q.setValueAtTime(3.2, t);
+    filter.frequency.setValueAtTime(6600, t);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(vol, t + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.085);
+
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(dest);
+    src.start(t);
+    src.stop(t + 0.095);
   }
 
   private playMarimbaNote(
@@ -1246,6 +1616,10 @@ export class SoundManager {
       case 'shiba':
       case 'corgi':
         return 1.08;
+      case 'husky':
+        return 1.04;
+      case 'golden':
+        return 0.98;
       case 'pig':
         return 0.94;
       case 'panda':
@@ -1643,6 +2017,12 @@ export class SoundManager {
         addDrone('triangle', 130.8, 0.007, 260);
         break;
       }
+      case 'north_pole': {
+        addNoiseLoop('bandpass', 640, 2.1, 0.038, 0.24, 210);
+        addDrone('sine', 130.81, 0.006);
+        addDrone('sine', 1568, 0.002);
+        break;
+      }
       case 'custom': {
         addNoiseLoop('bandpass', 510, 1.2, 0.028, 0.2, 120);
         addDrone('sine', 82, 0.009);
@@ -1834,11 +2214,14 @@ export class SoundManager {
   }
 
   private scheduleVoiceDelayed(animal: AnimalId, delayMs: number): void {
-    window.setTimeout(() => {
+    if (this.disposed) return;
+    const tid = window.setTimeout(() => {
+      this.pendingTimers.delete(tid);
       if (!this.disposed) {
         this.playAnimalVoice(animal);
       }
     }, delayMs);
+    this.pendingTimers.add(tid);
   }
 
   private rememberEvent(id: string): void {

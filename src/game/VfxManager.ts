@@ -2,7 +2,18 @@ import * as THREE from 'three';
 import type { BossSnapshot, GameEvent, MapId, TrailId } from '../../shared/types';
 import { ULTIMATES } from '../../shared/constants';
 
-export type SwingArcStyle = 'bat' | 'pan' | 'mallet' | 'haymaker';
+const SWING_EDGE_WARM_TINT = new THREE.Color(0xfff4d2);
+const MAX_TEXT_TEXTURE_CACHE = 96;
+
+export type SwingArcStyle =
+  | 'bat'
+  | 'pan'
+  | 'mallet'
+  | 'haymaker'
+  | 'punch'
+  | 'dropkick'
+  | 'charge'
+  | 'ultimate';
 
 interface ActorPoseHint {
   x: number;
@@ -25,6 +36,12 @@ interface ParticleItem {
   endScale: number;
   baseOpacity: number;
   alignToVel: boolean;
+  bounceFloorY: number | null;
+  bouncesLeft: number;
+  useColorCool: boolean;
+  colorHot: THREE.Color;
+  colorCool: THREE.Color;
+  twinkleSpeed: number;
   spiralSpeed: number;
   spiralAngle: number;
   spiralRadius: number;
@@ -33,6 +50,17 @@ interface ParticleItem {
   spiralCz: number;
   active: boolean;
 }
+
+type ParticleShape =
+  | 'spark'
+  | 'puff'
+  | 'drop'
+  | 'feather'
+  | 'streak'
+  | 'chip'
+  | 'crystal'
+  | 'snowflake'
+  | 'ribbon';
 
 interface FireballItem {
   mesh: THREE.Mesh;
@@ -113,6 +141,8 @@ interface SwingArcItem {
   outerMat: THREE.MeshBasicMaterial;
   coreMesh: THREE.Mesh;
   coreMat: THREE.MeshBasicMaterial;
+  edgeGlowMesh: THREE.Mesh;
+  edgeGlowMat: THREE.MeshBasicMaterial;
   style: SwingArcStyle;
   baseYaw: number;
   life: number;
@@ -138,6 +168,8 @@ interface PopupItem {
   life: number;
   maxLife: number;
   baseScale: number;
+  tilt: number;
+  isPriority: boolean;
   active: boolean;
 }
 
@@ -151,12 +183,11 @@ interface ConfettiItem {
 
 const CONFETTI_COLORS = [
   0xffd700,
+  0xe6294b,
+  0x22c55e,
   0xffe66d,
   0xffb703,
-  0xffd13b,
-  0xff595e,
   0x4cc9f0,
-  0x9b5de5,
   0xffffff,
 ];
 
@@ -203,13 +234,17 @@ function createCrescentArcGeometry(
     positions.push(cosA * localInner, 0, -sinA * localInner);
     positions.push(cosA * localOuter, 0, -sinA * localOuter);
 
-    const leadBright = Math.pow(u, coreBias ? 1.5 : 0.85);
+    const leadBright = Math.pow(u, coreBias ? 1.4 : 0.78);
     const tailFade = Math.sin(u * Math.PI);
-    const innerLum = (coreBias ? 0.55 : 0.35) * leadBright * (0.4 + 0.6 * tailFade);
-    const outerLum = (coreBias ? 1.0 : 0.95) * (0.35 + 0.65 * leadBright);
+    const innerLum = (coreBias ? 0.6 : 0.36) * leadBright * (0.38 + 0.62 * tailFade);
+    const outerLum = (coreBias ? 1.0 : 0.96) * (0.36 + 0.64 * leadBright);
 
-    colors.push(innerLum, innerLum, innerLum);
-    colors.push(outerLum, outerLum, outerLum);
+    // Rich tail-to-hot-tip chromatic smear tint multiplied smoothly with outerMat.color
+    const rTint = THREE.MathUtils.lerp(0.68, 1.0, leadBright);
+    const gTint = THREE.MathUtils.lerp(0.76, 0.99, Math.pow(u, 1.15));
+    const bTint = THREE.MathUtils.lerp(1.0, 0.94, Math.pow(u, 1.8));
+    colors.push(innerLum * rTint, innerLum * gTint, innerLum * bTint);
+    colors.push(outerLum * rTint, outerLum * gTint, outerLum * bTint);
 
     if (i < segments) {
       const base = i * 2;
@@ -249,6 +284,10 @@ export class VfxManager {
   private readonly puffGeo = new THREE.SphereGeometry(0.17, 10, 8);
   private readonly dropGeo = new THREE.SphereGeometry(0.13, 8, 8);
   private readonly featherGeo = new THREE.PlaneGeometry(0.24, 0.11);
+  private readonly chipGeo = new THREE.BoxGeometry(0.19, 0.042, 0.088);
+  private readonly crystalGeo = new THREE.OctahedronGeometry(0.14, 0);
+  private readonly snowflakeGeo = this.createStarGeometry(0.145, 0.04, 6);
+  private readonly ribbonGeo = new THREE.PlaneGeometry(0.26, 0.085);
   private readonly fireballGeo = new THREE.SphereGeometry(0.65, 16, 12);
   private readonly starGeo = this.createStarGeometry(0.23, 0.088, 4);
   private readonly ringGeo = new THREE.RingGeometry(0.32, 0.52, 28);
@@ -264,6 +303,7 @@ export class VfxManager {
   private readonly swingCoreGeo = createCrescentArcGeometry(0.96, 1.29, -Math.PI * 0.36, Math.PI * 0.78, 20, true);
   private readonly batArcGeo = createCrescentArcGeometry(0.7, 1.54, -Math.PI * 0.62, Math.PI * 1.22, 28, false);
   private readonly batCoreGeo = createCrescentArcGeometry(1.14, 1.55, -Math.PI * 0.52, Math.PI * 1.12, 26, true);
+  private readonly trailRibGeo = createCrescentArcGeometry(0.46, 1.62, -Math.PI * 0.68, Math.PI * 1.24, 28, false);
   private readonly confettiGeo = new THREE.PlaneGeometry(0.19, 0.1);
   private readonly starConfettiGeo = this.createStarGeometry(0.12, 0.052, 5);
 
@@ -282,6 +322,7 @@ export class VfxManager {
   constructor() {
     this.sparkStreakGeo.scale(0.36, 0.36, 2.35);
     this.dropGeo.scale(0.82, 1.35, 0.82);
+    this.crystalGeo.scale(0.46, 1.55, 0.46);
     this.ringGeo.rotateX(-Math.PI / 2);
     this.decalStreakGeo.rotateX(-Math.PI / 2);
     this.decalScorchGeo.rotateX(-Math.PI / 2);
@@ -297,9 +338,10 @@ export class VfxManager {
     this.swingCoreGeo.rotateY(-Math.PI / 2);
     this.batArcGeo.rotateY(-Math.PI / 2);
     this.batCoreGeo.rotateY(-Math.PI / 2);
+    this.trailRibGeo.rotateY(-Math.PI / 2);
 
-    // Pre-allocate particle pool (380 to support trails + explosions simultaneously)
-    for (let i = 0; i < 380; i++) {
+    // Pre-allocate particle pool (460 to support multi-stage explosions, bouncing sparks, snow & holiday fireworks)
+    for (let i = 0; i < 460; i++) {
       const mat = new THREE.MeshBasicMaterial({
         color: 0xffffff,
         transparent: true,
@@ -323,6 +365,12 @@ export class VfxManager {
         endScale: 0.1,
         baseOpacity: 1,
         alignToVel: false,
+        bounceFloorY: null,
+        bouncesLeft: 0,
+        useColorCool: false,
+        colorHot: new THREE.Color(0xffffff),
+        colorCool: new THREE.Color(0xff5400),
+        twinkleSpeed: 0,
         spiralSpeed: 0,
         spiralAngle: 0,
         spiralRadius: 0,
@@ -388,11 +436,23 @@ export class VfxManager {
       });
     }
 
-    // Pre-allocate paired luminous weapon swing arc pool (24)
+    // Pre-allocate multi-layered anime/Pixar motion-trail weapon swing arc pool (24)
     for (let i = 0; i < 24; i++) {
       const group = new THREE.Group();
       group.rotation.order = 'YXZ';
       group.visible = false;
+
+      const edgeGlowMat = new THREE.MeshBasicMaterial({
+        color: 0xffb703,
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.68,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const edgeGlowMesh = new THREE.Mesh(this.trailRibGeo, edgeGlowMat);
+      edgeGlowMesh.position.y = -0.012;
 
       const outerMat = new THREE.MeshBasicMaterial({
         color: 0xffe066,
@@ -414,9 +474,9 @@ export class VfxManager {
         depthWrite: false,
       });
       const coreMesh = new THREE.Mesh(this.swingCoreGeo, coreMat);
-      coreMesh.position.y = 0.015;
+      coreMesh.position.y = 0.016;
 
-      group.add(outerMesh, coreMesh);
+      group.add(edgeGlowMesh, outerMesh, coreMesh);
       this.root.add(group);
       this.swingArcs.push({
         group,
@@ -424,6 +484,8 @@ export class VfxManager {
         outerMat,
         coreMesh,
         coreMat,
+        edgeGlowMesh,
+        edgeGlowMat,
         style: 'bat',
         baseYaw: 0,
         life: 0,
@@ -474,6 +536,8 @@ export class VfxManager {
         life: 0,
         maxLife: 0.9,
         baseScale: 2.1,
+        tilt: 0,
+        isPriority: false,
         active: false,
       });
     }
@@ -670,11 +734,19 @@ export class VfxManager {
             }
           }
 
-          // Directional shock-sparks cone
+          // Directional shock-sparks cone + heated metallic bouncing spark showers on heavy metallic strikes
+          const isMetallicHit =
+            ev.weaponType === 'pan' ||
+            ev.weaponType === 'shovel' ||
+            ev.weaponType === 'taser' ||
+            ev.weaponType === 'mallet' ||
+            isHaymaker;
           const sparkColors = isHaymaker
             ? [0xffffff, 0xffd13b, 0xff7b00]
             : ev.weaponType === 'pan' || ev.weaponType === 'shovel'
-            ? [0xffffff, 0x90e0ef, 0xffd13b]
+            ? [0xffffff, 0xffe49c, 0xff9f1c]
+            : ev.weaponType === 'taser'
+            ? [0xe0f8ff, 0x38e8ff, 0xffd13b]
             : ev.weaponType === 'mallet'
             ? [0xffffff, 0xff5ca8, 0xffd13b]
             : [0xffffff, 0xffd13b, 0xff7b00];
@@ -689,6 +761,20 @@ export class VfxManager {
             7.8 * intensity,
             0.34
           );
+          if (isMetallicHit) {
+            this.spawnMetallicSparkShower(
+              ev.x,
+              ev.y + 0.34,
+              ev.z,
+              dirX,
+              dirZ,
+              Math.max(-0.2, ev.y - 0.18),
+              isFinisher ? 18 : 13,
+              ev.weaponType === 'taser' ? 0xe0fbff : 0xfff8d6,
+              ev.weaponType === 'taser' ? 0x0ea5e9 : 0xff5400,
+              9.6 * intensity
+            );
+          }
 
           // Cartoon puff cloud
           this.spawnBurst(
@@ -737,8 +823,21 @@ export class VfxManager {
             this.spawnStarBurst(ev.x, ev.y + 0.42, ev.z, 5, [0xffd13b, 0xffffff], 5.6, 0.38, 1.0);
           }
 
+          if (!ev.weaponType && !isHaymaker && actor?.facing !== undefined) {
+            this.spawnSwingArc(
+              actor.x + Math.sin(actor.facing) * 0.22,
+              ev.y + 0.3,
+              actor.z + Math.cos(actor.facing) * 0.22,
+              actor.facing,
+              isFinisher ? 0xff9f1c : 0xffe066,
+              'punch'
+            );
+          }
+
           const defaultText =
-            ev.weaponType === 'pan'
+            isFinisher || isHaymaker
+              ? '💥 CHÍ MẠNG!'
+              : ev.weaponType === 'pan'
               ? 'BONK!'
               : ev.weaponType === 'bat'
               ? 'HOMERUN!'
@@ -750,7 +849,7 @@ export class VfxManager {
             ev.y + 1.02,
             ev.z,
             ev.text ?? defaultText,
-            isHaymaker ? '#ff9f1c' : isHeavy ? '#ffd23f' : '#ffffff',
+            isHaymaker ? '#ff9f1c' : isHeavy || isFinisher ? '#ffd23f' : '#ffffff',
             isFinisher || isHaymaker
           );
           break;
@@ -764,9 +863,12 @@ export class VfxManager {
         }
 
         case 'dropkick': {
-          this.spawnDirectionalSparks(ev.x, ev.y + 0.3, ev.z, 0, 0, 10, [0x72efdd, 0xffffff], 6.2, 0.3);
+          const dkActor = ev.actorId && actorPositions ? actorPositions.get(ev.actorId) : undefined;
+          const dkYaw = dkActor?.facing ?? Math.atan2(ev.x, ev.z);
+          this.spawnSwingArc(ev.x, ev.y + 0.32, ev.z, dkYaw, 0x38e8ff, 'dropkick');
+          this.spawnDirectionalSparks(ev.x, ev.y + 0.3, ev.z, 0, 0, 12, [0x72efdd, 0xffffff, 0x38e8ff], 6.8, 0.32);
           this.spawnBurst(ev.x, ev.y + 0.25, ev.z, 6, [0xe0fbfc, 0x72efdd], 4.2, 0.34, -4, 0.95, 'puff');
-          this.spawnRing(ev.x, ev.y + 0.2, ev.z, 0x4cc9f0, 0.3, 1.9, 0.28);
+          this.spawnRing(ev.x, ev.y + 0.2, ev.z, 0x4cc9f0, 0.3, 2.0, 0.28);
           break;
         }
 
@@ -809,7 +911,7 @@ export class VfxManager {
             isFinisher ? 1.0 : 0.72,
             isFinisher ? 1.0 : 0.68
           );
-          this.spawnPopup(ev.x, ev.y + 1.28, ev.z, ev.text ?? 'KO!', '#ff595e', true);
+          this.spawnPopup(ev.x, ev.y + 1.28, ev.z, ev.text ?? '💥 HẠ ĐO VÁN!', '#ff595e', true);
           break;
         }
 
@@ -840,77 +942,94 @@ export class VfxManager {
         case 'splash': {
           const isLava = activeMap === 'volcano';
           if (isLava) {
-            // Orange/gold molten lava droplets & rising dark ash puffs
-            this.spawnBurst(
-              ev.x,
-              ev.y + 0.22,
-              ev.z,
-              isFinisher ? 26 : 20,
-              [0xff3d00, 0xff7b00, 0xffd13b, 0xffea00],
-              7.8 * (isFinisher ? 1.18 : 1),
-              0.68,
-              -19,
-              1.25,
-              'drop'
-            );
-            this.spawnDirectionalSparks(
-              ev.x,
-              ev.y + 0.3,
-              ev.z,
-              0,
-              0,
-              12,
-              [0xffea00, 0xff6a00],
-              9.5,
-              0.52
-            );
+            // Molten lava droplet crown cooling orange->crimson + incandescent sparks & dark ash smoke ring
+            const lavaCount = isFinisher ? 16 : 12;
+            for (let i = 0; i < lavaCount; i++) {
+              const a = (i / lavaCount) * Math.PI * 2 + Math.random() * 0.15;
+              const spd = (4.6 + Math.random() * 2.2) * (isFinisher ? 1.15 : 1);
+              this.spawnSingleParticle({
+                x: ev.x + Math.cos(a) * 0.48,
+                y: ev.y + 0.16,
+                z: ev.z + Math.sin(a) * 0.48,
+                vx: Math.cos(a) * spd,
+                vy: 5.8 + Math.random() * 2.8,
+                vz: Math.sin(a) * spd,
+                color: 0xffea00,
+                coolColor: 0xd92614,
+                maxLife: 0.72,
+                delay: 0,
+                gravity: -19,
+                drag: 0.8,
+                startScale: 1.25,
+                endScale: 0.3,
+                baseOpacity: 0.96,
+                shape: 'drop',
+                alignToVel: true,
+              });
+            }
+            this.spawnMetallicSparkShower(ev.x, ev.y + 0.25, ev.z, 0, 0, ev.y + 0.05, 14, 0xfff3b0, 0xff3d00, 9.5);
             this.spawnBurst(
               ev.x,
               ev.y + 0.32,
               ev.z,
-              7,
+              8,
               [0x2b1d1d, 0x4a2a24],
-              3.4,
-              0.82,
+              3.6,
+              0.86,
               2.6,
-              1.45,
+              1.5,
               'puff'
             );
-            this.spawnRing(ev.x, ev.y + 0.08, ev.z, 0xff6a00, 0.45, isFinisher ? 5.0 : 4.1, 0.54);
-            this.spawnRing(ev.x, ev.y + 0.1, ev.z, 0xffea00, 0.32, isFinisher ? 3.8 : 3.0, 0.4, 0.9, 0.05);
+            this.spawnRing(ev.x, ev.y + 0.08, ev.z, 0xff6a00, 0.45, isFinisher ? 5.2 : 4.2, 0.54);
+            this.spawnRing(ev.x, ev.y + 0.1, ev.z, 0xffea00, 0.32, isFinisher ? 4.0 : 3.1, 0.42, 0.9, 0.05);
             if (isFinisher) {
               this.spawnFinisherStars(ev.x, ev.y + 0.85, ev.z);
             }
             this.spawnKoBeam(ev.x, ev.y, ev.z, 0xff6a00, 1.0, 0.95);
             this.spawnPopup(ev.x, ev.y + 1.25, ev.z, '🔥 LAVA!', '#ff8c00', true);
           } else {
-            // Crisp ocean/arctic water droplets & white foam spray
+            // Multi-droplet water crown + central geyser + arc foam spray + double ripples
+            const crownCount = isFinisher ? 16 : 12;
+            const waterCols = [0x38bdf8, 0x7dd3fc, 0xe0f2fe, 0xffffff];
+            for (let i = 0; i < crownCount; i++) {
+              const a = (i / crownCount) * Math.PI * 2;
+              const spd = (4.2 + (i % 3) * 0.95) * (isFinisher ? 1.16 : 1);
+              this.spawnSingleParticle({
+                x: ev.x + Math.cos(a) * 0.52,
+                y: ev.y + 0.14,
+                z: ev.z + Math.sin(a) * 0.52,
+                vx: Math.cos(a) * spd,
+                vy: 5.6 + (i % 2) * 1.4,
+                vz: Math.sin(a) * spd,
+                color: waterCols[i % waterCols.length],
+                maxLife: 0.7,
+                delay: 0,
+                gravity: -18,
+                drag: 0.75,
+                startScale: 1.22,
+                endScale: 0.25,
+                baseOpacity: 0.94,
+                shape: 'drop',
+                alignToVel: true,
+              });
+            }
+            // Central splash spire droplets
+            this.spawnBurst(ev.x, ev.y + 0.25, ev.z, 10, waterCols, 6.2, 0.65, -17, 1.15, 'drop');
+            // Arc foam mist around crown ring
             this.spawnBurst(
               ev.x,
-              ev.y + 0.2,
+              ev.y + 0.3,
               ev.z,
-              isFinisher ? 28 : 22,
-              [0x38bdf8, 0x7dd3fc, 0xe0f2fe, 0xffffff],
-              7.6 * (isFinisher ? 1.18 : 1),
-              0.68,
-              -18,
-              1.3,
-              'drop'
-            );
-            this.spawnBurst(
-              ev.x,
-              ev.y + 0.28,
-              ev.z,
-              8,
+              10,
               [0xffffff, 0xcaf0f8],
-              4.2,
-              0.52,
-              -6,
-              1.35,
+              4.6,
+              0.56,
+              -5,
+              1.4,
               'puff'
             );
-            this.spawnRing(ev.x, ev.y + 0.08, ev.z, 0xffffff, 0.5, isFinisher ? 4.9 : 4.0, 0.52);
-            this.spawnRing(ev.x, ev.y + 0.1, ev.z, 0x48cae4, 0.32, isFinisher ? 3.7 : 3.0, 0.4, 0.88, 0.05);
+            this.spawnRing(ev.x, ev.y + 0.08, ev.z, 0xffffff, 0.5, isFinisher ? 5.1 : 4.2, 0.54);
+            this.spawnRing(ev.x, ev.y + 0.1, ev.z, 0x48cae4, 0.32, isFinisher ? 3.9 : 3.1, 0.42, 0.88, 0.05);
             if (isFinisher) {
               this.spawnFinisherStars(ev.x, ev.y + 0.85, ev.z);
             }
@@ -980,21 +1099,37 @@ export class VfxManager {
         }
 
         case 'freeze': {
-          this.spawnDirectionalSparks(
-            ev.x,
-            ev.y + 0.45,
-            ev.z,
-            0,
-            0,
-            16,
-            [0x72efdd, 0x90e0ef, 0xffffff],
-            8.0,
-            0.46
-          );
+          // Iridescent crystal ice shards + twinkling snowflake halo + dual cryo rings
+          const crystalCols = [0x72efdd, 0x90e0ef, 0xe0f2fe, 0xc77dff];
+          for (let i = 0; i < 14; i++) {
+            const a = (i / 14) * Math.PI * 2 + Math.random() * 0.22;
+            const spd = 4.5 + Math.random() * 3.6;
+            this.spawnSingleParticle({
+              x: ev.x + Math.cos(a) * 0.24,
+              y: ev.y + 0.45,
+              z: ev.z + Math.sin(a) * 0.24,
+              vx: Math.cos(a) * spd,
+              vy: 3.4 + Math.random() * 3.2,
+              vz: Math.sin(a) * spd,
+              color: crystalCols[i % crystalCols.length],
+              maxLife: 0.68,
+              delay: 0,
+              gravity: -13,
+              drag: 0.9,
+              startScale: 1.15,
+              endScale: 0.22,
+              baseOpacity: 0.94,
+              shape: 'crystal',
+              bounceFloorY: Math.max(-0.2, ev.y - 0.1),
+              bouncesLeft: 1,
+              twinkleSpeed: 18,
+            });
+          }
+          this.spawnBurst(ev.x, ev.y + 0.52, ev.z, 10, [0xffffff, 0xbae6fd, 0x72efdd], 5.4, 0.62, -4, 1.1, 'snowflake');
           this.spawnStarBurst(ev.x, ev.y + 0.55, ev.z, 8, [0x72efdd, 0xffffff, 0x00b4d8], 5.6, 0.48, 1.15);
           this.spawnRing(ev.x, ev.y + 0.14, ev.z, 0x72efdd, 0.35, 3.0, 0.42);
           this.spawnRing(ev.x, ev.y + 0.28, ev.z, 0xffffff, 0.25, 2.2, 0.32, 0.9, 0.05);
-          this.spawnPopup(ev.x, ev.y + 1.25, ev.z, ev.text ?? 'ĐÓNG BĂNG!', '#72efdd', true);
+          this.spawnPopup(ev.x, ev.y + 1.25, ev.z, ev.text ?? '❄️ ĐÓNG BĂNG!', '#72efdd', true);
           break;
         }
 
@@ -1009,6 +1144,18 @@ export class VfxManager {
             [0xffe66d, 0x38e8ff, 0xffffff],
             9.2,
             0.36
+          );
+          this.spawnMetallicSparkShower(
+            ev.x,
+            ev.y + 0.45,
+            ev.z,
+            0,
+            0,
+            Math.max(-0.2, ev.y - 0.12),
+            14,
+            0xe0fbff,
+            0x0ea5e9,
+            10.2
           );
           for (let b = 0; b < 3; b++) {
             const ang = (b / 3) * Math.PI * 2 + Math.random() * 0.9;
@@ -1045,15 +1192,21 @@ export class VfxManager {
         }
 
         case 'goal': {
-          const fireworkColors = [0xffd700, 0xff595e, 0x4cc9f0, 0x8ac926, 0x9b5de5, 0xffffff];
+          const fireworkColors = [0xffd700, 0xe6294b, 0x22c55e, 0x4cc9f0, 0xffffff];
+          this.spawnHolidayFireworks(ev.x, ev.y + 5.8, ev.z, 0xffd700);
           this.spawnStarBurst(ev.x, ev.y + 1.1, ev.z, 18, fireworkColors, 9.6, 0.88, 1.55);
-          this.spawnDirectionalSparks(ev.x, ev.y + 0.85, ev.z, 0, 0, 28, fireworkColors, 11.8, 0.72);
-          this.spawnBurst(ev.x, ev.y + 1.0, ev.z, 24, fireworkColors, 8.2, 1.12, -4.0, 1.2, 'feather');
+          this.spawnDirectionalSparks(ev.x, ev.y + 0.85, ev.z, 0, 0, 26, fireworkColors, 11.4, 0.72);
+          this.spawnBurst(ev.x, ev.y + 1.0, ev.z, 20, fireworkColors, 8.2, 1.12, -4.0, 1.2, 'ribbon');
           this.spawnRing(ev.x, ev.y + 0.2, ev.z, 0xffd700, 0.6, 7.2, 0.62, 0.96);
           this.spawnRing(ev.x, ev.y + 0.32, ev.z, 0xffffff, 0.45, 5.6, 0.48, 0.92, 0.06);
-          this.spawnRing(ev.x, ev.y + 0.45, ev.z, 0x4cc9f0, 0.35, 4.4, 0.4, 0.88, 0.12);
-          this.spawnFireworkBurst(ev.x, ev.y + 5.8, ev.z, 0xffd700);
+          this.spawnRing(ev.x, ev.y + 0.45, ev.z, 0x22c55e, 0.35, 4.4, 0.4, 0.88, 0.12);
           this.spawnPopup(ev.x, ev.y + 1.75, ev.z, ev.text ?? '⚽ VÀOOO!', '#ffd700', true);
+          break;
+        }
+
+        case 'roundEnd':
+        case 'matchEnd': {
+          this.spawnCelebrate(ev.x, ev.y + 0.4, ev.z);
           break;
         }
 
@@ -1114,6 +1267,7 @@ export class VfxManager {
             9.5,
             0.38
           );
+          this.spawnMetallicSparkShower(ev.x, ev.y + 0.45, ev.z, 0, 0, Math.max(-0.2, ev.y - 0.12), 18, 0xfff8d6, 0xff9f1c, 10.4);
           this.spawnRing(ev.x, ev.y + 0.2, ev.z, 0xffd700, 0.4, 3.6, 0.38, 0.95);
           this.spawnRing(ev.x, ev.y + 0.45, ev.z, 0xffffff, 0.3, 2.8, 0.3, 0.92, 0.03, Math.PI * 0.42, 0.6);
           this.spawnRing(ev.x, ev.y + 0.45, ev.z, 0xffd700, 0.3, 2.8, 0.3, 0.9, 0.03, Math.PI * 0.42, -0.6);
@@ -1129,7 +1283,14 @@ export class VfxManager {
               0xffd700
             );
           }
-          this.spawnPopup(ev.x, ev.y + 1.32, ev.z, ev.text ?? '🛡️ PHẢN ĐÒN!', '#ffd700', true);
+          this.spawnPopup(
+            ev.x,
+            ev.y + 1.32,
+            ev.z,
+            ev.text ?? (intensity >= 1.15 ? '🛡️ PHẢN ĐÒN!' : '⚡ PARRY!'),
+            '#ffd700',
+            true
+          );
           break;
         }
 
@@ -1145,6 +1306,7 @@ export class VfxManager {
             8.8,
             0.36
           );
+          this.spawnMetallicSparkShower(ev.x, ev.y + 0.45, ev.z, 0, 0, Math.max(-0.2, ev.y - 0.12), 18, 0xffffff, 0xff6a00, 10.2);
           this.spawnStarBurst(ev.x, ev.y + 0.5, ev.z, 8, [0xffffff, 0xffd13b], 6.4, 0.4, 1.15);
           this.spawnRing(ev.x, ev.y + 0.42, ev.z, 0xffffff, 0.28, 2.6, 0.28, 0.92, 0, 0.72, 0.65);
           this.spawnRing(ev.x, ev.y + 0.42, ev.z, 0xffd13b, 0.28, 2.6, 0.28, 0.9, 0.02, -0.72, -0.65);
@@ -1160,7 +1322,7 @@ export class VfxManager {
               0xffe066
             );
           }
-          this.spawnPopup(ev.x, ev.y + 1.25, ev.z, ev.text ?? '⚔️ ĐỤNG ĐỘ!', '#ffe66d', true);
+          this.spawnPopup(ev.x, ev.y + 1.25, ev.z, ev.text ?? '⚔️ VA CHẠM!', '#ffe66d', true);
           break;
         }
 
@@ -1196,26 +1358,53 @@ export class VfxManager {
           this.spawnRing(ev.x, ev.y + 0.24, ev.z, 0xffe66d, 0.3, 3.2 * intensity, 0.3, 0.9, 0.04);
           const actor = ev.actorId && actorPositions ? actorPositions.get(ev.actorId) : undefined;
           const shockYaw = actor?.facing ?? 0;
+          this.spawnSwingArc(ev.x, ev.y + 0.35, ev.z, shockYaw, 0xff9f1c, 'charge');
           this.spawnRing(ev.x + Math.sin(shockYaw) * 0.6, ev.y + 0.52, ev.z + Math.cos(shockYaw) * 0.6, 0xffd13b, 0.35, 3.0 * intensity, 0.28, 0.72, 0, Math.PI / 2, shockYaw);
-          this.spawnPopup(ev.x, ev.y + 1.35, ev.z, ev.text ?? '💥 TỤ LỰC!', '#ff9f1c', true);
+          this.spawnPopup(ev.x, ev.y + 1.35, ev.z, ev.text ?? '💥 CHÍ MẠNG!', '#ff9f1c', true);
           break;
         }
 
         case 'crateBreak': {
+          // Splintering oak chips + festive crimson/gold/emerald wrapping ribbons + sparkling snowflake burst
           this.spawnBurst(
             ev.x,
             ev.y + 0.38,
             ev.z,
-            16,
-            [0xc48347, 0x9b5d2b, 0x5c3314, 0xffd23f],
-            6.8,
-            0.62,
-            -12,
+            14,
+            [0xc48347, 0x9b5d2b, 0x6b3b18, 0xdeb072],
+            7.0,
+            0.66,
+            -16,
             1.1,
-            'feather'
+            'chip',
+            Math.max(-0.2, ev.y + 0.04)
+          );
+          this.spawnBurst(
+            ev.x,
+            ev.y + 0.44,
+            ev.z,
+            14,
+            [0xd91c34, 0xf4c542, 0x1e8f52, 0xffffff],
+            6.2,
+            0.84,
+            -5.2,
+            1.15,
+            'ribbon'
+          );
+          this.spawnBurst(
+            ev.x,
+            ev.y + 0.46,
+            ev.z,
+            10,
+            [0xffffff, 0xbde8ff, 0xffe8a3],
+            5.0,
+            0.68,
+            -3.2,
+            1.05,
+            'snowflake'
           );
           this.spawnBurst(ev.x, ev.y + 0.32, ev.z, 7, [0xf8f9fa, 0xffe6c2], 3.8, 0.42, -3, 1.15, 'puff');
-          this.spawnRing(ev.x, ev.y + 0.1, ev.z, 0xffd23f, 0.35, 2.5, 0.34);
+          this.spawnRing(ev.x, ev.y + 0.1, ev.z, 0xffd23f, 0.35, 2.6, 0.36);
           if (ev.text) {
             this.spawnPopup(ev.x, ev.y + 1.1, ev.z, ev.text, '#ffd23f', false);
           }
@@ -1381,13 +1570,13 @@ export class VfxManager {
         }
 
         case 'candyScore': {
-          const candyColors = [0xff5ca8, 0xffd13b, 0x38bdf8, 0xa3e635, 0xfbbf24, 0xffffff];
+          const candyColors = [0xff5ca8, 0xffd13b, 0x22c55e, 0xe6294b, 0xffffff];
+          this.spawnHolidayFireworks(ev.x, ev.y + 5.2, ev.z, 0xff5ca8);
           this.spawnStarBurst(ev.x, ev.y + 1.0, ev.z, 16, candyColors, 8.8, 0.82, 1.45);
-          this.spawnBurst(ev.x, ev.y + 0.9, ev.z, 26, candyColors, 8.0, 1.05, -4.5, 1.2, 'feather');
-          this.spawnDirectionalSparks(ev.x, ev.y + 0.8, ev.z, 0, 0, 22, candyColors, 10.2, 0.62);
+          this.spawnBurst(ev.x, ev.y + 0.9, ev.z, 22, candyColors, 8.0, 1.05, -4.5, 1.2, 'ribbon');
+          this.spawnDirectionalSparks(ev.x, ev.y + 0.8, ev.z, 0, 0, 20, candyColors, 10.0, 0.62);
           this.spawnRing(ev.x, ev.y + 0.2, ev.z, 0xffd700, 0.55, 6.2, 0.56, 0.88);
           this.spawnRing(ev.x, ev.y + 0.32, ev.z, 0xff5ca8, 0.42, 4.8, 0.44, 0.82, 0.06);
-          this.spawnFireworkBurst(ev.x, ev.y + 5.2, ev.z, 0xff5ca8);
           this.spawnPopup(ev.x, ev.y + 1.7, ev.z, ev.text ?? '🍬 GHI ĐIỂM!', '#ffd700', true);
           break;
         }
@@ -1450,7 +1639,11 @@ export class VfxManager {
         case 'ultimate': {
           const ultColorStr = ev.animal ? ULTIMATES[ev.animal]?.color : undefined;
           const ultHex = ultColorStr ? parseInt(ultColorStr.replace('#', ''), 16) : 0xffd700;
+          const ultActor = ev.actorId && actorPositions ? actorPositions.get(ev.actorId) : undefined;
+          const ultYaw = ultActor?.facing ?? 0;
           const cols = [ultHex, 0xffffff, 0xffd700];
+          this.spawnSwingArc(ev.x, ev.y + 0.42, ev.z, ultYaw, ultHex, 'ultimate');
+          this.spawnSwingArc(ev.x, ev.y + 0.56, ev.z, ultYaw + Math.PI * 0.65, 0xffd700, 'ultimate');
           this.spawnSpiralAura(ev.x, ev.y + 0.2, ev.z, 22, cols);
           this.spawnStarBurst(ev.x, ev.y + 0.85, ev.z, 14, cols, 8.6, 0.72, 1.45);
           this.spawnDirectionalSparks(ev.x, ev.y + 0.55, ev.z, 0, 0, 24, cols, 10.6, 0.56);
@@ -1553,21 +1746,83 @@ export class VfxManager {
         }
 
         case 'raceFinish': {
-          const winCols = [0xffd700, 0xff5ca8, 0x38bdf8, 0xa3e635, 0xffffff];
-          this.spawnFireworkBurst(ev.x, ev.y + 5.2, ev.z, 0xffd700);
+          const winCols = [0xffd700, 0xe6294b, 0x22c55e, 0x38bdf8, 0xffffff];
+          this.spawnHolidayFireworks(ev.x, ev.y + 5.2, ev.z, 0xffd700);
           this.spawnStarBurst(ev.x, ev.y + 1.1, ev.z, 16, winCols, 9.0, 0.82, 1.45);
-          this.spawnBurst(ev.x, ev.y + 1.0, ev.z, 24, winCols, 8.0, 1.05, -4, 1.2, 'feather');
+          this.spawnBurst(ev.x, ev.y + 1.0, ev.z, 22, winCols, 8.0, 1.05, -4, 1.2, 'ribbon');
           this.spawnRing(ev.x, ev.y + 0.15, ev.z, 0xffd700, 0.5, 5.8, 0.54, 0.92);
           this.spawnPopup(ev.x, ev.y + 1.8, ev.z, ev.text ?? '🏁 VỀ ĐÍCH!', '#ffd700', true);
           break;
         }
 
         case 'plazaGacha': {
-          const gachaCols = [0xffd700, 0xff5ca8, 0x38bdf8, 0xa855f7, 0xffffff];
+          const gachaCols = [0xffd700, 0xe6294b, 0x22c55e, 0xa855f7, 0xffffff];
           this.spawnSpiralAura(ev.x, ev.y + 0.2, ev.z, 18, gachaCols);
           this.spawnStarBurst(ev.x, ev.y + 1.2, ev.z, 14, gachaCols, 7.2, 0.68, 1.3);
-          this.spawnFireworkBurst(ev.x, ev.y + 4.4, ev.z, 0xff5ca8);
+          this.spawnHolidayFireworks(ev.x, ev.y + 4.4, ev.z, 0xffd700);
           this.spawnPopup(ev.x, ev.y + 1.8, ev.z, ev.text ?? '🎰 QUAY THƯỞNG!', '#ffd700', true);
+          break;
+        }
+
+        case 'sleighDrop': {
+          const dropCols = [0xffd700, 0xfff3b0, 0xe6294b, 0x22c55e];
+          this.spawnStarBurst(ev.x, ev.y + 1.2, ev.z, 14, dropCols, 7.6, 0.78, 1.35);
+          for (let i = 0; i < 18; i++) {
+            const a = (i / 18) * Math.PI * 2 + Math.random() * 0.3;
+            const rSpd = 2.4 + Math.random() * 4.4;
+            this.spawnSingleParticle({
+              x: ev.x + Math.cos(a) * 0.5,
+              y: ev.y + 1.35 + Math.random() * 0.8,
+              z: ev.z + Math.sin(a) * 0.5,
+              vx: Math.cos(a) * rSpd,
+              vy: 2.2 + Math.random() * 3.4,
+              vz: Math.sin(a) * rSpd,
+              color: dropCols[i % dropCols.length],
+              maxLife: 0.92,
+              delay: (i % 4) * 0.03,
+              gravity: -5.2,
+              drag: 1.4,
+              startScale: 1.15,
+              endScale: 0.2,
+              baseOpacity: 0.95,
+              shape: i % 3 === 0 ? 'ribbon' : i % 2 === 0 ? 'snowflake' : 'spark',
+              twinkleSpeed: 16,
+            });
+          }
+          this.spawnRing(ev.x, Math.max(0.08, ev.y + 0.08), ev.z, 0xffd700, 0.45, 4.6, 0.48, 0.9);
+          this.spawnRing(ev.x, Math.max(0.14, ev.y + 0.14), ev.z, 0xe6294b, 0.32, 3.4, 0.38, 0.82, 0.04);
+          this.spawnPopup(ev.x, ev.y + 1.65, ev.z, ev.text ?? '🎁 QUÀ RƠI!', '#ffd700', true);
+          break;
+        }
+
+        case 'hearthWarm': {
+          const emberCols = [0xff9f1c, 0xffd13b, 0xff5400, 0xfff3b0];
+          for (let i = 0; i < 12; i++) {
+            const a = Math.random() * Math.PI * 2;
+            const rad = 0.2 + Math.random() * 0.85;
+            this.spawnSingleParticle({
+              x: ev.x + Math.cos(a) * rad,
+              y: ev.y + 0.2 + Math.random() * 0.45,
+              z: ev.z + Math.sin(a) * rad,
+              vx: Math.cos(a) * 0.75,
+              vy: 1.5 + Math.random() * 1.9,
+              vz: Math.sin(a) * 0.75,
+              color: emberCols[i % emberCols.length],
+              maxLife: 0.76,
+              delay: (i % 3) * 0.04,
+              gravity: 3.4,
+              drag: 0.9,
+              startScale: 0.95,
+              endScale: 0.18,
+              baseOpacity: 0.9,
+              shape: i % 4 === 0 ? 'puff' : 'spark',
+              twinkleSpeed: 14,
+            });
+          }
+          this.spawnRing(ev.x, ev.y + 0.12, ev.z, 0xff9f1c, 0.32, 2.1, 0.36, 0.76);
+          if (ev.text) {
+            this.spawnPopup(ev.x, ev.y + 1.25, ev.z, ev.text, '#ffb703', false);
+          }
           break;
         }
       }
@@ -1590,38 +1845,94 @@ export class VfxManager {
       arc.baseYaw = facing;
 
       arc.outerMat.color.setHex(colorHex);
-      arc.outerMat.opacity = 0.94;
-      arc.coreMat.color.setHex(0xffffff).lerp(arc.outerMat.color, 0.28);
+      arc.outerMat.opacity = 0.95;
+      arc.coreMat.color.setHex(0xffffff).lerp(arc.outerMat.color, 0.22);
       arc.coreMat.opacity = 0.96;
+      arc.edgeGlowMat.color.setHex(colorHex).lerp(SWING_EDGE_WARM_TINT, 0.35);
+      arc.edgeGlowMat.opacity = 0.7;
+      arc.edgeGlowMesh.rotation.set(0, -0.18, 0);
 
       if (style === 'bat') {
         arc.outerMesh.geometry = this.batArcGeo;
         arc.coreMesh.geometry = this.batCoreGeo;
-        arc.maxLife = 0.24;
+        arc.edgeGlowMesh.geometry = this.trailRibGeo;
+        arc.maxLife = 0.25;
         arc.group.position.set(x, y + 0.08, z);
         arc.group.rotation.set(0.06, facing - 1.15, 0);
-        arc.group.scale.setScalar(0.94);
+        arc.group.scale.setScalar(0.96);
       } else if (style === 'pan') {
         arc.outerMesh.geometry = this.swingArcGeo;
         arc.coreMesh.geometry = this.swingCoreGeo;
-        arc.maxLife = 0.21;
+        arc.edgeGlowMesh.geometry = this.trailRibGeo;
+        arc.maxLife = 0.22;
         arc.group.position.set(x + Math.sin(facing) * 0.18, y + 0.24, z + Math.cos(facing) * 0.18);
         arc.group.rotation.set(-0.95, facing, Math.PI / 2);
-        arc.group.scale.setScalar(0.9);
+        arc.group.scale.setScalar(0.92);
       } else if (style === 'mallet') {
-        arc.outerMesh.geometry = this.swingArcGeo;
-        arc.coreMesh.geometry = this.swingCoreGeo;
-        arc.maxLife = 0.24;
+        arc.outerMesh.geometry = this.batArcGeo;
+        arc.coreMesh.geometry = this.batCoreGeo;
+        arc.edgeGlowMesh.geometry = this.trailRibGeo;
+        arc.maxLife = 0.26;
         arc.group.position.set(x + Math.sin(facing) * 0.24, y + 0.26, z + Math.cos(facing) * 0.24);
         arc.group.rotation.set(-1.05, facing, Math.PI / 2);
-        arc.group.scale.setScalar(1.08);
-      } else {
+        arc.group.scale.setScalar(1.06);
+      } else if (style === 'punch') {
         arc.outerMesh.geometry = this.swingArcGeo;
         arc.coreMesh.geometry = this.swingCoreGeo;
-        arc.maxLife = 0.22;
+        arc.edgeGlowMesh.geometry = this.trailRibGeo;
+        arc.maxLife = 0.18;
+        arc.group.position.set(x + Math.sin(facing) * 0.14, y + 0.06, z + Math.cos(facing) * 0.14);
+        arc.group.rotation.set(0.24, facing - 0.65, 0.22);
+        arc.group.scale.setScalar(0.76);
+      } else if (style === 'dropkick') {
+        arc.outerMesh.geometry = this.batArcGeo;
+        arc.coreMesh.geometry = this.batCoreGeo;
+        arc.edgeGlowMesh.geometry = this.trailRibGeo;
+        arc.maxLife = 0.24;
+        arc.group.position.set(x + Math.sin(facing) * 0.18, y + 0.12, z + Math.cos(facing) * 0.18);
+        arc.group.rotation.set(-0.52, facing - 0.35, 0.35);
+        arc.group.scale.setScalar(0.95);
+      } else if (style === 'charge' || style === 'ultimate') {
+        arc.outerMesh.geometry = this.batArcGeo;
+        arc.coreMesh.geometry = this.batCoreGeo;
+        arc.edgeGlowMesh.geometry = this.trailRibGeo;
+        arc.maxLife = style === 'ultimate' ? 0.32 : 0.28;
+        arc.group.position.set(x + Math.sin(facing) * 0.2, y + 0.12, z + Math.cos(facing) * 0.2);
+        arc.group.rotation.set(style === 'ultimate' ? 0.38 : 0.18, facing - 1.25, style === 'ultimate' ? 0.42 : 0.12);
+        arc.group.scale.setScalar(style === 'ultimate' ? 1.25 : 1.12);
+      } else {
+        arc.outerMesh.geometry = this.batArcGeo;
+        arc.coreMesh.geometry = this.batCoreGeo;
+        arc.edgeGlowMesh.geometry = this.trailRibGeo;
+        arc.maxLife = 0.24;
         arc.group.position.set(x + Math.sin(facing) * 0.15, y + 0.06, z + Math.cos(facing) * 0.15);
         arc.group.rotation.set(0.55, facing - 0.75, 0.58);
-        arc.group.scale.setScalar(0.88);
+        arc.group.scale.setScalar(0.94);
+      }
+
+      // Swept anime motion-trail speed streaks along the arc fan
+      const streakCount = style === 'punch' ? 4 : style === 'ultimate' || style === 'charge' ? 8 : 6;
+      for (let s = 0; s < streakCount; s++) {
+        const fan = facing + ((s / Math.max(1, streakCount - 1)) - 0.5) * 1.4;
+        const spd = (style === 'punch' ? 5.2 : 7.8) + Math.random() * 2.8;
+        this.spawnSingleParticle({
+          x: x + Math.sin(fan) * 0.65,
+          y: y + 0.16 + Math.random() * 0.22,
+          z: z + Math.cos(fan) * 0.65,
+          vx: Math.sin(fan) * spd,
+          vy: 0.45 + Math.random() * 1.1,
+          vz: Math.cos(fan) * spd,
+          color: s % 2 === 0 ? 0xffffff : colorHex,
+          maxLife: 0.22,
+          delay: 0,
+          gravity: -2.0,
+          drag: 3.5,
+          startScale: 0.85,
+          endScale: 0.12,
+          baseOpacity: 0.88,
+          shape: 'streak',
+          alignToVel: true,
+        });
       }
 
       arc.group.visible = true;
@@ -1642,30 +1953,121 @@ export class VfxManager {
     this.spawnStarBurst(x, y, z, 12, [0xffd13b, 0xffffff, 0x38e8ff, 0xff595e], 6.5, 0.55, 1.45);
   }
 
-  public spawnDust(x: number, y: number, z: number): void {
-    this.spawnBurst(x, y, z, 3, [0xf8f9fa, 0xdee2e6], 2.0, 0.32, -3, 0.85, 'puff');
+  public spawnDust(x: number, y: number, z: number, facing?: number): void {
+    const isWinter =
+      this.currentMap === 'iceberg' ||
+      this.currentMap === 'ice_rink' ||
+      this.currentMap === 'plaza' ||
+      this.currentMap === 'north_pole';
+    const colors = isWinter
+      ? [0xffffff, 0xe0f2fe, 0xbae6fd]
+      : this.currentMap === 'volcano'
+      ? [0x574c52, 0x3c3438, 0xff7b29]
+      : this.currentMap === 'stadium'
+      ? [0xf4f1e6, 0xd8e8c8]
+      : [0xf8f9fa, 0xdee2e6];
+
+    const backX = facing !== undefined ? -Math.sin(facing) : 0;
+    const backZ = facing !== undefined ? -Math.cos(facing) : 0;
+
+    for (let i = 0; i < (isWinter ? 4 : 3); i++) {
+      const spread = (Math.random() - 0.5) * 1.4;
+      const spd = 1.4 + Math.random() * 1.2;
+      this.spawnSingleParticle({
+        x: x + (Math.random() - 0.5) * 0.24,
+        y: y + 0.04,
+        z: z + (Math.random() - 0.5) * 0.24,
+        vx: backX * spd + Math.cos(i * 2.1 + spread) * 0.85,
+        vy: 0.75 + Math.random() * 0.8,
+        vz: backZ * spd + Math.sin(i * 2.1 + spread) * 0.85,
+        color: colors[i % colors.length],
+        maxLife: 0.34,
+        delay: 0,
+        gravity: -2.8,
+        drag: 1.6,
+        startScale: 0.75,
+        endScale: 1.32,
+        baseOpacity: 0.78,
+        shape: 'puff',
+      });
+    }
+
+    if (isWinter) {
+      for (let g = 0; g < 2; g++) {
+        this.spawnSingleParticle({
+          x: x + (Math.random() - 0.5) * 0.3,
+          y: y + 0.1,
+          z: z + (Math.random() - 0.5) * 0.3,
+          vx: backX * 2.2 + (Math.random() - 0.5) * 1.4,
+          vy: 1.3 + Math.random() * 0.9,
+          vz: backZ * 2.2 + (Math.random() - 0.5) * 1.4,
+          color: g === 0 ? 0xffffff : 0xbae6fd,
+          maxLife: 0.38,
+          delay: 0,
+          gravity: -7.5,
+          drag: 1.1,
+          startScale: 0.55,
+          endScale: 0.12,
+          baseOpacity: 0.92,
+          shape: 'snowflake',
+          twinkleSpeed: 24,
+        });
+      }
+    }
   }
 
   public spawnSkateScratch(x: number, groundY: number, z: number, facing: number): void {
     const slot = this.claimDecalSlot();
-    if (!slot) return;
-    slot.active = true;
-    slot.life = 0;
-    slot.maxLife = 1.45;
-    slot.startScaleX = 0.85;
-    slot.startScaleZ = 0.85;
-    slot.endScaleX = 1.05;
-    slot.endScaleZ = 1.15;
-    slot.baseOpacity = 0.42;
-    slot.mesh.geometry = this.decalStreakGeo;
-    slot.mat.map = null;
-    slot.mat.color.setHex(0xf1f9ff);
-    slot.mat.needsUpdate = true;
-    slot.mat.opacity = slot.baseOpacity;
-    slot.mesh.position.set(x, groundY + 0.036, z);
-    slot.mesh.rotation.set(0, facing + (Math.random() - 0.5) * 0.14, 0);
-    slot.mesh.scale.set(slot.startScaleX, 1, slot.startScaleZ);
-    slot.mesh.visible = true;
+    if (slot) {
+      slot.active = true;
+      slot.life = 0;
+      slot.maxLife = 1.45;
+      slot.startScaleX = 0.85;
+      slot.startScaleZ = 0.85;
+      slot.endScaleX = 1.05;
+      slot.endScaleZ = 1.15;
+      slot.baseOpacity = 0.42;
+      slot.mesh.geometry = this.decalStreakGeo;
+      if (slot.mat.map !== null) {
+        slot.mat.map = null;
+        slot.mat.needsUpdate = true;
+      }
+      slot.mat.color.setHex(0xf1f9ff);
+      slot.mat.opacity = slot.baseOpacity;
+      slot.mesh.position.set(x, groundY + 0.036, z);
+      slot.mesh.rotation.set(0, facing + (Math.random() - 0.5) * 0.14, 0);
+      slot.mesh.scale.set(slot.startScaleX, 1, slot.startScaleZ);
+      slot.mesh.visible = true;
+    }
+
+    // Crisp directional ice shaving spray + sparkling ice crystal glints opposite movement
+    const backX = -Math.sin(facing);
+    const backZ = -Math.cos(facing);
+    const sideX = Math.cos(facing);
+    const sideZ = -Math.sin(facing);
+    for (let i = 0; i < 3; i++) {
+      const fan = (i - 1) * 0.75 + (Math.random() - 0.5) * 0.35;
+      const isGlint = i === 1;
+      this.spawnSingleParticle({
+        x: x + sideX * (i - 1) * 0.12,
+        y: groundY + 0.08,
+        z: z + sideZ * (i - 1) * 0.12,
+        vx: backX * (2.4 + Math.random() * 1.4) + sideX * fan,
+        vy: 1.45 + Math.random() * 1.1,
+        vz: backZ * (2.4 + Math.random() * 1.4) + sideZ * fan,
+        color: isGlint ? 0x72efdd : 0xf0faff,
+        maxLife: 0.34,
+        delay: 0,
+        gravity: -12,
+        drag: 1.2,
+        startScale: isGlint ? 0.58 : 0.45,
+        endScale: 0.1,
+        baseOpacity: 0.88,
+        shape: isGlint ? 'crystal' : 'drop',
+        alignToVel: !isGlint,
+        twinkleSpeed: isGlint ? 28 : 0,
+      });
+    }
   }
 
   public spawnWaterRipple(x: number, waterY: number, z: number): void {
@@ -1685,9 +2087,11 @@ export class VfxManager {
     slot.endScaleZ = radius * 1.12;
     slot.baseOpacity = 0.68;
     slot.mesh.geometry = this.decalScorchGeo;
-    slot.mat.map = this.scorchTex;
+    if (slot.mat.map !== this.scorchTex) {
+      slot.mat.map = this.scorchTex;
+      slot.mat.needsUpdate = true;
+    }
     slot.mat.color.setHex(0xffffff);
-    slot.mat.needsUpdate = true;
     slot.mat.opacity = slot.baseOpacity;
     slot.mesh.position.set(x, groundY + 0.034, z);
     slot.mesh.rotation.set(0, Math.random() * Math.PI * 2, 0);
@@ -1933,7 +2337,7 @@ export class VfxManager {
   }
 
   public spawnFireworkBurst(x: number, y: number, z: number, colorHex = 0xffd700): void {
-    const fwColors = [colorHex, 0xffd700, 0xff5ca8, 0x38bdf8, 0xa3e635, 0xffffff];
+    const fwColors = [colorHex, 0xffd700, 0xe6294b, 0x22c55e, 0x38bdf8, 0xffffff];
     this.spawnFireball(
       x,
       y,
@@ -1953,6 +2357,43 @@ export class VfxManager {
     this.spawnDirectionalSparks(x, y, z, 0, 0, 26, fwColors, 9.8, 0.82);
     this.spawnRing(x, y, z, colorHex, 0.4, 4.6, 0.52, 0.72, 0, Math.PI * 0.35, Math.random() * 1.2);
     this.spawnRing(x, y, z, 0xffffff, 0.28, 3.4, 0.42, 0.65, 0.05, -Math.PI * 0.25, Math.random() * 1.2);
+  }
+
+  public spawnHolidayFireworks(x: number, y: number, z: number, accentHex = 0xffd700): void {
+    const holidayCols = [0xffd700, 0xe6294b, 0x22c55e, 0xffffff, accentHex];
+    this.spawnFireworkBurst(x, y, z, accentHex);
+
+    // Warm festive bokeh orbs floating & twinkling softly around burst center
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2 + Math.random() * 0.3;
+      const r = 1.2 + Math.random() * 2.4;
+      this.spawnSingleParticle({
+        x: x + Math.cos(a) * r,
+        y: y + (Math.random() - 0.3) * 1.8,
+        z: z + Math.sin(a) * r,
+        vx: Math.cos(a) * 1.1,
+        vy: 0.75 + Math.random() * 0.85,
+        vz: Math.sin(a) * 1.1,
+        color: holidayCols[i % holidayCols.length],
+        maxLife: 1.05 + Math.random() * 0.35,
+        delay: (i % 3) * 0.06,
+        gravity: -0.4,
+        drag: 1.6,
+        startScale: 1.55,
+        endScale: 0.45,
+        baseOpacity: 0.48,
+        shape: 'puff',
+        twinkleSpeed: 10,
+      });
+    }
+  }
+
+  public spawnCelebrate(x: number, y: number, z: number, colorHex = 0xffd700): void {
+    const cols = [0xffd700, 0xe6294b, 0x22c55e, 0xffffff, colorHex];
+    this.spawnHolidayFireworks(x, y + 5.2, z, colorHex);
+    this.spawnStarBurst(x, y + 1.0, z, 14, cols, 8.2, 0.84, 1.38);
+    this.spawnBurst(x, y + 0.9, z, 18, cols, 7.6, 1.05, -4.2, 1.15, 'ribbon');
+    this.spawnRing(x, y + 0.2, z, 0xffd700, 0.5, 5.8, 0.54, 0.88);
   }
 
   public emitChargeVortex(x: number, y: number, z: number, chargeRatio: number, time: number): void {
@@ -2107,6 +2548,13 @@ export class VfxManager {
           p.vel.z *= damp;
         }
         p.mesh.position.addScaledVector(p.vel, dt);
+        if (p.bounceFloorY !== null && p.mesh.position.y <= p.bounceFloorY && p.vel.y < 0 && p.bouncesLeft > 0) {
+          p.mesh.position.y = p.bounceFloorY;
+          p.vel.y = Math.abs(p.vel.y) * 0.46;
+          p.vel.x = p.vel.x * 0.72 + (Math.random() - 0.5) * 1.1;
+          p.vel.z = p.vel.z * 0.72 + (Math.random() - 0.5) * 1.1;
+          p.bouncesLeft -= 1;
+        }
       }
 
       if (p.alignToVel && p.vel.lengthSq() > 0.04) {
@@ -2121,9 +2569,13 @@ export class VfxManager {
         p.mesh.rotation.z += p.rotSpeed.z * dt;
       }
 
-      const scale = THREE.MathUtils.lerp(p.startScale, p.endScale, t);
+      if (p.useColorCool) {
+        p.mat.color.copy(p.colorHot).lerp(p.colorCool, Math.min(1, t * 1.15));
+      }
+      const glintMul = p.twinkleSpeed > 0 ? 0.76 + 0.34 * Math.sin(p.life * p.twinkleSpeed) : 1;
+      const scale = THREE.MathUtils.lerp(p.startScale, p.endScale, t) * glintMul;
       p.mesh.scale.setScalar(scale);
-      p.mat.opacity = p.baseOpacity * (1 - t * t);
+      p.mat.opacity = p.baseOpacity * (1 - t * t) * (p.twinkleSpeed > 0 ? Math.min(1, glintMul) : 1);
     }
 
     for (const fb of this.fireballs) {
@@ -2191,21 +2643,33 @@ export class VfxManager {
       const t = arc.life / arc.maxLife;
       if (arc.style === 'bat') {
         arc.group.rotation.y = arc.baseYaw - 1.15 + t * 2.15;
-        arc.group.scale.setScalar(THREE.MathUtils.lerp(0.94, 1.4, t));
+        arc.group.scale.setScalar(THREE.MathUtils.lerp(0.96, 1.44, t));
       } else if (arc.style === 'pan') {
         arc.group.rotation.x = THREE.MathUtils.lerp(-0.95, 0.42, t);
-        arc.group.scale.setScalar(THREE.MathUtils.lerp(0.9, 1.26, t));
+        arc.group.scale.setScalar(THREE.MathUtils.lerp(0.92, 1.28, t));
       } else if (arc.style === 'mallet') {
         arc.group.rotation.x = THREE.MathUtils.lerp(-1.05, 0.48, t);
-        arc.group.scale.setScalar(THREE.MathUtils.lerp(1.08, 1.42, t));
+        arc.group.scale.setScalar(THREE.MathUtils.lerp(1.06, 1.46, t));
+      } else if (arc.style === 'punch') {
+        arc.group.rotation.y = arc.baseYaw - 0.65 + t * 1.45;
+        arc.group.scale.setScalar(THREE.MathUtils.lerp(0.76, 1.18, t));
+      } else if (arc.style === 'dropkick') {
+        arc.group.rotation.x = THREE.MathUtils.lerp(-0.52, 0.36, t);
+        arc.group.rotation.y = arc.baseYaw - 0.35 + t * 1.2;
+        arc.group.scale.setScalar(THREE.MathUtils.lerp(0.95, 1.38, t));
+      } else if (arc.style === 'charge' || arc.style === 'ultimate') {
+        arc.group.rotation.y = arc.baseYaw - 1.25 + t * 2.45;
+        arc.group.scale.setScalar(THREE.MathUtils.lerp(arc.style === 'ultimate' ? 1.25 : 1.12, arc.style === 'ultimate' ? 1.85 : 1.62, t));
       } else {
-        arc.group.rotation.y = arc.baseYaw - 0.75 + t * 1.6;
+        arc.group.rotation.y = arc.baseYaw - 0.75 + t * 1.65;
         arc.group.rotation.x = THREE.MathUtils.lerp(0.55, -0.45, t);
-        arc.group.scale.setScalar(THREE.MathUtils.lerp(0.88, 1.36, t));
+        arc.group.scale.setScalar(THREE.MathUtils.lerp(0.94, 1.42, t));
       }
+      arc.edgeGlowMesh.rotation.y = -0.18 - t * 0.28;
       const fade = Math.pow(1 - t, 1.25);
       arc.outerMat.opacity = fade * 0.94;
       arc.coreMat.opacity = fade * 0.98;
+      arc.edgeGlowMat.opacity = Math.pow(1 - t, 1.55) * 0.7;
     }
 
     for (const st of this.finisherStars) {
@@ -2235,13 +2699,28 @@ export class VfxManager {
         continue;
       }
       const t = pop.life / pop.maxLife;
-      pop.sprite.position.y += pop.velY * dt * (1 - t * 0.45);
-      const punch =
-        t < 0.22
-          ? easeOutBack(t / 0.22)
-          : THREE.MathUtils.lerp(1.0, 0.94, (t - 0.22) / 0.78);
-      pop.sprite.scale.set(pop.baseScale * punch, pop.baseScale * 0.5 * punch, 1);
-      pop.mat.opacity = t > 0.65 ? Math.max(0, 1 - (t - 0.65) / 0.35) : 1;
+      pop.sprite.position.y += pop.velY * dt * (1 - t * 0.52);
+      // Snappy elastic squash-pop & spring settle
+      let scaleX = 1.0;
+      let scaleY = 1.0;
+      if (t < 0.16) {
+        const popCurve = easeOutBack(t / 0.16) * (pop.isPriority ? 1.18 : 1.08);
+        scaleX = popCurve;
+        scaleY = popCurve * 0.96;
+      } else if (t < 0.34) {
+        const u = (t - 0.16) / 0.18;
+        const peak = pop.isPriority ? 1.18 : 1.08;
+        scaleX = THREE.MathUtils.lerp(peak, 0.97, u);
+        scaleY = THREE.MathUtils.lerp(peak * 0.96, 1.04, u);
+      } else {
+        const settle = THREE.MathUtils.lerp(1.0, 0.93, (t - 0.34) / 0.66);
+        scaleX = settle;
+        scaleY = settle;
+      }
+      const aspect = 224 / 512;
+      pop.sprite.scale.set(pop.baseScale * scaleX, pop.baseScale * aspect * scaleY, 1);
+      pop.mat.rotation = pop.tilt * (1 - t * 0.7);
+      pop.mat.opacity = t > 0.68 ? Math.max(0, 1 - (t - 0.68) / 0.32) : 1;
     }
 
     if (this.confettiActive) {
@@ -2397,6 +2876,10 @@ export class VfxManager {
     this.puffGeo.dispose();
     this.dropGeo.dispose();
     this.featherGeo.dispose();
+    this.chipGeo.dispose();
+    this.crystalGeo.dispose();
+    this.snowflakeGeo.dispose();
+    this.ribbonGeo.dispose();
     this.fireballGeo.dispose();
     this.starGeo.dispose();
     this.ringGeo.dispose();
@@ -2404,6 +2887,7 @@ export class VfxManager {
     this.swingCoreGeo.dispose();
     this.batArcGeo.dispose();
     this.batCoreGeo.dispose();
+    this.trailRibGeo.dispose();
     this.confettiGeo.dispose();
     this.starConfettiGeo.dispose();
     this.decalStreakGeo.dispose();
@@ -2430,6 +2914,7 @@ export class VfxManager {
     for (const arc of this.swingArcs) {
       arc.outerMat.dispose();
       arc.coreMat.dispose();
+      arc.edgeGlowMat.dispose();
     }
     for (const st of this.finisherStars) st.mat.dispose();
     for (const pop of this.popups) pop.mat.dispose();
@@ -2494,40 +2979,41 @@ export class VfxManager {
       );
     }
 
-    // Stage 3: Rising dark smoke plumes
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2 + Math.random() * 0.5;
-      const r = 0.25 + Math.random() * 0.55;
+    // Stage 3: Rising dark smoke ring + central smoke column
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2 + (i % 2) * 0.14;
+      const r = 0.72 * intensity;
       this.spawnSingleParticle({
         x: x + Math.cos(a) * r,
-        y: y + 0.45 + Math.random() * 0.35,
+        y: y + 0.42,
         z: z + Math.sin(a) * r,
-        vx: Math.cos(a) * (1.2 + Math.random() * 1.6),
-        vy: 2.2 + Math.random() * 1.8,
-        vz: Math.sin(a) * (1.2 + Math.random() * 1.6),
-        color: i % 2 === 0 ? 0x2b252c : 0x453b47,
-        maxLife: 0.78 + Math.random() * 0.34,
-        delay: 0.07 + i * 0.02,
-        gravity: 2.8,
-        drag: 1.8,
-        startScale: 1.15 * intensity,
-        endScale: 3.1 * intensity,
+        vx: Math.cos(a) * (2.6 + Math.random() * 1.1) * intensity,
+        vy: 2.6 + Math.random() * 1.2,
+        vz: Math.sin(a) * (2.6 + Math.random() * 1.1) * intensity,
+        color: i % 2 === 0 ? 0x241e26 : 0x3f3642,
+        maxLife: 0.88 + Math.random() * 0.28,
+        delay: 0.06 + (i % 3) * 0.02,
+        gravity: 2.6,
+        drag: 2.1,
+        startScale: 1.25 * intensity,
+        endScale: 3.2 * intensity,
         baseOpacity: 0.78,
         shape: 'puff',
       });
     }
 
-    // Stage 4: Shooting glowing magma sparks
-    this.spawnDirectionalSparks(
+    // Stage 4: Glowing cooling magma embers & bouncing sparks
+    this.spawnMetallicSparkShower(
       x,
       y + 0.42,
       z,
       0,
       0,
-      18,
-      [0xfff2a6, 0xff9f1c, 0xff4500],
-      12.8 * intensity,
-      0.56
+      Math.max(-0.2, y - 0.06),
+      20,
+      0xfff3b0,
+      0xff3d00,
+      12.4 * intensity
     );
 
     // Stage 5: Dark/amber ground scorch shockwave rings
@@ -2572,6 +3058,56 @@ export class VfxManager {
       fb.mat.needsUpdate = true;
       fb.mesh.visible = delay <= 0;
       break;
+    }
+  }
+
+  private spawnMetallicSparkShower(
+    x: number,
+    y: number,
+    z: number,
+    dirX: number,
+    dirZ: number,
+    floorY: number,
+    count: number,
+    hotHex: number,
+    coolHex: number,
+    speed: number
+  ): void {
+    const hasDir = dirX !== 0 || dirZ !== 0;
+    const baseYaw = hasDir ? Math.atan2(dirZ, dirX) : 0;
+
+    for (let i = 0; i < count; i++) {
+      const spread =
+        hasDir && i < Math.ceil(count * 0.6)
+          ? (Math.random() - 0.5) * 1.4
+          : (Math.random() - 0.5) * Math.PI * 2;
+      const theta = baseYaw + spread;
+      const elev = 0.25 + Math.random() * 0.85;
+      const spd = speed * (0.55 + Math.random() * 0.65);
+      const isGlint = i % 3 === 0;
+
+      this.spawnSingleParticle({
+        x,
+        y,
+        z,
+        vx: Math.cos(theta) * Math.cos(elev) * spd,
+        vy: Math.sin(elev) * spd + 1.8,
+        vz: Math.sin(theta) * Math.cos(elev) * spd,
+        color: hotHex,
+        coolColor: coolHex,
+        maxLife: 0.46 + Math.random() * 0.26,
+        delay: 0,
+        gravity: -22,
+        drag: 0.85,
+        startScale: isGlint ? 0.65 : 0.92 + Math.random() * 0.4,
+        endScale: 0.14,
+        baseOpacity: 0.96,
+        shape: isGlint ? 'spark' : 'streak',
+        alignToVel: !isGlint,
+        bounceFloorY: floorY,
+        bouncesLeft: 2,
+        twinkleSpeed: isGlint ? 32 : 0,
+      });
     }
   }
 
@@ -2696,7 +3232,8 @@ export class VfxManager {
     maxLife: number,
     gravity: number,
     scale = 1,
-    shape: 'spark' | 'puff' | 'drop' | 'feather' | 'streak' = 'spark'
+    shape: ParticleShape = 'spark',
+    bounceFloorY: number | null = null
   ): void {
     for (let i = 0; i < count; i++) {
       const theta = Math.random() * Math.PI * 2;
@@ -2714,12 +3251,15 @@ export class VfxManager {
         maxLife: maxLife * (0.75 + Math.random() * 0.45),
         delay: 0,
         gravity,
-        drag: shape === 'feather' ? 2.4 : 0,
+        drag: shape === 'feather' || shape === 'ribbon' ? 2.4 : 0,
         startScale: scale * (0.8 + Math.random() * 0.5),
         endScale: shape === 'puff' ? scale * 1.45 : 0.08,
         baseOpacity: shape === 'puff' ? 0.85 : 1,
         shape,
         alignToVel: shape === 'drop' || shape === 'streak',
+        bounceFloorY,
+        bouncesLeft: bounceFloorY !== null ? 1 : 0,
+        twinkleSpeed: shape === 'snowflake' || shape === 'crystal' ? 18 : 0,
       });
     }
   }
@@ -2732,6 +3272,7 @@ export class VfxManager {
     vy: number;
     vz: number;
     color: number;
+    coolColor?: number;
     maxLife: number;
     delay: number;
     gravity: number;
@@ -2739,8 +3280,11 @@ export class VfxManager {
     startScale: number;
     endScale: number;
     baseOpacity: number;
-    shape: 'spark' | 'puff' | 'drop' | 'feather' | 'streak';
+    shape: ParticleShape;
     alignToVel?: boolean;
+    bounceFloorY?: number | null;
+    bouncesLeft?: number;
+    twinkleSpeed?: number;
     spiralSpeed?: number;
     spiralAngle?: number;
     spiralRadius?: number;
@@ -2760,6 +3304,14 @@ export class VfxManager {
       p.endScale = opts.endScale;
       p.baseOpacity = opts.baseOpacity;
       p.alignToVel = Boolean(opts.alignToVel);
+      p.bounceFloorY = opts.bounceFloorY ?? null;
+      p.bouncesLeft = opts.bouncesLeft ?? 0;
+      p.useColorCool = opts.coolColor !== undefined;
+      p.colorHot.setHex(opts.color);
+      if (opts.coolColor !== undefined) {
+        p.colorCool.setHex(opts.coolColor);
+      }
+      p.twinkleSpeed = opts.twinkleSpeed ?? 0;
       p.spiralSpeed = opts.spiralSpeed ?? 0;
       p.spiralAngle = opts.spiralAngle ?? 0;
       p.spiralRadius = opts.spiralRadius ?? 0;
@@ -2776,6 +3328,14 @@ export class VfxManager {
           ? this.featherGeo
           : opts.shape === 'streak'
           ? this.sparkStreakGeo
+          : opts.shape === 'chip'
+          ? this.chipGeo
+          : opts.shape === 'crystal'
+          ? this.crystalGeo
+          : opts.shape === 'snowflake'
+          ? this.snowflakeGeo
+          : opts.shape === 'ribbon'
+          ? this.ribbonGeo
           : this.sparkGeo;
 
       p.mesh.position.set(opts.x, opts.y, opts.z);
@@ -2853,16 +3413,19 @@ export class VfxManager {
       const tex = this.getOrCreateTextTexture(text, color);
       pop.mat.map = tex;
       pop.mat.opacity = 1;
+      pop.mat.rotation = 0;
       pop.mat.needsUpdate = true;
       pop.active = true;
       pop.life = 0;
-      pop.maxLife = 0.85;
-      pop.velY = 1.55;
-      pop.baseScale = text.length > 6 ? 2.65 : 2.2;
+      pop.maxLife = priority ? 0.95 : 0.82;
+      pop.velY = priority ? 1.72 : 1.45;
+      pop.baseScale = text.length > 7 ? 3.05 : 2.52;
+      pop.tilt = (Math.random() - 0.5) * (priority ? 0.16 : 0.08);
+      pop.isPriority = priority;
       pop.sprite.position.set(
-        x + (Math.random() - 0.5) * 0.9,
-        y + (priority ? 0.25 : 0),
-        z + (Math.random() - 0.5) * 0.9
+        x + (Math.random() - 0.5) * 0.75,
+        y + (priority ? 0.28 : 0.04),
+        z + (Math.random() - 0.5) * 0.75
       );
       pop.sprite.scale.set(0.01, 0.01, 1);
       pop.sprite.visible = true;
@@ -2876,25 +3439,31 @@ export class VfxManager {
     if (existing) return existing;
 
     const canvas = document.createElement('canvas');
-    canvas.width = 320;
-    canvas.height = 176;
+    canvas.width = 512;
+    canvas.height = 224;
     const ctx = canvas.getContext('2d')!;
+    const cx = canvas.width * 0.5;
+    const cy = canvas.height * 0.5;
 
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    // Expressive jagged comic starburst backing
+    // 1. Expressive comic starburst backing aura
     ctx.save();
-    ctx.translate(160, 88);
-    ctx.fillStyle = 'rgba(26, 18, 42, 0.56)';
+    ctx.translate(cx, cy);
+    const burstGrad = ctx.createRadialGradient(0, 0, 18, 0, 0, 210);
+    burstGrad.addColorStop(0, 'rgba(30, 19, 52, 0.82)');
+    burstGrad.addColorStop(0.7, 'rgba(20, 14, 38, 0.54)');
+    burstGrad.addColorStop(1, 'rgba(20, 14, 38, 0)');
+    ctx.fillStyle = burstGrad;
     ctx.strokeStyle = color;
     ctx.lineWidth = 4;
     ctx.beginPath();
-    const spikes = 12;
+    const spikes = 14;
     for (let i = 0; i < spikes * 2; i++) {
-      const r = i % 2 === 0 ? 68 : 42;
+      const r = i % 2 === 0 ? 96 : 62;
       const a = (i / (spikes * 2)) * Math.PI * 2;
-      const px = Math.cos(a) * r * 1.95;
-      const py = Math.sin(a) * r * 0.92;
+      const px = Math.cos(a) * r * 2.25;
+      const py = Math.sin(a) * r * 0.98;
       if (i === 0) ctx.moveTo(px, py);
       else ctx.lineTo(px, py);
     }
@@ -2902,21 +3471,76 @@ export class VfxManager {
     ctx.fill();
     ctx.globalAlpha = 0.45;
     ctx.stroke();
+
+    // 2. Tilted high-contrast action badge pill with bevel gloss highlight
+    ctx.globalAlpha = 1;
+    ctx.rotate(-0.04);
+    const pillW = 404;
+    const pillH = 92;
+    const rad = 26;
+    const drawPill = (w: number, h: number, r: number) => {
+      const x0 = -w / 2;
+      const y0 = -h / 2;
+      ctx.beginPath();
+      ctx.moveTo(x0 + r, y0);
+      ctx.lineTo(x0 + w - r, y0);
+      ctx.quadraticCurveTo(x0 + w, y0, x0 + w, y0 + r);
+      ctx.lineTo(x0 + w, y0 + h - r);
+      ctx.quadraticCurveTo(x0 + w, y0 + h, x0 + w - r, y0 + h);
+      ctx.lineTo(x0 + r, y0 + h);
+      ctx.quadraticCurveTo(x0, y0 + h, x0, y0 + h - r);
+      ctx.lineTo(x0, y0 + r);
+      ctx.quadraticCurveTo(x0, y0, x0 + r, y0);
+      ctx.closePath();
+    };
+    const pillBg = ctx.createLinearGradient(0, -pillH / 2, 0, pillH / 2);
+    pillBg.addColorStop(0, 'rgba(34, 24, 62, 0.92)');
+    pillBg.addColorStop(1, 'rgba(14, 10, 30, 0.92)');
+    drawPill(pillW, pillH, rad);
+    ctx.fillStyle = pillBg;
+    ctx.fill();
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = color;
+    ctx.stroke();
+
+    // Top specular glass gleam on pill
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+    drawPill(pillW - 14, pillH * 0.42, rad - 8);
+    ctx.fill();
     ctx.restore();
 
-    ctx.font = '900 50px "Baloo 2", "Be Vietnam Pro", system-ui, sans-serif';
+    // 3. Crisp stylized comic badge typography ('Baloo 2', 'Be Vietnam Pro', system-ui, sans-serif)
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(-0.04);
+    ctx.font = '900 54px "Baloo 2", "Be Vietnam Pro", system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
-    ctx.lineWidth = 14;
-    ctx.strokeStyle = '#1b132b';
-    ctx.strokeText(text, 160, 92, 286);
+    ctx.lineWidth = 15;
+    ctx.strokeStyle = '#120c22';
+    ctx.strokeText(text, 0, 2, 376);
 
-    ctx.fillStyle = color;
-    ctx.fillText(text, 160, 92, 286);
+    const textGrad = ctx.createLinearGradient(0, -26, 0, 28);
+    textGrad.addColorStop(0, '#ffffff');
+    textGrad.addColorStop(0.45, color);
+    textGrad.addColorStop(1, color);
+    ctx.fillStyle = textGrad;
+    ctx.fillText(text, 0, 2, 376);
+    ctx.restore();
 
     const tex = new THREE.CanvasTexture(canvas);
+    tex.anisotropy = 4;
     tex.colorSpace = THREE.SRGBColorSpace;
+    if (this.textTextureCache.size >= MAX_TEXT_TEXTURE_CACHE) {
+      for (const [oldKey, oldTex] of this.textTextureCache.entries()) {
+        if (!this.popups.some((p) => p.mat.map === oldTex)) {
+          this.textTextureCache.delete(oldKey);
+          oldTex.dispose();
+          break;
+        }
+      }
+    }
     this.textTextureCache.set(key, tex);
     return tex;
   }

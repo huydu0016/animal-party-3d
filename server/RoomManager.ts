@@ -19,6 +19,7 @@ import type {
   LobbySettings,
   LobbyState,
   MapChoice,
+  MapId,
   PlayerInput,
   PublicRoomInfo,
   RosterEntry,
@@ -56,7 +57,7 @@ import { GameSimulation } from '../shared/simulation/GameSimulation';
 const ROOM_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const BROADCAST_INTERVAL = 1 / 40;
 const PLAZA_BROADCAST_INTERVAL = 1 / 25;
-const MAX_ROOM_PLAYERS = 10;
+const MAX_ROOM_PLAYERS = 12;
 const CUSTOM_MAP_THEMES: CustomMapTheme[] = ['ocean', 'lava', 'space', 'candy', 'ice'];
 const CUSTOM_MAP_PIECE_KINDS: CustomMapPieceKind[] = [
   'island',
@@ -184,6 +185,16 @@ function compactHazard(h: HazardSnapshot): HazardSnapshot {
     return {
       ...h,
       time: r2(h.time),
+    };
+  }
+  if (h.map === 'north_pole') {
+    return {
+      ...h,
+      time: r2(h.time),
+      beltOffset: r2(h.beltOffset),
+      sleighX: r2(h.sleighX),
+      sleighZ: r2(h.sleighZ),
+      hearthRadius: r2(h.hearthRadius),
     };
   }
   return {
@@ -412,6 +423,7 @@ interface Room {
   lastTickMs: number;
   broadcastAccum: number;
   voteRematchTimer: number;
+  voteRematchWinner: MapId | null;
   sessionLeaderboard: Map<string, SessionLeaderEntry>;
   matchAppliedStats: Map<string, { kos: number; selfBonks: number }>;
   matchOutcomeRecorded: boolean;
@@ -553,6 +565,7 @@ export class RoomManager {
           lastTickMs: Date.now(),
           broadcastAccum: 0,
           voteRematchTimer: 0,
+          voteRematchWinner: null,
           sessionLeaderboard,
           matchAppliedStats: new Map(),
           matchOutcomeRecorded: false,
@@ -580,7 +593,11 @@ export class RoomManager {
       }
 
       case 'join_room': {
-        const code = (msg.roomCode || '').trim().toUpperCase();
+        const code = typeof msg.roomCode === 'string' ? msg.roomCode.trim().toUpperCase() : '';
+        if (!code) {
+          this.send(ws, { type: 'error', message: 'Mã phòng không hợp lệ!' });
+          return;
+        }
         const room = this.rooms.get(code);
         if (!room) {
           this.send(ws, { type: 'error', message: `Không tìm thấy phòng "${code}"!` });
@@ -777,6 +794,7 @@ export class RoomManager {
           this.send(ws, { type: 'error', message: 'Chỉ chủ phòng mới được chỉnh cài đặt!' });
           return;
         }
+        if (!msg.settings || typeof msg.settings !== 'object') return;
         if (msg.settings.map !== undefined) {
           room.settings.map = this.sanitizeMapChoice(msg.settings.map);
         }
@@ -867,7 +885,9 @@ export class RoomManager {
 
         const nonHostPlayers = room.players.filter((p) => p.id !== room.hostId);
         const canUseP2P =
-          msg.mode === 'p2p' && nonHostPlayers.every((p) => p.p2pReady);
+          msg.mode === 'p2p' &&
+          activeHumans.length <= 6 &&
+          nonHostPlayers.every((p) => p.p2pReady);
 
         if (canUseP2P) {
           room.phase = 'playing';
@@ -910,6 +930,7 @@ export class RoomManager {
         room.lastTickMs = Date.now();
         room.broadcastAccum = 0;
         room.voteRematchTimer = 0;
+        room.voteRematchWinner = null;
 
         this.broadcastLobby(room);
         this.broadcastToRoom(room, {
@@ -959,7 +980,7 @@ export class RoomManager {
 
       case 'input': {
         const room = this.getRoomForSession(session);
-        if (!room) return;
+        if (!room || !msg.input || typeof msg.input !== 'object') return;
         if (room.phase === 'playing' && room.simulation) {
           room.simulation.setInput(session.playerId, msg.input as PlayerInput);
         } else if (room.phase === 'lobby' && room.plazaSim) {
@@ -976,6 +997,7 @@ export class RoomManager {
           return;
         }
         room.voteRematchTimer = 0;
+        room.voteRematchWinner = null;
         room.matchAppliedStats.clear();
         room.matchOutcomeRecorded = false;
         this.rotateSpectatorQueue(room);
@@ -1176,16 +1198,17 @@ export class RoomManager {
         });
         if (currPhase === 'match_end' && winnerMap && room.voteRematchTimer === 0) {
           room.voteRematchTimer = 1.4;
+          room.voteRematchWinner = winnerMap;
         }
       }
 
       if (currPhase === 'match_end' && room.voteRematchTimer > 0) {
-        const snapNow = room.simulation.getSnapshot();
-        const winnerMap = snapNow.mapVote?.winnerMap ?? null;
+        const winnerMap = room.voteRematchWinner;
         if (winnerMap) {
           room.voteRematchTimer = Math.max(0, room.voteRematchTimer - dt);
           if (room.voteRematchTimer <= 0) {
             room.voteRematchTimer = 0;
+            room.voteRematchWinner = null;
             room.matchAppliedStats.clear();
             room.matchOutcomeRecorded = false;
             this.rotateSpectatorQueue(room);
@@ -1621,14 +1644,22 @@ export class RoomManager {
     const payload = JSON.stringify(message);
     for (const player of room.players) {
       if (player.ws.readyState === WebSocket.OPEN) {
-        player.ws.send(payload);
+        try {
+          player.ws.send(payload);
+        } catch {
+          // ignore mid-tick closed socket race
+        }
       }
     }
   }
 
   private send(ws: WebSocket, message: ServerMessage): void {
     if (ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(message));
+      try {
+        ws.send(JSON.stringify(message));
+      } catch {
+        // ignore closed socket race
+      }
     }
   }
 
@@ -1650,7 +1681,7 @@ export class RoomManager {
 
   private sanitizeName(name: unknown): string {
     if (typeof name !== 'string') return 'Người Chơi';
-    const trimmed = name.trim().slice(0, 16);
+    const trimmed = name.replace(/[\x00-\x1f\x7f<>"'`]/g, '').trim().slice(0, 16);
     return trimmed || 'Người Chơi';
   }
 
@@ -1687,8 +1718,8 @@ export class RoomManager {
   private sanitizeCustomMap(raw: unknown): CustomMapDefinition | null {
     if (!raw || typeof raw !== 'object') return null;
     const obj = raw as Record<string, unknown>;
-    const rawId = typeof obj.id === 'string' ? obj.id.trim().slice(0, 48) : '';
-    const rawName = typeof obj.name === 'string' ? obj.name.trim().slice(0, 32) : '';
+    const rawId = typeof obj.id === 'string' ? obj.id.replace(/[\x00-\x1f\x7f<>"'`]/g, '').trim().slice(0, 48) : '';
+    const rawName = typeof obj.name === 'string' ? obj.name.replace(/[\x00-\x1f\x7f<>"'`]/g, '').trim().slice(0, 32) : '';
     const theme: CustomMapTheme =
       typeof obj.theme === 'string' && CUSTOM_MAP_THEMES.includes(obj.theme as CustomMapTheme)
         ? (obj.theme as CustomMapTheme)

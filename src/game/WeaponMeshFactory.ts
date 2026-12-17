@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { getPbrTextures, isSharedPbrTexture, makePbrMaterial } from './PbrAssetLibrary';
+import { getPbrTextures, isSharedPbrTexture, makePbrMaterial, tagSharedPbr } from './PbrAssetLibrary';
 import type {
   BallSnapshot,
   CandySnapshot,
@@ -22,6 +22,8 @@ export interface WeaponVisual {
   bombDangerAura: THREE.Mesh | null;
   bombDangerRing: THREE.Mesh | null;
   candyOrbiters: THREE.Group | null;
+  turbineFanL?: THREE.Object3D | null;
+  turbineFanR?: THREE.Object3D | null;
   renderPos: THREE.Vector3;
 }
 
@@ -33,6 +35,9 @@ export interface ProjectileVisual {
   dangerRing: THREE.Mesh | null;
   ledMat?: THREE.MeshStandardMaterial | null;
   fuseSpark?: THREE.Mesh | null;
+  emberTail?: THREE.Object3D | null;
+  orbRingA?: THREE.Object3D | null;
+  orbRingB?: THREE.Object3D | null;
   renderPos: THREE.Vector3;
 }
 
@@ -63,6 +68,8 @@ export interface CrateVisual {
   bodyGroup: THREE.Group;
   bodyMat: THREE.MeshStandardMaterial;
   glowMat: THREE.MeshStandardMaterial | null;
+  topperGroup?: THREE.Object3D | null;
+  auraMesh?: THREE.LineSegments | null;
   baseColor: THREE.Color;
   renderPos: THREE.Vector3;
 }
@@ -80,6 +87,10 @@ interface WeaponTextureCache {
   malletDrumMap: THREE.CanvasTexture;
   candySwirlMap: THREE.CanvasTexture;
   candyFoilMap: THREE.CanvasTexture;
+  peppermintGlazeMap: THREE.CanvasTexture;
+  gaugeDialMap: THREE.CanvasTexture;
+  crimsonRibbonMap: THREE.CanvasTexture;
+  giftTagMap: THREE.CanvasTexture;
   taserHazardMap: THREE.CanvasTexture;
   soccerBallMap: THREE.CanvasTexture;
   soccerBallBumpMap: THREE.CanvasTexture;
@@ -112,7 +123,7 @@ function makeTexture(
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
-  return tex;
+  return tagSharedPbr(tex);
 }
 
 function pseudoNoise(seed: number): number {
@@ -540,18 +551,31 @@ function getWeaponTextureCache(): WeaponTextureCache {
     crateBumpCtx.fillRect(0, py, 256, 4);
   }
 
-  // 13. Mystery gold/cyan glowing ? crate panel texture
+  // 13. Royal-emerald & brushed-gold luxury Christmas Mystery Present ? texture
   const [mysteryCanvas, mysteryCtx] = createCanvas(256, 256);
-  const mGrad = mysteryCtx.createRadialGradient(128, 128, 14, 128, 128, 148);
-  mGrad.addColorStop(0, '#5ce1e6');
-  mGrad.addColorStop(0.55, '#1982c4');
-  mGrad.addColorStop(1, '#113059');
+  const mGrad = mysteryCtx.createRadialGradient(128, 128, 12, 128, 128, 154);
+  mGrad.addColorStop(0, '#1fa368');
+  mGrad.addColorStop(0.55, '#0f6841');
+  mGrad.addColorStop(1, '#073621');
   mysteryCtx.fillStyle = mGrad;
   mysteryCtx.fillRect(0, 0, 256, 256);
-  mysteryCtx.strokeStyle = '#ffd23f';
-  mysteryCtx.lineWidth = 22;
-  mysteryCtx.strokeRect(11, 11, 234, 234);
-  mysteryCtx.strokeStyle = '#ffe699';
+
+  // Subtle foil diamond lattice pattern across emerald gift paper
+  mysteryCtx.strokeStyle = 'rgba(244, 196, 78, 0.22)';
+  mysteryCtx.lineWidth = 2.5;
+  for (let o = -256; o < 512; o += 32) {
+    mysteryCtx.beginPath();
+    mysteryCtx.moveTo(o, 0);
+    mysteryCtx.lineTo(o + 256, 256);
+    mysteryCtx.moveTo(o + 256, 0);
+    mysteryCtx.lineTo(o, 256);
+    mysteryCtx.stroke();
+  }
+
+  mysteryCtx.strokeStyle = '#f4c44e';
+  mysteryCtx.lineWidth = 20;
+  mysteryCtx.strokeRect(10, 10, 236, 236);
+  mysteryCtx.strokeStyle = '#fff0b3';
   mysteryCtx.lineWidth = 4;
   mysteryCtx.strokeRect(28, 28, 200, 200);
   mysteryCtx.font = '900 156px "Baloo 2", "Be Vietnam Pro", system-ui, sans-serif';
@@ -559,10 +583,90 @@ function getWeaponTextureCache(): WeaponTextureCache {
   mysteryCtx.textBaseline = 'middle';
   mysteryCtx.lineJoin = 'round';
   mysteryCtx.lineWidth = 14;
-  mysteryCtx.strokeStyle = '#14213d';
+  mysteryCtx.strokeStyle = '#062618';
   mysteryCtx.strokeText('?', 128, 136);
-  mysteryCtx.fillStyle = '#ffd23f';
+  mysteryCtx.fillStyle = '#ffe066';
   mysteryCtx.fillText('?', 128, 136);
+
+  // 13b. Glossy spiral peppermint glaze texture
+  const [pepCanvas, pepCtx] = createCanvas(256, 256);
+  pepCtx.fillStyle = '#fff9f5';
+  pepCtx.fillRect(0, 0, 256, 256);
+  for (let k = -4; k <= 6; k++) {
+    const y0 = k * 96;
+    pepCtx.strokeStyle = '#e01e37';
+    pepCtx.lineWidth = 36;
+    pepCtx.beginPath();
+    pepCtx.moveTo(0, y0);
+    pepCtx.lineTo(256, y0 + 256);
+    pepCtx.stroke();
+
+    pepCtx.strokeStyle = '#ff6b81';
+    pepCtx.lineWidth = 8;
+    pepCtx.beginPath();
+    pepCtx.moveTo(0, y0 + 20);
+    pepCtx.lineTo(256, y0 + 276);
+    pepCtx.stroke();
+  }
+
+  // 13c. Printed instrument pressure/voltage dial texture
+  const [dialCanvas, dialCtx] = createCanvas(128, 128);
+  dialCtx.fillStyle = '#f8f5ec';
+  dialCtx.beginPath();
+  dialCtx.arc(64, 64, 60, 0, Math.PI * 2);
+  dialCtx.fill();
+  dialCtx.strokeStyle = '#252b34';
+  dialCtx.lineWidth = 5;
+  dialCtx.stroke();
+  dialCtx.strokeStyle = '#ef4444';
+  dialCtx.lineWidth = 8;
+  dialCtx.beginPath();
+  dialCtx.arc(64, 64, 44, -0.4, 0.72);
+  dialCtx.stroke();
+  dialCtx.strokeStyle = '#1e293b';
+  dialCtx.lineWidth = 3;
+  for (let i = 0; i <= 8; i++) {
+    const a = Math.PI * 0.75 + (i / 8) * Math.PI * 1.5;
+    dialCtx.beginPath();
+    dialCtx.moveTo(64 + Math.cos(a) * 35, 64 + Math.sin(a) * 35);
+    dialCtx.lineTo(64 + Math.cos(a) * 48, 64 + Math.sin(a) * 48);
+    dialCtx.stroke();
+  }
+  dialCtx.strokeStyle = '#d92638';
+  dialCtx.lineWidth = 4;
+  dialCtx.beginPath();
+  dialCtx.moveTo(64, 64);
+  dialCtx.lineTo(94, 42);
+  dialCtx.stroke();
+  dialCtx.fillStyle = '#1e293b';
+  dialCtx.beginPath();
+  dialCtx.arc(64, 64, 6, 0, Math.PI * 2);
+  dialCtx.fill();
+
+  // 13d. Crimson satin ribbon with gold edge piping
+  const [ribCanvas, ribCtx] = createCanvas(128, 128);
+  ribCtx.fillStyle = '#cf1b30';
+  ribCtx.fillRect(0, 0, 128, 128);
+  ribCtx.fillStyle = '#f4c542';
+  ribCtx.fillRect(0, 0, 12, 128);
+  ribCtx.fillRect(116, 0, 12, 128);
+  ribCtx.fillStyle = 'rgba(255, 190, 198, 0.16)';
+  for (let y = 0; y < 128; y += 6) {
+    ribCtx.fillRect(14, y, 100, 2);
+  }
+
+  // 13e. Brushed-gold parchment holiday gift tag
+  const [tagCanvas, tagCtx] = createCanvas(128, 64);
+  tagCtx.fillStyle = '#fff3d6';
+  tagCtx.fillRect(0, 0, 128, 64);
+  tagCtx.strokeStyle = '#d49a35';
+  tagCtx.lineWidth = 6;
+  tagCtx.strokeRect(4, 4, 120, 56);
+  tagCtx.fillStyle = '#b91c1c';
+  tagCtx.font = '800 26px "Baloo 2", "Be Vietnam Pro", system-ui, sans-serif';
+  tagCtx.textAlign = 'center';
+  tagCtx.textBaseline = 'middle';
+  tagCtx.fillText('NOEL ★', 66, 33);
 
   // 14. Hockey puck vulcanized rubber face with icy star & cyan trim ring
   const [puckCanvas, puckCtx] = createCanvas(256, 256);
@@ -637,6 +741,10 @@ function getWeaponTextureCache(): WeaponTextureCache {
     malletDrumMap: makeTexture(malletCanvas, true, 1, 1),
     candySwirlMap: makeTexture(candyCanvas, true, 1, 1),
     candyFoilMap: makeTexture(foilCanvas, true, 2, 1),
+    peppermintGlazeMap: makeTexture(pepCanvas, true, 3, 1),
+    gaugeDialMap: makeTexture(dialCanvas, true, 1, 1),
+    crimsonRibbonMap: makeTexture(ribCanvas, true, 1, 3),
+    giftTagMap: makeTexture(tagCanvas, true, 1, 1),
     taserHazardMap: makeTexture(hazardCanvas, true, 2, 1),
     soccerBallMap: makeTexture(soccerCanvas, true, 1, 1),
     soccerBallBumpMap: makeTexture(soccerBumpCanvas, false, 1, 1),
@@ -705,6 +813,96 @@ function createPourSpoutGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
+function addWeaponHollySprig(parent: THREE.Object3D, x: number, y: number, z: number, scale = 1): void {
+  const leafMat = makePbrMaterial('pineNeedles', { color: 0x1d6832, roughness: 0.5 });
+  const berryMat = new THREE.MeshPhysicalMaterial({
+    color: 0xd91c34,
+    roughness: 0.14,
+    clearcoat: 0.9,
+  });
+  const leafGeo = new THREE.SphereGeometry(0.036 * scale, 6, 5);
+  for (const ang of [-0.58, 0.58]) {
+    const leaf = new THREE.Mesh(leafGeo, leafMat);
+    leaf.position.set(x + Math.sin(ang) * 0.03 * scale, y, z);
+    leaf.rotation.z = ang;
+    leaf.scale.set(1.55, 0.62, 0.24);
+    parent.add(leaf);
+  }
+  const berryGeo = new THREE.SphereGeometry(0.017 * scale, 6, 5);
+  for (const [bx, by, bz] of [
+    [0, 0.01, 0.016],
+    [-0.015, -0.01, 0.014],
+    [0.015, -0.01, 0.014],
+  ]) {
+    const berry = new THREE.Mesh(berryGeo, berryMat);
+    berry.position.set(x + bx * scale, y + by * scale, z + bz * scale);
+    parent.add(berry);
+  }
+}
+
+function buildGiftBowGroup(colorHex: number, scale = 1, metallic = false): THREE.Group {
+  const bow = new THREE.Group();
+  const mat = metallic
+    ? makePbrMaterial('brushedGoldMetal', { color: colorHex, roughness: 0.2, metalness: 0.85, clearcoat: 0.6 })
+    : new THREE.MeshPhysicalMaterial({
+        color: colorHex,
+        roughness: 0.26,
+        metalness: 0.16,
+        clearcoat: 0.65,
+        clearcoatRoughness: 0.2,
+      });
+
+  const loopGeo = new THREE.TorusGeometry(0.115 * scale, 0.034 * scale, 8, 16);
+  for (const [lx, rz, ry] of [
+    [0.092 * scale, 0.36, 0.26],
+    [-0.092 * scale, -0.36, -0.26],
+    [0.078 * scale, 0.58, -0.34],
+    [-0.078 * scale, -0.58, 0.34],
+  ]) {
+    const loop = new THREE.Mesh(loopGeo, mat);
+    loop.position.set(lx, 0.025 * scale, 0);
+    loop.rotation.set(0.32, ry, rz);
+    loop.scale.set(1.18, 0.76, 0.65);
+    bow.add(loop);
+  }
+
+  const knot = new THREE.Mesh(new THREE.SphereGeometry(0.046 * scale, 10, 8), mat);
+  knot.scale.set(1.15, 0.9, 1.0);
+  bow.add(knot);
+
+  const tailGeo = new THREE.BoxGeometry(0.048 * scale, 0.2 * scale, 0.014 * scale);
+  for (const side of [-1, 1]) {
+    const tail = new THREE.Mesh(tailGeo, mat);
+    tail.position.set(side * 0.062 * scale, -0.092 * scale, 0.016 * scale);
+    tail.rotation.set(-0.2, side * 0.24, -side * 0.32);
+    bow.add(tail);
+  }
+  return bow;
+}
+
+function addPressureGaugeAssembly(
+  parent: THREE.Object3D,
+  x: number,
+  y: number,
+  z: number,
+  dialMap: THREE.Texture,
+  brassMat: THREE.Material,
+  scale = 1
+): void {
+  const gg = new THREE.Group();
+  gg.position.set(x, y, z);
+  const bezel = new THREE.Mesh(new THREE.CylinderGeometry(0.044 * scale, 0.046 * scale, 0.028 * scale, 16), brassMat);
+  bezel.rotation.z = Math.PI / 2;
+  const face = new THREE.Mesh(
+    new THREE.CircleGeometry(0.036 * scale, 14),
+    new THREE.MeshStandardMaterial({ map: dialMap, roughness: 0.28 })
+  );
+  face.rotation.y = Math.PI / 2;
+  face.position.x = 0.016 * scale;
+  gg.add(bezel, face);
+  parent.add(gg);
+}
+
 /**
  * Builds a tactile, toy-box 3D weapon model centered near its grip/center.
  * Shared by both ground weapon pickups and fighter hand-mounted weapons.
@@ -733,6 +931,8 @@ export function createWeaponModel(type: WeaponType): {
         color: 0x2a303b,
         roughness: 0.44,
         roughnessMap: tex.panRoughnessMap,
+        bumpMap: tex.panBumpMap,
+        bumpScale: 0.024,
         metalness: 0.76,
         clearcoat: 0.34,
         clearcoatRoughness: 0.28,
@@ -742,22 +942,26 @@ export function createWeaponModel(type: WeaponType): {
       });
       const rimMat = makePbrMaterial('rivetedNavalSteel', {
         color: 0xc2cedf,
-        roughness: 0.2,
-        metalness: 0.9,
+        roughness: 0.16,
+        metalness: 0.92,
+        clearcoat: 0.62,
+        clearcoatRoughness: 0.14,
         normalStrength: 0.35,
       });
       const brassMat = makePbrMaterial('ceramicGlazeBrass', {
         color: 0xe0ac46,
-        roughness: 0.24,
-        metalness: 0.86,
+        roughness: 0.2,
+        metalness: 0.88,
+        clearcoat: 0.54,
+        clearcoatRoughness: 0.16,
         normalStrength: 0.5,
       });
       const walnutMat = makePbrMaterial('agedOakPlanks', {
         color: 0x734427,
-        roughness: 0.46,
+        roughness: 0.44,
         metalness: 0.04,
-        clearcoat: 0.3,
-        clearcoatRoughness: 0.28,
+        clearcoat: 0.38,
+        clearcoatRoughness: 0.22,
         repeatX: 1,
         repeatY: 2,
         normalStrength: 0.65,
@@ -812,11 +1016,18 @@ export function createWeaponModel(type: WeaponType): {
 
       const rivetGeo = new THREE.SphereGeometry(0.017, 8, 8);
       for (const side of [-1, 1]) {
-        const rivet = new THREE.Mesh(rivetGeo, brassMat);
-        rivet.scale.set(1, 0.72, 1);
-        rivet.position.set(side * 0.034, 0.044, 0.145);
-        group.add(rivet);
+        for (const rz of [0.115, 0.165]) {
+          const rivet = new THREE.Mesh(rivetGeo, brassMat);
+          rivet.scale.set(1, 0.72, 1);
+          rivet.position.set(side * 0.034, 0.044, rz);
+          group.add(rivet);
+        }
       }
+
+      // Riveted brass bolster collar plate & underside foundry stamp
+      const bolsterSeal = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.012, 12), brassMat);
+      bolsterSeal.position.set(0, -0.014, 0.08);
+      group.add(bolsterSeal);
 
       // Turned ergonomic walnut handle via LatheGeometry
       const handleProfile = [
@@ -840,28 +1051,39 @@ export function createWeaponModel(type: WeaponType): {
       pommelCap.position.set(0, 0.017, -0.35);
       group.add(pommelCap);
 
-      // Brass hanging loop ring
+      // Brass hanging loop ring + reinforced eyelet grommet
       const hangLoop = new THREE.Mesh(new THREE.TorusGeometry(0.034, 0.01, 8, 18), brassMat);
       hangLoop.rotation.x = Math.PI / 2;
       hangLoop.position.set(0, 0.017, -0.386);
       group.add(hangLoop);
+
+      const eyelet = new THREE.Mesh(new THREE.TorusGeometry(0.022, 0.006, 6, 14), rimMat);
+      eyelet.rotation.x = Math.PI / 2;
+      eyelet.position.set(0, 0.017, -0.386);
+      group.add(eyelet);
       break;
     }
 
     case 'bat': {
       const woodMat = makePbrMaterial('agedOakPlanks', {
-        color: 0xe6be8a,
-        roughness: 0.34,
+        map: tex.ashWoodMap,
+        bumpMap: tex.ashWoodBumpMap,
+        bumpScale: 0.016,
+        color: 0xf4dec0,
+        roughness: 0.28,
         metalness: 0.04,
-        clearcoat: 0.52,
-        clearcoatRoughness: 0.2,
+        clearcoat: 0.78,
+        clearcoatRoughness: 0.1,
         repeatX: 1,
         repeatY: 2,
         normalStrength: 0.58,
       });
       const tapeMat = makePbrMaterial('stitchedLeather', {
-        color: 0xa61e34,
-        roughness: 0.66,
+        map: tex.gripTapeMap,
+        bumpMap: tex.gripTapeBumpMap,
+        bumpScale: 0.024,
+        color: 0xffffff,
+        roughness: 0.68,
         metalness: 0.04,
         repeatX: 2,
         repeatY: 2,
@@ -869,8 +1091,10 @@ export function createWeaponModel(type: WeaponType): {
       });
       const goldMat = makePbrMaterial('brushedGoldMetal', {
         color: 0xf4c44e,
-        roughness: 0.22,
-        metalness: 0.9,
+        roughness: 0.18,
+        metalness: 0.92,
+        clearcoat: 0.6,
+        clearcoatRoughness: 0.14,
       });
       const trimMat = makePbrMaterial('stitchedLeather', {
         color: 0x7c1026,
@@ -944,16 +1168,27 @@ export function createWeaponModel(type: WeaponType): {
         pin.position.set(0, 0, zOff);
         group.add(pin);
       }
+      // Subtle burned-ash wood grain growth rings along barrel taper
+      for (const [gz, gr] of [
+        [0.24, 0.055],
+        [0.36, 0.068],
+        [0.48, 0.083],
+        [0.72, 0.099],
+      ]) {
+        const grainRing = new THREE.Mesh(new THREE.TorusGeometry(gr, 0.0032, 5, 20), trimMat);
+        grainRing.position.set(0, 0, gz);
+        group.add(grainRing);
+      }
       break;
     }
 
     case 'bomb': {
       bombBodyMat = makePbrMaterial('rivetedNavalSteel', {
         color: 0x212836,
-        roughness: 0.24,
-        metalness: 0.7,
-        clearcoat: 0.45,
-        clearcoatRoughness: 0.18,
+        roughness: 0.2,
+        metalness: 0.74,
+        clearcoat: 0.58,
+        clearcoatRoughness: 0.16,
         emissive: 0x000000,
         emissiveIntensity: 0,
         repeatX: 2,
@@ -962,8 +1197,10 @@ export function createWeaponModel(type: WeaponType): {
       });
       const brassMat = makePbrMaterial('brushedGoldMetal', {
         color: 0xf0ba4e,
-        roughness: 0.24,
-        metalness: 0.86,
+        roughness: 0.2,
+        metalness: 0.88,
+        clearcoat: 0.55,
+        clearcoatRoughness: 0.14,
       });
       const seamMat = makePbrMaterial('rivetedNavalSteel', {
         color: 0x2c3446,
@@ -984,11 +1221,16 @@ export function createWeaponModel(type: WeaponType): {
       sphere.receiveShadow = true;
       group.add(sphere);
 
-      // Equatorial weld seam + 8 brass rivets
+      // Equatorial & vertical meridian riveted iron weld seams
       const eqSeam = new THREE.Mesh(new THREE.TorusGeometry(0.296, 0.014, 8, 32), seamMat);
       eqSeam.rotation.x = Math.PI / 2;
       eqSeam.position.set(0, 0.05, 0.14);
       group.add(eqSeam);
+
+      const merSeam = new THREE.Mesh(new THREE.TorusGeometry(0.296, 0.012, 8, 32), seamMat);
+      merSeam.rotation.y = Math.PI / 2;
+      merSeam.position.set(0, 0.05, 0.14);
+      group.add(merSeam);
 
       const rivetGeo = new THREE.SphereGeometry(0.019, 8, 8);
       for (let i = 0; i < 8; i++) {
@@ -996,6 +1238,11 @@ export function createWeaponModel(type: WeaponType): {
         const rivet = new THREE.Mesh(rivetGeo, brassMat);
         rivet.position.set(Math.cos(a) * 0.304, 0.05, 0.14 + Math.sin(a) * 0.304);
         group.add(rivet);
+        if (i % 2 === 1) {
+          const mRivet = new THREE.Mesh(rivetGeo, seamMat);
+          mRivet.position.set(0, 0.05 + Math.cos(a) * 0.302, 0.14 + Math.sin(a) * 0.302);
+          group.add(mRivet);
+        }
       }
 
       const collarRim = new THREE.Mesh(new THREE.TorusGeometry(0.112, 0.022, 8, 20), brassMat);
@@ -1008,15 +1255,23 @@ export function createWeaponModel(type: WeaponType): {
       cap.castShadow = true;
       group.add(cap);
 
-      // Braided cotton S-curve rope fuse
+      // Tiny festive holly sprig tucked onto the fuse collar
+      addWeaponHollySprig(group, -0.095, 0.36, 0.19, 1.3);
+
+      // Braided cotton S-curve rope fuse + braided sleeve wrap
       const fuseCurve = new THREE.CatmullRomCurve3([
         new THREE.Vector3(0, 0.39, 0.14),
         new THREE.Vector3(0.032, 0.47, 0.155),
         new THREE.Vector3(0.072, 0.515, 0.132),
         new THREE.Vector3(0.108, 0.545, 0.142),
       ]);
-      const fuse = new THREE.Mesh(new THREE.TubeGeometry(fuseCurve, 16, 0.023, 8, false), ropeMat);
+      const fuse = new THREE.Mesh(new THREE.TubeGeometry(fuseCurve, 16, 0.025, 8, false), ropeMat);
       group.add(fuse);
+
+      const fuseClamp = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.036, 0.035, 10), brassMat);
+      fuseClamp.position.set(0.008, 0.405, 0.144);
+      fuseClamp.rotation.z = -0.35;
+      group.add(fuseClamp);
 
       // Dynamic flickering multi-star plasma fuse spark
       const sparkCoreMat = new THREE.MeshBasicMaterial({ color: 0xfff8c9 });
@@ -1113,8 +1368,10 @@ export function createWeaponModel(type: WeaponType): {
       });
       const brassMat = makePbrMaterial('brushedGoldMetal', {
         color: 0xf6c954,
-        roughness: 0.18,
-        metalness: 0.9,
+        roughness: 0.16,
+        metalness: 0.92,
+        clearcoat: 0.65,
+        clearcoatRoughness: 0.12,
       });
       const creamMat = makePbrMaterial('stitchedLeather', {
         color: 0xfff6e5,
@@ -1123,8 +1380,9 @@ export function createWeaponModel(type: WeaponType): {
       });
       const crimsonMat = makePbrMaterial('stitchedLeather', {
         color: 0xe6294b,
-        roughness: 0.38,
-        clearcoat: 0.35,
+        roughness: 0.34,
+        clearcoat: 0.52,
+        clearcoatRoughness: 0.18,
       });
       const gripMat = makePbrMaterial('stitchedLeather', {
         color: 0x2e7dff,
@@ -1194,13 +1452,26 @@ export function createWeaponModel(type: WeaponType): {
         group.add(stud);
       }
 
-      // Brass rim bands + cushioned drum faces + engraved star medallions on BOTH faces
+      // Embossed double brass end-bands + perimeter tension rivets + cushioned drum faces
       const starGeo = createStarShapeGeometry(0.135, 0.058, 5, 0.02);
+      const endStudGeo = new THREE.SphereGeometry(0.015, 6, 6);
       for (const side of [-1, 1]) {
-        const rimBand = new THREE.Mesh(new THREE.TorusGeometry(0.252, 0.024, 10, 28), brassMat);
+        const innerBand = new THREE.Mesh(new THREE.CylinderGeometry(0.252, 0.252, 0.042, 24), brassMat);
+        innerBand.rotation.z = Math.PI / 2;
+        innerBand.position.set(side * 0.245, 0, 0.58);
+        group.add(innerBand);
+
+        const rimBand = new THREE.Mesh(new THREE.TorusGeometry(0.254, 0.025, 10, 28), brassMat);
         rimBand.rotation.y = Math.PI / 2;
-        rimBand.position.set(side * 0.268, 0, 0.58);
+        rimBand.position.set(side * 0.272, 0, 0.58);
         group.add(rimBand);
+
+        for (let r = 0; r < 10; r++) {
+          const ra = (r / 10) * Math.PI * 2;
+          const lug = new THREE.Mesh(endStudGeo, creamMat);
+          lug.position.set(side * 0.246, Math.cos(ra) * 0.256, 0.58 + Math.sin(ra) * 0.256);
+          group.add(lug);
+        }
 
         const drumPad = new THREE.Mesh(new THREE.CylinderGeometry(0.228, 0.238, 0.068, 24), creamMat);
         drumPad.rotation.z = Math.PI / 2;
@@ -1269,15 +1540,31 @@ export function createWeaponModel(type: WeaponType): {
       core.castShadow = true;
       group.add(core);
 
-      // Iridescent candy rim halo
-      const sugarRim = new THREE.Mesh(new THREE.TorusGeometry(0.238, 0.022, 10, 28), foilMat);
+      // Glossy spiral peppermint glaze ring & sugar-crystal rim halo
+      const peppermintMat = new THREE.MeshPhysicalMaterial({
+        map: tex.peppermintGlazeMap,
+        roughness: 0.1,
+        metalness: 0.06,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.05,
+      });
+      const pepGlaze = new THREE.Mesh(new THREE.TorusGeometry(0.236, 0.032, 12, 30), peppermintMat);
+      pepGlaze.position.set(0, 0.2, 0);
+      group.add(pepGlaze);
+
+      const sugarRim = new THREE.Mesh(new THREE.TorusGeometry(0.252, 0.016, 8, 28), foilMat);
       sugarRim.position.set(0, 0.2, 0);
       group.add(sugarRim);
 
-      // Cute candy stick base
+      // Cute candy stick base + festive crimson holly bow tied at neck
       const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.26, 12), stickMat);
       stick.position.set(0, -0.06, 0);
       group.add(stick);
+
+      const neckBow = buildGiftBowGroup(0xd0182b, 0.72, false);
+      neckBow.position.set(0, -0.035, 0.036);
+      group.add(neckBow);
+      addWeaponHollySprig(group, 0, -0.018, 0.055, 1.15);
 
       // Gleaming twisted cellophane foil tail wraps on top & bottom
       for (const dir of [-1, 1]) {
@@ -1356,8 +1643,14 @@ export function createWeaponModel(type: WeaponType): {
         opacity: 0.88,
       });
       const gaugeBrassMat = makePbrMaterial('brushedGoldMetal', { roughness: 0.24, metalness: 0.88 });
-      const gaugeFaceMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.32 });
-      const needleMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.4 });
+      const glassSleeveMat = new THREE.MeshPhysicalMaterial({
+        color: 0xe6fbff,
+        roughness: 0.06,
+        metalness: 0.05,
+        clearcoat: 1.0,
+        transparent: true,
+        opacity: 0.36,
+      });
 
       // Ergonomic grip
       const grip = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.22, 0.11), gripMat);
@@ -1378,15 +1671,20 @@ export function createWeaponModel(type: WeaponType): {
       shroud.castShadow = true;
       group.add(shroud);
 
-      // Glowing translucent icy crystal barrel core
-      const iceCore = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.062, 0.34, 14), cryoCoreMat);
+      // Glowing translucent icy crystal barrel core inside clear glass coolant sleeve
+      const iceCore = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.34, 14), cryoCoreMat);
       iceCore.rotation.x = Math.PI / 2;
       iceCore.position.set(0, 0.08, 0.34);
       group.add(iceCore);
 
+      const glassSleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.072, 0.31, 14), glassSleeveMat);
+      glassSleeve.rotation.x = Math.PI / 2;
+      glassSleeve.position.set(0, 0.08, 0.35);
+      group.add(glassSleeve);
+
       // Brushed chrome cooling fins & flared cryo nozzle
       for (let f = 0; f < 3; f++) {
-        const fin = new THREE.Mesh(new THREE.TorusGeometry(0.084, 0.012, 6, 18), chromeMat);
+        const fin = new THREE.Mesh(new THREE.TorusGeometry(0.086, 0.012, 6, 18), chromeMat);
         fin.position.set(0, 0.08, 0.28 + f * 0.085);
         group.add(fin);
       }
@@ -1412,21 +1710,8 @@ export function createWeaponModel(type: WeaponType): {
       muzzleIceGlow.position.set(0, 0.08, 0.59);
       group.add(muzzleIceGlow);
 
-      // Side brass pressure gauge dial with white meter face & crimson indicator needle
-      const gaugeRing = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.044, 0.028, 16), gaugeBrassMat);
-      gaugeRing.rotation.z = Math.PI / 2;
-      gaugeRing.position.set(0.095, 0.09, 0.12);
-      group.add(gaugeRing);
-
-      const gaugeFace = new THREE.Mesh(new THREE.CircleGeometry(0.036, 14), gaugeFaceMat);
-      gaugeFace.rotation.y = Math.PI / 2;
-      gaugeFace.position.set(0.111, 0.09, 0.12);
-      group.add(gaugeFace);
-
-      const gaugeNeedle = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.028, 0.008), needleMat);
-      gaugeNeedle.position.set(0.114, 0.096, 0.124);
-      gaugeNeedle.rotation.x = 0.65;
-      group.add(gaugeNeedle);
+      // Side brass pressure gauge dial with calibrated face & needle
+      addPressureGaugeAssembly(group, 0.095, 0.09, 0.12, tex.gaugeDialMap, gaugeBrassMat, 1.05);
       break;
     }
 
@@ -1498,23 +1783,43 @@ export function createWeaponModel(type: WeaponType): {
       frontBlock.castShadow = true;
       group.add(frontBlock);
 
-      // Twin chrome electrode prongs + copper induction coils + glowing electric blue arc
+      // Twin chrome electrode prongs + wound helical copper Tesla coils + glowing electric blue arc
       for (const side of [-1, 1]) {
         const prong = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.018, 0.17, 10), chromeMat);
         prong.rotation.x = Math.PI / 2;
         prong.position.set(side * 0.046, 0.082, 0.48);
         group.add(prong);
 
-        for (let c = 0; c < 3; c++) {
-          const coil = new THREE.Mesh(new THREE.TorusGeometry(0.022, 0.0065, 6, 12), copperMat);
-          coil.position.set(side * 0.046, 0.082, 0.415 + c * 0.022);
-          group.add(coil);
+        const helixPts: THREE.Vector3[] = [];
+        for (let s = 0; s <= 18; s++) {
+          const u = s / 18;
+          const a = u * Math.PI * 6;
+          helixPts.push(
+            new THREE.Vector3(
+              side * 0.046 + Math.cos(a) * 0.024,
+              0.082 + Math.sin(a) * 0.024,
+              0.405 + u * 0.095
+            )
+          );
         }
+        const coilMesh = new THREE.Mesh(
+          new THREE.TubeGeometry(new THREE.CatmullRomCurve3(helixPts), 20, 0.0055, 6, false),
+          copperMat
+        );
+        group.add(coilMesh);
 
         const tip = new THREE.Mesh(new THREE.SphereGeometry(0.02, 8, 8), arcMat);
         tip.position.set(side * 0.046, 0.082, 0.565);
         group.add(tip);
       }
+
+      // Top copper Tesla capacitor drum + side voltage gauge dial
+      const teslaCore = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.16, 12), copperMat);
+      teslaCore.rotation.x = Math.PI / 2;
+      teslaCore.position.set(0, 0.145, 0.24);
+      group.add(teslaCore);
+
+      addPressureGaugeAssembly(group, 0.08, 0.095, 0.22, tex.gaugeDialMap, copperMat, 0.92);
 
       const arcCoil = new THREE.Mesh(new THREE.TorusGeometry(0.056, 0.014, 6, 16), arcMat);
       arcCoil.rotation.x = Math.PI / 2;
@@ -1690,13 +1995,17 @@ export function createWeaponModel(type: WeaponType): {
       });
       const chainSteelMat = makePbrMaterial('rivetedNavalSteel', {
         color: 0xd0dae6,
-        roughness: 0.24,
-        metalness: 0.88,
+        roughness: 0.18,
+        metalness: 0.92,
+        clearcoat: 0.58,
+        clearcoatRoughness: 0.14,
       });
       const brassCollarMat = makePbrMaterial('brushedGoldMetal', {
         color: 0xf4c44e,
-        roughness: 0.22,
-        metalness: 0.9,
+        roughness: 0.18,
+        metalness: 0.92,
+        clearcoat: 0.6,
+        clearcoatRoughness: 0.12,
       });
       const accentRingMat = makePbrMaterial('stitchedLeather', {
         color: 0xd62828,
@@ -1781,8 +2090,10 @@ export function createWeaponModel(type: WeaponType): {
       });
       const spadeSteelMat = makePbrMaterial('rivetedNavalSteel', {
         color: 0xc8d2de,
-        roughness: 0.28,
-        metalness: 0.82,
+        roughness: 0.22,
+        metalness: 0.86,
+        clearcoat: 0.48,
+        clearcoatRoughness: 0.18,
         repeatX: 2,
         repeatY: 2,
         normalStrength: 0.65,
@@ -2097,6 +2408,9 @@ export class WeaponMeshFactory {
   private readonly crateVisuals = new Map<string, CrateVisual>();
   private readonly projectileVisuals = new Map<string, ProjectileVisual>();
   private readonly candyVisuals = new Map<string, CandyVisual>();
+  private readonly scratchActiveCandyIds = new Set<string>();
+  private readonly scratchActiveCrateIds = new Set<string>();
+  private readonly scratchActiveProjectileIds = new Set<string>();
 
   public syncCandies(
     parent: THREE.Object3D,
@@ -2105,7 +2419,8 @@ export class WeaponMeshFactory {
     dt = 1 / 60,
     leadTime = 0
   ): void {
-    const activeIds = new Set<string>();
+    const activeIds = this.scratchActiveCandyIds;
+    activeIds.clear();
     const list = candies ?? [];
     for (const c of list) {
       activeIds.add(c.id);
@@ -2146,7 +2461,8 @@ export class WeaponMeshFactory {
     dt = 1 / 60,
     leadTime = 0
   ): void {
-    const activeIds = new Set<string>();
+    const activeIds = this.scratchActiveCrateIds;
+    activeIds.clear();
     const list = crates ?? [];
     for (const c of list) {
       activeIds.add(c.id);
@@ -2188,7 +2504,8 @@ export class WeaponMeshFactory {
     leadTime = 0,
     attachedTargets?: Map<string, { x: number; y: number; z: number }>
   ): void {
-    const activeIds = new Set<string>();
+    const activeIds = this.scratchActiveProjectileIds;
+    activeIds.clear();
     const list = projectiles ?? [];
     for (const p of list) {
       activeIds.add(p.id);
@@ -2271,6 +2588,8 @@ export class WeaponMeshFactory {
       bombDangerAura,
       bombDangerRing,
       candyOrbiters,
+      turbineFanL: snapshot.type === 'leaf_blower' ? bodyGroup.getObjectByName('turbineFanL') ?? null : null,
+      turbineFanR: snapshot.type === 'leaf_blower' ? bodyGroup.getObjectByName('turbineFanR') ?? null : null,
       renderPos: new THREE.Vector3(snapshot.x, snapshot.y, snapshot.z),
     };
     this.updateWeaponVisual(visual, snapshot, 0, 1 / 60, 0);
@@ -2376,10 +2695,8 @@ export class WeaponMeshFactory {
     }
 
     if (snapshot.type === 'leaf_blower') {
-      const fanL = visual.bodyGroup.getObjectByName('turbineFanL');
-      const fanR = visual.bodyGroup.getObjectByName('turbineFanR');
-      if (fanL) fanL.rotation.x = time * 14;
-      if (fanR) fanR.rotation.x = -time * 14;
+      if (visual.turbineFanL) visual.turbineFanL.rotation.x = time * 14;
+      if (visual.turbineFanR) visual.turbineFanR.rotation.x = -time * 14;
     }
 
     if (snapshot.type === 'candy') {
@@ -2982,6 +3299,9 @@ export function createProjectileVisual(p: ProjectileSnapshot): ProjectileVisual 
     dangerRing,
     ledMat,
     fuseSpark,
+    emberTail: p.kind === 'cannonball' ? bodyGroup.getObjectByName('emberTail') ?? null : null,
+    orbRingA: p.kind === 'boss_orb' ? bodyGroup.getObjectByName('orbRingA') ?? null : null,
+    orbRingB: p.kind === 'boss_orb' ? bodyGroup.getObjectByName('orbRingB') ?? null : null,
     renderPos: new THREE.Vector3(p.x, p.y, p.z),
   };
   updateProjectileVisual(visual, p, 0, 1 / 60, 0);
@@ -3029,7 +3349,7 @@ export function updateProjectileVisual(
     if (p.kind === 'freeze_bolt') {
       v.bodyGroup.rotateZ(time * 14);
     } else if (p.kind === 'cannonball') {
-      const tail = v.bodyGroup.getObjectByName('emberTail');
+      const tail = v.emberTail;
       if (tail) {
         const flicker = 0.85 + Math.sin(time * 28) * 0.18 + Math.cos(time * 41) * 0.1;
         tail.scale.set(flicker, flicker, 0.9 + Math.sin(time * 32) * 0.25);
@@ -3091,10 +3411,8 @@ export function updateProjectileVisual(
     const pulse = 0.94 + Math.sin(time * 12) * 0.1;
     v.bodyGroup.scale.setScalar(pulse);
     v.bodyGroup.rotation.set(time * 3.5, time * 4.8, time * 2.5);
-    const ringA = v.bodyGroup.getObjectByName('orbRingA');
-    const ringB = v.bodyGroup.getObjectByName('orbRingB');
-    if (ringA) ringA.rotation.x = time * 9.5;
-    if (ringB) ringB.rotation.y = -time * 11.2;
+    if (v.orbRingA) v.orbRingA.rotation.x = time * 9.5;
+    if (v.orbRingB) v.orbRingB.rotation.y = -time * 11.2;
   }
 }
 
@@ -3546,12 +3864,12 @@ export function createCrateVisual(crate: CrateSnapshot): CrateVisual {
     normalMap: isMystery ? crateCarbonPbr.normalMap : crateOakPbr.normalMap,
     normalScale: new THREE.Vector2(isMystery ? 0.35 : 0.65, isMystery ? 0.35 : 0.65),
     bumpMap: isMystery ? null : tex.woodCrateBumpMap,
-    bumpScale: isMystery ? 0 : 0.012,
+    bumpScale: isMystery ? 0 : 0.014,
     color: 0xffffff,
-    roughness: isMystery ? 0.32 : 0.72,
-    metalness: isMystery ? 0.28 : 0.05,
-    clearcoat: isMystery ? 0.55 : 0.12,
-    emissive: isMystery ? new THREE.Color(0x0088aa) : new THREE.Color(0x000000),
+    roughness: isMystery ? 0.28 : 0.72,
+    metalness: isMystery ? 0.32 : 0.05,
+    clearcoat: isMystery ? 0.62 : 0.14,
+    emissive: isMystery ? new THREE.Color(0x0d7a4a) : new THREE.Color(0x000000),
     emissiveIntensity: isMystery ? 0.42 : 0,
   });
 
@@ -3561,29 +3879,88 @@ export function createCrateVisual(crate: CrateSnapshot): CrateVisual {
   bodyGroup.add(coreBox);
 
   let glowMat: THREE.MeshStandardMaterial | null = null;
+  let topperGroup: THREE.Object3D | null = null;
+  let auraMesh: THREE.LineSegments | null = null;
+
   if (isMystery) {
     const trimMat = makePbrMaterial('brushedGoldMetal', {
       color: 0xf4c44e,
+      roughness: 0.16,
+      metalness: 0.92,
+      clearcoat: 0.62,
+      clearcoatRoughness: 0.12,
+    });
+    const emeraldLidMat = makePbrMaterial('wrappingPaperFoil', {
+      color: 0x0f6b43,
       roughness: 0.22,
-      metalness: 0.88,
+      metalness: 0.36,
+      clearcoat: 0.78,
+      clearcoatRoughness: 0.12,
+      sheen: 0.55,
+    });
+    const goldRibbonMat = new THREE.MeshPhysicalMaterial({
+      color: 0xf7c948,
+      roughness: 0.18,
+      metalness: 0.76,
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.1,
+      sheen: 0.65,
     });
     glowMat = bodyMat;
 
-    // Holographic glowing wireframe outer cage
-    const holoFrame = new THREE.LineSegments(
-      new THREE.EdgesGeometry(new THREE.BoxGeometry(1.06, 1.06, 1.06)),
+    // Shimmering royal-emerald & gold wireframe aura cage
+    const auraBoxGeo = new THREE.BoxGeometry(1.08, 1.08, 1.08);
+    const auraEdgesGeo = new THREE.EdgesGeometry(auraBoxGeo);
+    auraBoxGeo.dispose();
+    auraMesh = new THREE.LineSegments(
+      auraEdgesGeo,
       new THREE.LineBasicMaterial({
-        color: 0x5ce1e6,
+        color: 0xffe066,
         transparent: true,
-        opacity: 0.76,
+        opacity: 0.72,
       })
     );
-    bodyGroup.add(holoFrame);
+    bodyGroup.add(auraMesh);
 
-    // 12 metallic gold corner rails framing the mystery box
-    const railH = new THREE.BoxGeometry(0.96, 0.08, 0.08);
-    const railV = new THREE.BoxGeometry(0.08, 0.96, 0.08);
-    const railD = new THREE.BoxGeometry(0.08, 0.08, 0.96);
+    // Overhanging luxury present lid collar
+    const lidCollar = new THREE.Mesh(new THREE.BoxGeometry(0.97, 0.14, 0.97), emeraldLidMat);
+    lidCollar.position.y = 0.41;
+    lidCollar.castShadow = true;
+    bodyGroup.add(lidCollar);
+
+    // Golden satin ribbon cross-straps wrapping the gift box
+    const gRibX = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.96, 0.99), goldRibbonMat);
+    const gRibZ = new THREE.Mesh(new THREE.BoxGeometry(0.99, 0.96, 0.15), goldRibbonMat);
+    bodyGroup.add(gRibX, gRibZ);
+
+    // 4 Crisp luminous ? crest medallions on vertical faces so ? reads clearly over the gold ribbons
+    const plaqueFrameGeo = new THREE.BoxGeometry(0.42, 0.42, 0.045);
+    const plaqueFaceGeo = new THREE.PlaneGeometry(0.36, 0.36);
+    const plaqueFaceMat = new THREE.MeshStandardMaterial({
+      map: tex.mysteryCrateMap,
+      emissive: 0x16a34a,
+      emissiveIntensity: 0.48,
+      roughness: 0.22,
+    });
+    for (const [px, pz, ry] of [
+      [0, 0.485, 0],
+      [0, -0.485, Math.PI],
+      [0.485, 0, Math.PI / 2],
+      [-0.485, 0, -Math.PI / 2],
+    ]) {
+      const plaque = new THREE.Mesh(plaqueFrameGeo, trimMat);
+      plaque.position.set(px, -0.02, pz);
+      plaque.rotation.y = ry;
+      const face = new THREE.Mesh(plaqueFaceGeo, plaqueFaceMat);
+      face.position.z = 0.024;
+      plaque.add(face);
+      bodyGroup.add(plaque);
+    }
+
+    // 12 metallic brushed-gold corner rails framing the mystery gift box
+    const railH = new THREE.BoxGeometry(0.96, 0.075, 0.075);
+    const railV = new THREE.BoxGeometry(0.075, 0.96, 0.075);
+    const railD = new THREE.BoxGeometry(0.075, 0.075, 0.96);
     for (const sy of [-0.44, 0.44]) {
       for (const sz of [-0.44, 0.44]) {
         const rh = new THREE.Mesh(railH, trimMat);
@@ -3603,6 +3980,24 @@ export function createCrateVisual(crate: CrateSnapshot): CrateVisual {
         bodyGroup.add(rv);
       }
     }
+
+    // 3D Star-Bow Topper perched on lid center
+    const topper = new THREE.Group();
+    topper.position.set(0, 0.51, 0);
+    const goldBow = buildGiftBowGroup(0xf4c44e, 1.55, true);
+    topper.add(goldBow);
+
+    const starMat = makePbrMaterial('brushedGoldMetal', {
+      color: 0xffe066,
+      emissive: 0xffb703,
+      emissiveIntensity: 0.72,
+      roughness: 0.18,
+    });
+    const topperStar = new THREE.Mesh(createStarShapeGeometry(0.16, 0.068, 5, 0.04), starMat);
+    topperStar.position.y = 0.16;
+    topper.add(topperStar);
+    bodyGroup.add(topper);
+    topperGroup = topper;
   } else {
     const slatMat = makePbrMaterial('agedOakPlanks', {
       color: 0xb06c35,
@@ -3612,9 +4007,25 @@ export function createCrateVisual(crate: CrateSnapshot): CrateVisual {
       repeatY: 1,
     });
     const bracketMat = makePbrMaterial('rivetedNavalSteel', {
-      color: 0x4b5563,
+      color: 0x3b4454,
       roughness: 0.42,
-      metalness: 0.72,
+      metalness: 0.75,
+    });
+    const ribbonMat = new THREE.MeshPhysicalMaterial({
+      map: tex.crimsonRibbonMap,
+      color: 0xffffff,
+      roughness: 0.22,
+      metalness: 0.16,
+      clearcoat: 0.78,
+      clearcoatRoughness: 0.14,
+      sheen: 0.68,
+    });
+    const brassTagMat = makePbrMaterial('brushedGoldMetal', {
+      color: 0xf4c44e,
+      roughness: 0.18,
+      metalness: 0.92,
+      clearcoat: 0.6,
+      clearcoatRoughness: 0.12,
     });
 
     // Raised outer wooden frame & diagonal cross-brace timber slats on 4 sides
@@ -3655,7 +4066,7 @@ export function createCrateVisual(crate: CrateSnapshot): CrateVisual {
       bodyGroup.add(braceX);
     }
 
-    const cornerGeo = new THREE.BoxGeometry(0.14, 0.14, 0.14);
+    const cornerGeo = new THREE.BoxGeometry(0.145, 0.145, 0.145);
     for (const sx of [-0.43, 0.43]) {
       for (const sy of [-0.43, 0.43]) {
         for (const sz of [-0.43, 0.43]) {
@@ -3665,6 +4076,30 @@ export function createCrateVisual(crate: CrateSnapshot): CrateVisual {
         }
       }
     }
+
+    // Crisp crimson satin ribbon cross-straps wrapping the holiday delivery crate
+    const ribX = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.965, 0.975), ribbonMat);
+    const ribZ = new THREE.Mesh(new THREE.BoxGeometry(0.975, 0.965, 0.16), ribbonMat);
+    bodyGroup.add(ribX, ribZ);
+
+    // Sculpted 3D crimson satin double-loop bow on top + tiny holly + brushed-gold gift tag
+    const bow = buildGiftBowGroup(0xd0182b, 1.55, false);
+    bow.position.set(0, 0.5, 0);
+    bodyGroup.add(bow);
+    addWeaponHollySprig(bodyGroup, -0.09, 0.51, 0.08, 1.25);
+
+    const tagGroup = new THREE.Group();
+    tagGroup.position.set(0.22, 0.495, 0.22);
+    tagGroup.rotation.y = 0.48;
+    const tagBack = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.018, 0.12), brassTagMat);
+    const tagFace = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.19, 0.095),
+      new THREE.MeshStandardMaterial({ map: tex.giftTagMap, roughness: 0.48 })
+    );
+    tagFace.rotation.x = -Math.PI / 2;
+    tagFace.position.y = 0.011;
+    tagGroup.add(tagBack, tagFace);
+    bodyGroup.add(tagGroup);
   }
 
   const visual: CrateVisual = {
@@ -3674,6 +4109,8 @@ export function createCrateVisual(crate: CrateSnapshot): CrateVisual {
     bodyGroup,
     bodyMat,
     glowMat,
+    topperGroup,
+    auraMesh,
     baseColor,
     renderPos: new THREE.Vector3(crate.x, crate.y, crate.z),
   };
@@ -3717,11 +4154,20 @@ export function updateCrateVisual(
     Math.cos(time * wobbleFreq * 1.15) * wobbleAmp
   );
 
-  // Darken slightly as crate takes damage
+  // Darken cleanly on damage without washing out
   const darkTint = 1 - dmg * 0.42;
   v.bodyMat.color.setRGB(darkTint, darkTint, darkTint);
   if (v.glowMat) {
-    v.glowMat.emissiveIntensity = (0.38 + Math.sin(time * 4.5) * 0.14) * (0.65 + 0.35 * hpRatio);
+    v.glowMat.emissiveIntensity = (0.36 + Math.sin(time * 4.5) * 0.12) * (0.58 + 0.42 * hpRatio);
+  }
+  if (v.topperGroup) {
+    v.topperGroup.rotation.y = time * 1.4;
+    v.topperGroup.position.y = 0.51 + Math.sin(time * 3.8) * 0.025;
+  }
+  if (v.auraMesh) {
+    const auraScale = 1.0 + Math.sin(time * 3.2) * 0.025;
+    v.auraMesh.scale.setScalar(auraScale);
+    (v.auraMesh.material as THREE.LineBasicMaterial).opacity = (0.48 + Math.sin(time * 4.2) * 0.22) * hpRatio;
   }
 }
 
@@ -3730,7 +4176,14 @@ export function disposeCrateVisual(v: CrateVisual): void {
 }
 
 function disposeTextureIfOwned(tex: THREE.Texture | null | undefined): void {
-  if (!tex || isSharedPbrTexture(tex)) return;
+  if (
+    !tex ||
+    isSharedPbrTexture(tex) ||
+    tex.userData?.sharedCustomGlb === true ||
+    tex.userData?.sharedPlushCache === true
+  ) {
+    return;
+  }
   if (tex.userData?.disposeWithHierarchy === true) {
     tex.dispose();
   }
@@ -3741,13 +4194,27 @@ export function disposeHierarchy(root: THREE.Object3D): void {
     if (
       obj instanceof THREE.Mesh ||
       obj instanceof THREE.Sprite ||
+      obj instanceof THREE.Line ||
       obj instanceof THREE.LineSegments ||
       obj instanceof THREE.Points
     ) {
-      obj.geometry.dispose();
+      if (
+        obj.geometry &&
+        obj.geometry.userData?.sharedCustomGlb !== true &&
+        obj.geometry.userData?.sharedPbr !== true
+      ) {
+        obj.geometry.dispose();
+      }
       const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
       for (const mat of materials) {
-        if (mat instanceof THREE.SpriteMaterial && mat.map && !isSharedPbrTexture(mat.map)) {
+        if (!mat) continue;
+        if (
+          mat instanceof THREE.SpriteMaterial &&
+          mat.map &&
+          !isSharedPbrTexture(mat.map) &&
+          mat.map.userData?.sharedCustomGlb !== true &&
+          mat.map.userData?.sharedPlushCache !== true
+        ) {
           mat.map.dispose();
         } else if (
           mat instanceof THREE.MeshStandardMaterial ||
@@ -3756,6 +4223,11 @@ export function disposeHierarchy(root: THREE.Object3D): void {
           disposeTextureIfOwned(mat.map);
           disposeTextureIfOwned(mat.normalMap);
           disposeTextureIfOwned(mat.roughnessMap);
+          disposeTextureIfOwned(mat.bumpMap);
+          disposeTextureIfOwned(mat.emissiveMap);
+          disposeTextureIfOwned(mat.metalnessMap);
+          disposeTextureIfOwned(mat.aoMap);
+          disposeTextureIfOwned(mat.alphaMap);
         }
         mat.dispose();
       }

@@ -291,13 +291,13 @@
 }
 
 .ap-menu-header {
-  padding: 8px 13px;
+  padding: 7px 11px;
   background: linear-gradient(135deg, rgba(255, 232, 114, 0.94) 0%, rgba(255, 209, 63, 0.92) 58%, rgba(255, 182, 48, 0.92) 100%);
   border: 1.5px solid rgba(30, 41, 59, 0.16);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 6px;
   flex-shrink: 0;
 }
 
@@ -391,15 +391,42 @@
 .ap-brand-wrap {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 1.5px;
   min-width: 0;
+}
+
+.ap-logo-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.ap-season-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, rgba(185, 28, 28, 0.9) 0%, rgba(153, 27, 27, 0.92) 100%);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(253, 224, 71, 0.72);
+  box-shadow: 0 2px 6px rgba(127, 29, 29, 0.25);
+  font-family: var(--ap-font-display);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.28;
+  color: #fef3c7;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .ap-sub-row {
   display: flex;
   align-items: center;
-  gap: 7px;
-  flex-wrap: wrap;
+  gap: 5px;
+  flex-wrap: nowrap;
 }
 
 .ap-profile-badge {
@@ -422,10 +449,11 @@
   gap: 6px;
   font-family: var(--ap-font-display);
   font-weight: 800;
-  font-size: 18px;
-  line-height: 1.24;
+  font-size: 16.5px;
+  line-height: 1.26;
   color: #fff;
   letter-spacing: 0.02em;
+  white-space: nowrap;
   text-shadow:
     -1.5px -1.5px 0 var(--ap-border),
      1.5px -1.5px 0 var(--ap-border),
@@ -445,10 +473,20 @@
 .ap-header-actions {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   flex-shrink: 0;
   flex-wrap: nowrap;
   justify-content: flex-end;
+}
+
+.ap-header-actions .ap-btn-xs {
+  padding: 3px 6.5px;
+}
+
+.ap-snow-btn.is-active {
+  background: linear-gradient(180deg, #eff6ff 0%, #bfdbfe 100%);
+  color: #1e3a8a;
+  border-color: rgba(37, 99, 235, 0.55);
 }
 
 .ap-rewards-btn {
@@ -579,8 +617,8 @@
 
 .ap-animal-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
 }
 
 .ap-animal-card {
@@ -590,8 +628,8 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  padding: 6px 5px;
+  gap: 2.5px;
+  padding: 5.5px 4px;
   border: 1.5px solid rgba(30, 41, 59, 0.16);
   border-radius: 13px;
   background: rgba(255, 255, 255, 0.9);
@@ -624,6 +662,23 @@
   border: 1.5px solid rgba(30, 41, 59, 0.45);
 }
 
+.ap-animal-hd {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  padding: 1px 4px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #6366f1 0%, #3b82f6 100%);
+  color: #ffffff;
+  font-family: var(--ap-font-display);
+  font-size: 8px;
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: 0.02em;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.2);
+  pointer-events: none;
+}
+
 .ap-animal-emoji {
   font-size: 20px;
   line-height: 1.15;
@@ -631,7 +686,7 @@
 
 .ap-animal-name {
   font-family: var(--ap-font-display);
-  font-size: 11.5px;
+  font-size: 10.6px;
   font-weight: 700;
   color: var(--ap-ink);
   line-height: 1.28;
@@ -706,14 +761,14 @@
 
 .ap-acc-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 5px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
 }
 
 .ap-acc-grid .ap-pill-choice {
-  font-size: 10.5px;
+  font-size: 9.8px;
   line-height: 1.28;
-  padding: 4.5px 5px;
+  padding: 4px 3px;
   overflow: hidden;
   text-overflow: ellipsis;
   text-align: center;
@@ -724,9 +779,9 @@
 }
 
 .ap-lobby-box .ap-acc-grid .ap-pill-choice {
-  font-size: 9.6px;
+  font-size: 9.1px;
   line-height: 1.22;
-  padding: 2px 4px;
+  padding: 2px 3px;
 }
 
 .ap-pill-choice {
@@ -823,6 +878,7 @@
   justify-content: center;
   padding: 10px;
   background: rgba(25, 20, 42, 0.26);
+  -webkit-backdrop-filter: blur(4px);
   backdrop-filter: blur(4px);
   pointer-events: auto;
 }
@@ -975,6 +1031,47 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 7px;
+}
+
+.ap-roster-grid.is-dense-10,
+.ap-lobby-players.is-dense-10 {
+  gap: 4px;
+}
+
+.ap-roster-grid.is-dense-10 .ap-slot-card,
+.ap-lobby-players.is-dense-10 .ap-slot-card {
+  min-height: 36px;
+  padding: 3.5px 7px;
+  gap: 6px;
+  border-radius: 11px;
+  border-width: 2px;
+}
+
+.ap-roster-grid.is-dense-10 .ap-slot-avatar,
+.ap-lobby-players.is-dense-10 .ap-slot-avatar {
+  width: 26px;
+  height: 26px;
+  font-size: 14px;
+  border-width: 1.5px;
+}
+
+.ap-roster-grid.is-dense-10 .ap-slot-name,
+.ap-lobby-players.is-dense-10 .ap-slot-name {
+  font-size: 11.5px;
+  line-height: 1.2;
+}
+
+.ap-roster-grid.is-dense-10 .ap-slot-meta,
+.ap-lobby-players.is-dense-10 .ap-slot-meta {
+  font-size: 9.5px;
+  gap: 3px;
+  margin-top: 1px;
+}
+
+.ap-roster-grid.is-dense-10 .ap-chip,
+.ap-lobby-players.is-dense-10 .ap-chip {
+  font-size: 9px;
+  padding: 1px 5px;
 }
 
 .ap-slot-card {
@@ -1238,8 +1335,15 @@
 }
 
 .ap-lobby-box .ap-animal-name {
-  font-size: 10px;
+  font-size: 9.5px;
   line-height: 1.18;
+}
+
+.ap-lobby-box .ap-animal-hd {
+  top: 2px;
+  left: 3px;
+  padding: 0.5px 3px;
+  font-size: 7px;
 }
 
 .ap-lobby-box .ap-pill-choice {
@@ -1282,6 +1386,23 @@
   align-items: center;
   justify-self: start;
   max-width: 100%;
+}
+
+.ap-score-strip.is-many-players {
+  gap: 3.5px;
+}
+
+.ap-score-strip.is-many-players .ap-fighter-pill {
+  padding: 2.5px 7px;
+  gap: 4px;
+  border-radius: 11px;
+  font-size: 10.8px;
+  line-height: 1.24;
+}
+
+.ap-score-strip.is-many-players .ap-pill-dot {
+  width: 8px;
+  height: 8px;
 }
 
 .ap-fighter-pill {
@@ -1646,16 +1767,22 @@
   justify-self: end;
   justify-content: flex-end;
   align-items: center;
-  gap: 4px;
+  gap: 3.5px;
   flex-wrap: nowrap;
   max-width: 100%;
 }
 
 .ap-top-right .ap-btn-sm {
-  padding: 4px 7.5px;
-  font-size: 11.5px;
+  padding: 3.5px 6.5px;
+  font-size: 11px;
   border-radius: 10px;
   white-space: nowrap;
+}
+
+.ap-hud-photo-btn.is-active {
+  background: linear-gradient(180deg, #dbeafe 0%, #60a5fa 100%);
+  color: #1e3a8a;
+  border-color: #1d4ed8;
 }
 
 .ap-top-right .ap-perf-badge {
@@ -2374,6 +2501,7 @@
   justify-content: center;
   padding: 18px;
   background: rgba(24, 18, 42, 0.36);
+  -webkit-backdrop-filter: blur(4px);
   backdrop-filter: blur(4px);
   pointer-events: auto;
 }
@@ -2567,6 +2695,7 @@
   position: fixed;
   inset: 0;
   background: rgba(20, 15, 36, 0.56);
+  -webkit-backdrop-filter: blur(5px);
   backdrop-filter: blur(5px);
   display: flex;
   align-items: center;
@@ -2799,6 +2928,40 @@
   display: flex;
   gap: 5px;
   justify-content: flex-end;
+}
+
+.ap-preset-bar {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+
+.ap-preset-btn {
+  padding: 7px 10px;
+  font-size: 12px;
+  line-height: 1.28;
+  text-align: center;
+  background: #ffffff;
+  color: var(--ap-ink);
+}
+
+.ap-preset-btn.is-active {
+  background: linear-gradient(180deg, #ffe76e 0%, #ffc83b 100%);
+  color: #3f2300;
+  border-color: var(--ap-orange-deep);
+  box-shadow: 0 2.5px 0 var(--ap-orange-deep), 0 0 0 2px rgba(255, 184, 48, 0.32);
+}
+
+.ap-mouse-summary-card {
+  background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
+  color: #f8fafc;
+  border: 1.5px solid rgba(251, 191, 36, 0.55);
+  border-radius: 12px;
+  padding: 7px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  text-align: center;
 }
 
 .ap-keybind-grid {
@@ -3056,6 +3219,7 @@
 
 .ap-lobby-screen.is-plaza-walk {
   background: transparent;
+  -webkit-backdrop-filter: none;
   backdrop-filter: none;
   pointer-events: none;
   align-items: flex-start;
@@ -3416,4 +3580,335 @@
   .ap-editor-hint {
     display: none;
   }
+}
+
+/* ---------------- WAVE 8C: MATCH INTRO, PHOTO MODE, QUESTS, RANK & CAREER ---------------- */
+.ap-match-intro-banner {
+  position: fixed;
+  top: 25%;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 25;
+  pointer-events: none;
+  width: min(500px, 90vw);
+  padding: 10px 18px;
+  border-radius: 18px;
+  background: rgba(15, 23, 42, 0.84);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  border: 1.5px solid rgba(253, 224, 71, 0.55);
+  box-shadow: 0 12px 30px rgba(2, 6, 23, 0.45);
+  color: #f8fafc;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.ap-match-intro-banner.is-active {
+  animation: apMatchIntroFade 2.1s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes apMatchIntroFade {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 10px) scale(0.95);
+  }
+  14% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1.01);
+  }
+  80% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -8px) scale(0.97);
+  }
+}
+
+.ap-intro-title {
+  font-family: var(--ap-font-display);
+  font-size: 16.5px;
+  font-weight: 800;
+  line-height: 1.3;
+  color: #fde047;
+}
+
+.ap-intro-sub {
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: rgba(241, 245, 249, 0.92);
+}
+
+.ap-intro-fighters {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.ap-intro-chip {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  font-family: var(--ap-font-display);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.28;
+  color: #ffffff;
+}
+
+.ap-photo-bar {
+  position: fixed;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 28;
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: center;
+  padding: 7px 12px;
+  border-radius: 16px;
+  background: rgba(15, 23, 42, 0.84);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  border: 1.5px solid rgba(255, 255, 255, 0.22);
+  box-shadow: 0 10px 26px rgba(2, 6, 23, 0.45);
+  color: #f8fafc;
+}
+
+.ap-photo-guide {
+  font-family: var(--ap-font-display);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: #fde047;
+  margin-right: 4px;
+}
+
+.ap-control-hint {
+  position: fixed;
+  bottom: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 12;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5.5px 11px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.8);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  border: 1.5px solid rgba(255, 255, 255, 0.18);
+  color: #f8fafc;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.32;
+  white-space: nowrap;
+  box-shadow: 0 8px 20px rgba(2, 6, 23, 0.34);
+}
+
+.ap-control-hint-close {
+  border: none;
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.ap-match-screen.is-touch-active .ap-control-hint {
+  display: none;
+}
+
+@media (max-width: 960px) {
+  .ap-control-hint {
+    display: none;
+  }
+}
+
+.ap-podium-rank-card {
+  background: rgba(255, 253, 246, 0.94);
+  border: 1.5px solid rgba(30, 41, 59, 0.18);
+  border-radius: 12px;
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ap-rank-head,
+.ap-rank-xp-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--ap-font-display);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--ap-ink);
+}
+
+.ap-rank-xp-meta {
+  font-size: 11px;
+  color: var(--ap-ink-soft);
+}
+
+.ap-rank-track,
+.ap-quest-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(30, 41, 59, 0.12);
+  overflow: hidden;
+}
+
+.ap-rank-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #38bdf8 0%, #6366f1 55%, #f59e0b 100%);
+  transition: width 0.35s ease;
+}
+
+.ap-rank-hero-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ap-rank-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ap-rank-tier-pill {
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #1e293b 0%, #334155 100%);
+  color: #fde047;
+  font-family: var(--ap-font-display);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.ap-career-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.ap-career-stat {
+  background: rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(30, 41, 59, 0.14);
+  border-radius: 10px;
+  padding: 4.5px 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 1px;
+}
+
+.ap-career-stat strong {
+  font-family: var(--ap-font-display);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.28;
+  color: var(--ap-ink);
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ap-career-stat span {
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--ap-ink-soft);
+}
+
+.ap-quest-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ap-quest-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: #ffffff;
+  border: 1.5px solid rgba(30, 41, 59, 0.16);
+  border-radius: 12px;
+  padding: 7px 10px;
+}
+
+.ap-quest-row.is-ready {
+  background: linear-gradient(180deg, #fffdf0 0%, #fef3c7 100%);
+  border-color: rgba(217, 119, 6, 0.65);
+}
+
+.ap-quest-row.is-claimed {
+  opacity: 0.72;
+  background: #f0fdf4;
+}
+
+.ap-quest-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ap-quest-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--ap-font-display);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--ap-ink);
+}
+
+.ap-quest-prog {
+  color: var(--ap-orange-deep);
+  white-space: nowrap;
+}
+
+.ap-quest-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #22c55e 0%, #16a34a 100%);
+}
+
+.ap-quest-reward {
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.28;
+  color: var(--ap-ink-soft);
 }

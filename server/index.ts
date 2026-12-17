@@ -66,12 +66,17 @@ function resolvePublicDir(): string | null {
 }
 
 function tryServeFromDir(rootDir: string, relPath: string, res: http.ServerResponse): boolean {
-  const candidatePath = path.resolve(rootDir, relPath);
-  const insideRoot =
-    candidatePath === rootDir || candidatePath.startsWith(rootDir + path.sep);
-  if (insideRoot && fs.existsSync(candidatePath) && fs.statSync(candidatePath).isFile()) {
-    sendFile(res, candidatePath);
-    return true;
+  if (relPath.includes('\0')) return false;
+  try {
+    const candidatePath = path.resolve(rootDir, relPath);
+    const insideRoot =
+      candidatePath === rootDir || candidatePath.startsWith(rootDir + path.sep);
+    if (insideRoot && fs.existsSync(candidatePath) && fs.statSync(candidatePath).isFile()) {
+      sendFile(res, candidatePath);
+      return true;
+    }
+  } catch {
+    return false;
   }
   return false;
 }
@@ -119,8 +124,17 @@ function sendFile(res: http.ServerResponse, filePath: string): void {
   } else if (/[\\/]assets[\\/]/.test(filePath)) {
     headers['Cache-Control'] = 'public, max-age=31536000, immutable';
   }
+  const stream = fs.createReadStream(filePath);
+  stream.on('error', () => {
+    if (!res.headersSent) {
+      res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Internal Error');
+    } else if (!res.writableEnded) {
+      res.end();
+    }
+  });
   res.writeHead(200, headers);
-  fs.createReadStream(filePath).pipe(res);
+  stream.pipe(res);
 }
 
 const roomManager = new RoomManager();

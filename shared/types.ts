@@ -10,7 +10,9 @@ export type AnimalId =
   | 'penguin'
   | 'pig'
   | 'otter'
-  | 'dino';
+  | 'dino'
+  | 'golden'
+  | 'husky';
 
 export type MapId =
   | 'submarine'
@@ -26,6 +28,7 @@ export type MapId =
   | 'ice_rink'
   | 'gauntlet'
   | 'sky_tower'
+  | 'north_pole'
   | 'plaza'
   | 'custom';
 
@@ -99,7 +102,9 @@ export type AccessoryId =
   | 'scarf'
   | 'cape'
   | 'crown'
-  | 'angel_wings';
+  | 'angel_wings'
+  | 'santa_hat'
+  | 'reindeer_antlers';
 
 export type SkinId = 'classic' | 'golden' | 'sakura' | 'obsidian';
 
@@ -134,7 +139,7 @@ export type ChaosMutatorId =
   | 'bomb_rain';
 
 export interface AccessoryLoadout {
-  head: 'none' | 'beanie' | 'crown';
+  head: 'none' | 'beanie' | 'crown' | 'santa_hat' | 'reindeer_antlers';
   eyes: 'none' | 'goggles' | 'sunglasses';
   back: 'none' | 'scarf' | 'cape' | 'angel_wings';
 }
@@ -352,6 +357,11 @@ export interface MatchPlayerStats {
   blackholeSurvived: number;
   candyScored: number;
   usedWeapon: boolean;
+  cratesBroken?: number;
+  bossDefeated?: boolean;
+  maxCombo?: number;
+  freezes?: number;
+  ultsUsed?: number;
 }
 
 export interface ChaosMutatorMetadata {
@@ -405,6 +415,8 @@ export interface SpectatorItemMetadata {
   emoji: string;
   name: string;
 }
+
+export type ControlPresetId = 'office' | 'classic';
 
 export interface PlayerInput {
   moveX: number;
@@ -643,6 +655,18 @@ export type HazardSnapshot =
       warning: string | null;
     }
   | {
+      map: 'north_pole';
+      time: number;
+      beltOffset: number;
+      beltDir: number;
+      sleighActive: boolean;
+      sleighX: number;
+      sleighZ: number;
+      hearthRadius: number;
+      blizzardActive: boolean;
+      warning: string | null;
+    }
+  | {
       map: 'plaza';
       time: number;
       padVotes: Array<{ map: MapId; count: number; x: number; z: number }>;
@@ -710,7 +734,9 @@ export type GameEventType =
   | 'glassBreak'
   | 'raceCheckpoint'
   | 'raceFinish'
-  | 'plazaGacha';
+  | 'plazaGacha'
+  | 'sleighDrop'
+  | 'hearthWarm';
 
 export interface GameEvent {
   id: string;

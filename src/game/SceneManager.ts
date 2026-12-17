@@ -24,12 +24,24 @@ import type {
 } from '../../shared/types';
 import { AnimalMeshFactory, type AnimalRig, type BossRig } from './AnimalMeshFactory';
 import { ArenaRenderer } from './ArenaRenderer';
+import {
+  animateChristmasProps,
+  createCandyCanePost,
+  createChristmasTree,
+  createChristmasWreath,
+  createCozyFireplaceHearth,
+  createCozySnowman,
+  createFairyLightStrand,
+  createGiftBox,
+  createGingerbreadHouse,
+  createNutcrackerGuard,
+  createSnowDriftMound,
+} from './ChristmasAssetLibrary';
 import { CustomModelLoader } from './CustomModelLoader';
 import {
-  createParkBench,
-  createRealisticTree,
   createSculptedArchway,
   makePbrMaterial,
+  tagSharedPbr,
 } from './PbrAssetLibrary';
 import { VfxManager } from './VfxManager';
 import {
@@ -209,6 +221,7 @@ export class SceneManager {
   private podiumFireworkTimer = 0;
   private podiumSpotlights: Array<{ group: THREE.Group; baseRotZ: number; phase: number }> = [];
   private podiumBokeh: THREE.Points | null = null;
+  private podiumSnowflakes: THREE.Points | null = null;
   private isReplayMode = false;
   private replayFocusPos: THREE.Vector3 | null = null;
 
@@ -244,6 +257,7 @@ export class SceneManager {
   private menuTurntable: THREE.Group | null = null;
   private menuClouds: THREE.Group[] = [];
   private menuMotes: THREE.Points | null = null;
+  private menuSnowflakes: THREE.Points | null = null;
   private menuGrassTufts: Array<{ group: THREE.Group; phase: number; baseRotZ: number }> = [];
   private menuLanternLight: THREE.PointLight | null = null;
   private menuLanternCoreMat: THREE.MeshStandardMaterial | null = null;
@@ -259,8 +273,17 @@ export class SceneManager {
   private menuDragging = false;
   private menuDragPointerId = -1;
   private menuLastPointerX = 0;
+  private menuLastPointerY = 0;
   private menuDragVel = 0;
   private menuAutoSpinPause = 0;
+  private snowfallEnabled = true;
+
+  // Free-orbit Photo Mode state
+  private photoMode = false;
+  private photoYaw = 0;
+  private photoPitch = 0.42;
+  private photoRadius = 11.5;
+  private readonly photoFocus = new THREE.Vector3();
 
   // Match state
   private readonly matchGroup = new THREE.Group();
@@ -276,6 +299,13 @@ export class SceneManager {
   private weatherRainStrength = 0;
   private readonly actorHintMap = new Map<string, { x: number; y: number; z: number; facing: number }>();
   private readonly attachedTargetTemp = new Map<string, { x: number; y: number; z: number }>();
+  private readonly scratchBombUrgency = new Map<string, number>();
+  private readonly scratchActiveFighterIds = new Set<string>();
+  private readonly scratchActiveWeaponIds = new Set<string>();
+  private readonly scratchAlivePoints: THREE.Vector3[] = [];
+  private readonly scratchCamCentroid = new THREE.Vector3();
+  private currentShadowSpan = 18;
+  private lastCustomMapRef: CustomMapDefinition | null | undefined = undefined;
   private readonly fighterRigs = new Map<string, AnimalRig>();
   private readonly fighterInterp = new Map<string, FighterInterp>();
   private readonly weaponVisuals = new Map<string, WeaponVisual>();
@@ -330,10 +360,13 @@ export class SceneManager {
   private disposed = false;
 
   private readonly onPointerDown = (e: PointerEvent): void => {
-    if ((this.mode !== 'menu' && this.mode !== 'editor') || e.button !== 0) return;
+    const canOrbit =
+      this.mode === 'menu' || this.mode === 'editor' || (this.mode === 'match' && this.photoMode);
+    if (!canOrbit || e.button !== 0) return;
     this.menuDragging = true;
     this.menuDragPointerId = e.pointerId;
     this.menuLastPointerX = e.clientX;
+    this.menuLastPointerY = e.clientY;
     this.menuDragVel = 0;
     this.menuTargetAngle = null;
     this.renderer.domElement.style.cursor = 'grabbing';
@@ -351,6 +384,7 @@ export class SceneManager {
     if (this.mode === 'menu') {
       const dx = e.clientX - this.menuLastPointerX;
       this.menuLastPointerX = e.clientX;
+      this.menuLastPointerY = e.clientY;
       const deltaAngle = dx * 0.011;
       this.menuTurntableAngle += deltaAngle;
       this.menuDragVel = THREE.MathUtils.clamp(deltaAngle * 42, -10, 10);
@@ -358,8 +392,16 @@ export class SceneManager {
     } else if (this.mode === 'editor') {
       const dx = e.clientX - this.menuLastPointerX;
       this.menuLastPointerX = e.clientX;
+      this.menuLastPointerY = e.clientY;
       this.editorYaw += dx * 0.009;
       this.editorAutoSpinPause = 2.0;
+    } else if (this.mode === 'match' && this.photoMode) {
+      const dx = e.clientX - this.menuLastPointerX;
+      const dy = e.clientY - this.menuLastPointerY;
+      this.menuLastPointerX = e.clientX;
+      this.menuLastPointerY = e.clientY;
+      this.photoYaw -= dx * 0.0085;
+      this.photoPitch = THREE.MathUtils.clamp(this.photoPitch + dy * 0.007, 0.12, 1.35);
     }
   };
 
@@ -368,13 +410,22 @@ export class SceneManager {
     this.menuDragging = false;
     this.menuDragPointerId = -1;
     this.renderer.domElement.style.cursor =
-      this.mode === 'menu' || this.mode === 'editor' ? 'grab' : '';
+      this.mode === 'menu' || this.mode === 'editor' || (this.mode === 'match' && this.photoMode)
+        ? 'grab'
+        : '';
     try {
       if (this.renderer.domElement.hasPointerCapture(e.pointerId)) {
         this.renderer.domElement.releasePointerCapture(e.pointerId);
       }
     } catch {
       // Ignore release errors
+    }
+  };
+
+  private readonly onWheel = (e: WheelEvent): void => {
+    if (this.mode === 'match' && this.photoMode) {
+      e.preventDefault();
+      this.adjustPhotoZoom(Math.sign(e.deltaY) * 1.15);
     }
   };
 
@@ -582,6 +633,7 @@ export class SceneManager {
 
     const canvas = this.renderer.domElement;
     canvas.addEventListener('pointerdown', this.onPointerDown);
+    canvas.addEventListener('wheel', this.onWheel, { passive: false });
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
     window.addEventListener('pointercancel', this.onPointerUp);
@@ -664,6 +716,7 @@ export class SceneManager {
       this.fxaaPass.enabled = isHighOrUltra;
     }
     this.weatherGroup.visible = isHighOrUltra;
+    this.applySnowVisibility();
     this.arenaRenderer.setLightingQuality(quality);
     if (this.menuLanternLight) {
       this.menuLanternLight.visible = isHighOrUltra;
@@ -688,6 +741,8 @@ export class SceneManager {
     this.vfx.clear();
 
     this.mode = 'menu';
+    this.menuDragging = false;
+    this.menuDragPointerId = -1;
     this.menuGroup.visible = true;
     this.matchGroup.visible = false;
     this.podiumGroup.visible = false;
@@ -713,7 +768,7 @@ export class SceneManager {
     this.applyEnvironmentForKey('menu');
     this.applyCinemaGrading('menu');
     this.arenaRenderer.setLightingQuality(this.graphicsQuality);
-    this.applySkyPalette(0x3a6cc2, 0xffd7b8, 0xc9dff5, 38, 98);
+    this.applySkyPalette(0x1e3a6e, 0xffc994, 0x8f9ec4, 38, 98);
     this.applySkyTheme('menu');
     this.fovKick = 0;
     this.dutchRoll = 0;
@@ -1040,15 +1095,90 @@ export class SceneManager {
     this.vfx.spawnFireworkBurst(7.5, 8.8, -5.5, 0xff5ca8);
   }
 
+  public triggerMenuGiftBurst(colorHex = 0xffd23f): void {
+    if (this.mode !== 'menu') return;
+    this.menuPopScale = 0.84;
+    this.menuCelebrateTimer = Math.max(this.menuCelebrateTimer, 1.2);
+    this.vfx.spawnFireworkBurst(0, 1.5, 0.2, colorHex);
+  }
+
+  public setSnowfallEnabled(enabled: boolean): void {
+    this.snowfallEnabled = Boolean(enabled);
+    this.applySnowVisibility();
+  }
+
+  private applySnowVisibility(): void {
+    if (this.menuSnowflakes) {
+      this.menuSnowflakes.visible = this.snowfallEnabled;
+    }
+    if (this.podiumSnowflakes) {
+      this.podiumSnowflakes.visible = this.snowfallEnabled;
+    }
+    if (this.weatherPrimaryPoints) {
+      const resolvedMap =
+        this.currentMap === 'custom'
+          ? this.resolveCustomThemeMap(this.activeCustomTheme)
+          : this.currentMap;
+      if (
+        resolvedMap === 'plaza' ||
+        resolvedMap === 'north_pole' ||
+        resolvedMap === 'iceberg' ||
+        resolvedMap === 'ice_rink'
+      ) {
+        this.weatherPrimaryPoints.visible = this.snowfallEnabled;
+      }
+    }
+  }
+
+  public setPhotoMode(enabled: boolean): void {
+    const active = Boolean(enabled) && this.mode === 'match';
+    if (active === this.photoMode) {
+      if (!active) {
+        this.renderer.domElement.style.cursor =
+          this.mode === 'menu' || this.mode === 'editor' ? 'grab' : '';
+      }
+      return;
+    }
+    this.photoMode = active;
+    this.menuDragging = false;
+    this.menuDragPointerId = -1;
+    if (active) {
+      this.photoFocus.copy(this.camCurrentLook);
+      const offset = this.scratchCamCentroid.copy(this.camera.position).sub(this.photoFocus);
+      const radius = THREE.MathUtils.clamp(offset.length(), 4.2, 38.0);
+      this.photoRadius = radius;
+      this.photoYaw = Math.atan2(offset.x, offset.z);
+      this.photoPitch = THREE.MathUtils.clamp(
+        Math.asin(THREE.MathUtils.clamp(offset.y / Math.max(0.001, radius), -0.95, 0.95)),
+        0.12,
+        1.35
+      );
+      this.renderer.domElement.style.cursor = 'grab';
+    } else {
+      this.renderer.domElement.style.cursor =
+        this.mode === 'menu' || this.mode === 'editor' ? 'grab' : '';
+    }
+  }
+
+  public isPhotoMode(): boolean {
+    return this.mode === 'match' && this.photoMode;
+  }
+
+  public adjustPhotoZoom(delta: number): void {
+    if (!this.isPhotoMode()) return;
+    this.photoRadius = THREE.MathUtils.clamp(this.photoRadius + delta, 4.2, 38.0);
+  }
+
   public updateMatch(
     snapshot: GameSnapshot,
     dt: number,
     localPlayerId?: string | null,
     localInput?: PlayerInput | null
   ): void {
-    if (this.mode !== 'match') return;
+    if (this.mode !== 'match' || this.photoMode) return;
 
-    if (snapshot.map === 'custom') {
+    if (snapshot.map === 'custom' && snapshot.customMap !== this.lastCustomMapRef) {
+      this.lastCustomMapRef = snapshot.customMap;
       const nextKey = JSON.stringify(snapshot.customMap ?? null);
       if (nextKey !== this.activeCustomMapKey) {
         this.activeCustomMapKey = nextKey;
@@ -1087,10 +1217,7 @@ export class SceneManager {
     }
 
     const frozenByHitstop = this.hitstopTimer > 0;
-    const simScale = this.slowMoTimer > 0.05 ? 0.38 : 1.0;
-    if (!frozenByHitstop) {
-      this.arenaRenderer.update(snapshot.hazard, dt * simScale, this.elapsedTime);
-    }
+    // ArenaRenderer.update runs once per frame inside renderMatch() to avoid double-advancing hazards/animations.
 
     if (this.localPredTimer > 0 && !frozenByHitstop) {
       this.localPredTimer = Math.max(0, this.localPredTimer - dt);
@@ -1107,7 +1234,8 @@ export class SceneManager {
       if (f.score > maxScore) maxScore = f.score;
     }
 
-    const heldBombUrgencyByFighter = new Map<string, number>();
+    const heldBombUrgencyByFighter = this.scratchBombUrgency;
+    heldBombUrgencyByFighter.clear();
     for (const w of snapshot.weapons) {
       if (w.holderId && w.type === 'bomb' && w.maxFuse > 0) {
         const urgency = 1 - Math.max(0, Math.min(1, w.fuseTimer / w.maxFuse));
@@ -1115,8 +1243,10 @@ export class SceneManager {
       }
     }
 
-    const activeFighterIds = new Set<string>();
-    const alivePoints: THREE.Vector3[] = [];
+    const activeFighterIds = this.scratchActiveFighterIds;
+    activeFighterIds.clear();
+    const alivePoints = this.scratchAlivePoints;
+    alivePoints.length = 0;
     let localPos: THREE.Vector3 | null = null;
     let maxChargeRatio = 0;
 
@@ -1145,11 +1275,6 @@ export class SceneManager {
         this.animalFactory.setRigSkin(rig, f.skin ?? 'classic');
         this.fighterRigs.set(f.id, rig);
         this.matchGroup.add(rig.root);
-      } else {
-        if (f.loadout && !rig.hasCustomModel) {
-          this.animalFactory.setRigLoadout(rig, f.loadout);
-        }
-        this.animalFactory.setRigSkin(rig, f.skin ?? 'classic');
       }
 
       const isLocal = Boolean(localPlayerId && f.id === localPlayerId);
@@ -1580,7 +1705,8 @@ export class SceneManager {
       }
     }
 
-    const activeWeaponIds = new Set<string>();
+    const activeWeaponIds = this.scratchActiveWeaponIds;
+    activeWeaponIds.clear();
     for (const w of snapshot.weapons) {
       activeWeaponIds.add(w.id);
       let visual = this.weaponVisuals.get(w.id);
@@ -1714,6 +1840,22 @@ export class SceneManager {
     );
 
     if (alivePoints.length > 0 && this.graphicsQuality !== 'smooth') {
+      const targetSpan =
+        this.currentMap === 'gauntlet'
+          ? alivePoints.length >= 7
+            ? 24
+            : 22
+          : alivePoints.length >= 7
+          ? 21.5
+          : 18;
+      if (targetSpan !== this.currentShadowSpan) {
+        this.currentShadowSpan = targetSpan;
+        this.sunLight.shadow.camera.left = -targetSpan;
+        this.sunLight.shadow.camera.right = targetSpan;
+        this.sunLight.shadow.camera.top = targetSpan;
+        this.sunLight.shadow.camera.bottom = -targetSpan;
+        this.sunLight.shadow.camera.updateProjectionMatrix();
+      }
       let sx = 0;
       let sy = 0;
       let sz = 0;
@@ -2114,6 +2256,7 @@ export class SceneManager {
 
     const canvas = this.renderer.domElement;
     canvas.removeEventListener('pointerdown', this.onPointerDown);
+    canvas.removeEventListener('wheel', this.onWheel);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
     window.removeEventListener('pointercancel', this.onPointerUp);
@@ -2206,7 +2349,8 @@ export class SceneManager {
 
     for (let i = 0; i < this.menuClouds.length; i++) {
       const c = this.menuClouds[i];
-      c.position.y += Math.sin(this.elapsedTime * 1.1 + i * 1.4) * dt * 0.14;
+      const baseY = (c.userData.baseY as number | undefined) ?? c.position.y;
+      c.position.y = baseY + Math.sin(this.elapsedTime * 1.1 + i * 1.4) * 0.12;
     }
 
     for (let i = 0; i < this.menuGrassTufts.length; i++) {
@@ -2218,9 +2362,28 @@ export class SceneManager {
     if (this.menuLanternCoreMat) {
       const glow = 1.25 + Math.sin(this.elapsedTime * 3.8) * 0.22 + Math.sin(this.elapsedTime * 7.3) * 0.08;
       this.menuLanternCoreMat.emissiveIntensity = glow;
-      if (this.menuLanternLight && this.graphicsQuality !== 'smooth') {
-        this.menuLanternLight.intensity = 1.05 + (glow - 1.25) * 0.45;
+    }
+    if (this.menuLanternLight && this.graphicsQuality !== 'smooth') {
+      const pulse = 1.3 + Math.sin(this.elapsedTime * 7.6) * 0.2 + Math.cos(this.elapsedTime * 13.4) * 0.08;
+      this.menuLanternLight.intensity = pulse;
+    }
+
+    animateChristmasProps(this.menuGroup, this.elapsedTime);
+    this.vfx.update(dt);
+
+    if (this.menuSnowflakes) {
+      const pos = this.menuSnowflakes.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) {
+        let x = pos.getX(i) + Math.sin(this.elapsedTime * 1.15 + i * 0.7) * dt * 0.22;
+        let y = pos.getY(i) - dt * (0.38 + (i % 4) * 0.08);
+        const z = pos.getZ(i) + Math.cos(this.elapsedTime * 0.95 + i * 0.5) * dt * 0.14;
+        if (y < -0.35) {
+          y = 2.45;
+          x = (Math.random() - 0.5) * 4.2;
+        }
+        pos.setXYZ(i, x, y, z);
       }
+      pos.needsUpdate = true;
     }
 
     if (this.menuMotes) {
@@ -2240,6 +2403,17 @@ export class SceneManager {
   }
 
   private renderMatch(dt: number): void {
+    if (this.photoMode) {
+      const horiz = Math.cos(this.photoPitch) * this.photoRadius;
+      this.camera.position.set(
+        this.photoFocus.x + Math.sin(this.photoYaw) * horiz,
+        this.photoFocus.y + Math.sin(this.photoPitch) * this.photoRadius,
+        this.photoFocus.z + Math.cos(this.photoYaw) * horiz
+      );
+      this.camera.lookAt(this.photoFocus);
+      return;
+    }
+
     const frozen = this.hitstopTimer > 0;
     if (frozen) {
       this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
@@ -2323,6 +2497,8 @@ export class SceneManager {
     this.vfx.update(dt);
     this.flareCurrent += (0.52 - this.flareCurrent) * (1 - Math.exp(-5 * dt));
 
+    animateChristmasProps(this.podiumGroup, this.elapsedTime);
+
     for (const sp of this.podiumSpotlights) {
       sp.group.rotation.z = sp.baseRotZ + Math.sin(this.elapsedTime * 1.1 + sp.phase) * 0.22;
       sp.group.rotation.x = Math.cos(this.elapsedTime * 0.8 + sp.phase) * 0.14;
@@ -2334,6 +2510,20 @@ export class SceneManager {
         const x = pos.getX(i) + Math.sin(this.elapsedTime * 1.2 + i) * dt * 0.22;
         const z = pos.getZ(i);
         if (y > 9.0) y = 0.4;
+        pos.setXYZ(i, x, y, z);
+      }
+      pos.needsUpdate = true;
+    }
+    if (this.podiumSnowflakes) {
+      const pos = this.podiumSnowflakes.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) {
+        let x = pos.getX(i) + Math.sin(this.elapsedTime * 1.3 + i * 0.65) * dt * 0.32;
+        let y = pos.getY(i) - dt * (0.68 + (i % 5) * 0.12);
+        const z = pos.getZ(i) + Math.cos(this.elapsedTime * 1.1 + i * 0.5) * dt * 0.22;
+        if (y < 0.05) {
+          y = 9.0;
+          x = (Math.random() - 0.5) * 14.0;
+        }
         pos.setXYZ(i, x, y, z);
       }
       pos.needsUpdate = true;
@@ -2432,7 +2622,7 @@ export class SceneManager {
       return;
     }
 
-    const centroid = new THREE.Vector3();
+    const centroid = this.scratchCamCentroid.set(0, 0, 0);
     for (const p of alivePoints) {
       centroid.add(p);
     }
@@ -2454,7 +2644,9 @@ export class SceneManager {
       if (localPos) {
         centroid.lerp(localPos, 0.25);
       }
-      centroid.lerp(new THREE.Vector3(0, 0.5, 0), 0.22);
+      centroid.x *= 0.78;
+      centroid.y = centroid.y * 0.78 + 0.11;
+      centroid.z *= 0.78;
     }
 
     let maxSpan = 3.5;
@@ -2469,12 +2661,13 @@ export class SceneManager {
       centroid.lerp(this.slowMoFocus, 0.35);
     }
 
+    const manyPlayers = alivePoints.length >= 7;
     const baseDist =
       this.currentMap === 'plaza'
-        ? THREE.MathUtils.clamp(12.0 + maxSpan * 0.9, 14.5, 22.0)
+        ? THREE.MathUtils.clamp(12.0 + maxSpan * 0.9, 14.5, manyPlayers ? 25.5 : 22.0)
         : this.currentMap === 'sky_tower'
-        ? THREE.MathUtils.clamp(15.0 + maxSpan * 1.05, 18.0, 29.0)
-        : THREE.MathUtils.clamp(13.5 + maxSpan * 1.18, 16.0, 32.0);
+        ? THREE.MathUtils.clamp(15.0 + maxSpan * 1.05, 18.0, manyPlayers ? 33.0 : 29.0)
+        : THREE.MathUtils.clamp(13.5 + maxSpan * 1.18, 16.0, manyPlayers ? 37.5 : 32.0);
     const dist = isSlowMo ? Math.max(11.5, baseDist * 0.78) : baseDist;
     this.camTargetLook.set(
       centroid.x,
@@ -2561,13 +2754,9 @@ export class SceneManager {
       metalness: 0.03,
       flatShading: true,
     });
-    const grassMat = new THREE.MeshStandardMaterial({
-      color: 0x57cf69,
-      roughness: 0.82,
-      metalness: 0.02,
-    });
-    const mossRimMat = new THREE.MeshStandardMaterial({
-      color: 0x67df79,
+    const snowFloorMat = makePbrMaterial('snowDriftFrost', {
+      repeatX: 3,
+      repeatY: 3,
       roughness: 0.8,
       metalness: 0.02,
     });
@@ -2644,14 +2833,14 @@ export class SceneManager {
       turntable.add(rock);
     }
 
-    // Top meadow lawn (top surface flush at y = 0.0)
-    const grassTop = new THREE.Mesh(new THREE.CylinderGeometry(1.54, 1.5, 0.22, 36), grassMat);
-    grassTop.position.y = -0.11;
-    grassTop.receiveShadow = true;
-    grassTop.castShadow = true;
-    turntable.add(grassTop);
+    // Crisp winter-frosted snow meadow top (flush at y = 0.0) + soft snow bevel rim
+    const snowTop = new THREE.Mesh(new THREE.CylinderGeometry(1.54, 1.5, 0.22, 36), snowFloorMat);
+    snowTop.position.y = -0.11;
+    snowTop.receiveShadow = true;
+    snowTop.castShadow = true;
+    turntable.add(snowTop);
 
-    // Terraced cobblestone garden patio centered under preview hero (flush at y ≈ 0.005)
+    // Terraced cobblestone garden patio centered under preview hero (clear of snow for crisp paws/shadows)
     const patioDisk = new THREE.Mesh(new THREE.CylinderGeometry(0.84, 0.89, 0.028, 28), patioStoneMat);
     patioDisk.position.y = -0.008;
     patioDisk.receiveShadow = true;
@@ -2664,37 +2853,95 @@ export class SceneManager {
     patioCurb.castShadow = true;
     turntable.add(patioCurb);
 
-    // Soft pillowed moss bevel around the outer island edge
-    const mossBevel = new THREE.Mesh(new THREE.TorusGeometry(1.49, 0.082, 12, 36), mossRimMat);
-    mossBevel.rotation.x = Math.PI / 2;
-    mossBevel.position.y = -0.066;
-    mossBevel.receiveShadow = true;
-    turntable.add(mossBevel);
+    // Soft pillowed snowdrift bevel around outer island rim
+    const snowBevel = new THREE.Mesh(new THREE.TorusGeometry(1.49, 0.082, 12, 36), snowFloorMat);
+    snowBevel.rotation.x = Math.PI / 2;
+    snowBevel.position.y = -0.066;
+    snowBevel.receiveShadow = true;
+    turntable.add(snowBevel);
 
     const goldRing = new THREE.Mesh(new THREE.TorusGeometry(1.48, 0.042, 10, 36), rimMat);
     goldRing.rotation.x = Math.PI / 2;
     goldRing.position.y = -0.22;
     turntable.add(goldRing);
 
-    // Sculpted miniature Sakura & Park trees flanking rear meadow rim
-    const sakuraTree = createRealisticTree('sakura', 0.3);
-    sakuraTree.position.set(-0.94, 0, -0.78);
-    sakuraTree.rotation.y = 0.45;
-    turntable.add(sakuraTree);
+    // Sculpted perimeter snowdrift banks tucked around outer winter rim
+    const driftSpecs = [
+      { x: -1.16, z: -0.24, rx: 0.34, rz: 0.28, h: 0.09 },
+      { x: 0.08, z: -1.24, rx: 0.42, rz: 0.24, h: 0.08 },
+      { x: 1.18, z: -0.22, rx: 0.32, rz: 0.28, h: 0.09 },
+    ];
+    for (const d of driftSpecs) {
+      const drift = createSnowDriftMound(d.rx, d.rz, d.h);
+      drift.position.set(d.x, -0.005, d.z);
+      turntable.add(drift);
+    }
 
-    const parkTree = createRealisticTree('park', 0.24);
-    parkTree.position.set(1.0, 0, -0.72);
-    parkTree.rotation.y = -0.6;
-    turntable.add(parkTree);
+    // Lush Lit Christmas Tree framing behind-left of hero
+    const xmasTree = createChristmasTree(0.48, { lit: true, gifts: true, snowDusted: true });
+    xmasTree.position.set(-0.88, 0, -0.74);
+    xmasTree.rotation.y = 0.45;
+    turntable.add(xmasTree);
 
-    // Miniature wrought-iron & oak park bench tucked beside cobblestone patio
-    const miniBench = createParkBench();
-    miniBench.scale.setScalar(0.24);
-    miniBench.position.set(-1.02, 0, 0.34);
-    miniBench.rotation.y = 1.24;
-    turntable.add(miniBench);
+    // Cheerful Cozy Snowman in Santa hat framing behind-right of hero
+    const snowman = createCozySnowman(0.34, 'santa');
+    snowman.position.set(0.96, 0, -0.58);
+    snowman.rotation.y = -0.52;
+    turntable.add(snowman);
 
-    // Smooth pastel stepping pebbles leading toward garden patio edge
+    // Glowing Storybook Gingerbread House angled softly inward on right edge
+    const gingerHouse = createGingerbreadHouse(0.31);
+    gingerHouse.position.set(1.02, 0, 0.22);
+    gingerHouse.rotation.y = -0.92;
+    turntable.add(gingerHouse);
+
+    // Cozy Glowing Fireplace Hearth + warm amber PointLight casting fireplace warmth onto hero
+    const hearth = createCozyFireplaceHearth(0.31);
+    hearth.position.set(-1.05, 0, 0.28);
+    hearth.rotation.y = 1.04;
+    turntable.add(hearth);
+
+    const hearthLight = new THREE.PointLight(
+      0xffa94d,
+      this.graphicsQuality !== 'smooth' ? 1.35 : 0,
+      4.4,
+      1.5
+    );
+    hearthLight.position.set(-0.92, 0.18, 0.34);
+    hearthLight.visible = this.graphicsQuality !== 'smooth';
+    turntable.add(hearthLight);
+    this.menuLanternLight = hearthLight;
+
+    // Wrapped Gift Box clusters nestled near cobblestone patio curb
+    const menuGifts: Array<{
+      x: number;
+      z: number;
+      rot: number;
+      col: number;
+      rib: number;
+      size: number;
+      style: 'classic' | 'striped' | 'polka';
+    }> = [
+      { x: -0.76, z: 0.54, rot: 0.42, col: 0xdc2626, rib: 0xffd23f, size: 0.22, style: 'striped' },
+      { x: -0.6, z: 0.68, rot: -0.35, col: 0x16a34a, rib: 0xfbbf24, size: 0.16, style: 'polka' },
+      { x: 0.76, z: 0.52, rot: -0.45, col: 0x2563eb, rib: 0xf8fafc, size: 0.21, style: 'classic' },
+      { x: 0.61, z: 0.66, rot: 0.32, col: 0xe11d48, rib: 0xffd700, size: 0.16, style: 'striped' },
+    ];
+    for (const g of menuGifts) {
+      const box = createGiftBox(g.col, g.rib, g.size, g.style);
+      box.position.set(g.x, 0, g.z);
+      box.rotation.y = g.rot;
+      turntable.add(box);
+    }
+
+    // Peppermint Candy-Cane lamppost beside rear snow rim
+    const canePost = createCandyCanePost(2.5);
+    canePost.scale.setScalar(0.28);
+    canePost.position.set(0.42, 0, -1.12);
+    canePost.rotation.y = -0.38;
+    turntable.add(canePost);
+
+    // Smooth stepping pebbles leading toward garden patio edge
     const pebbleSpecs = [
       { a: -0.62, r: 1.14, s: 1.0, rot: 0.3 },
       { a: -0.44, r: 1.25, s: 0.76, rot: -0.5 },
@@ -2710,84 +2957,7 @@ export class SceneManager {
       turntable.add(pebble);
     }
 
-    // Carved mossy basalt stone Japanese garden lantern
-    const lanternAngle = 3.55;
-    const lanternRadius = 1.2;
-    const lx = Math.cos(lanternAngle) * lanternRadius;
-    const lz = Math.sin(lanternAngle) * lanternRadius;
-    const lanternGroup = new THREE.Group();
-    lanternGroup.position.set(lx, 0, lz);
-    lanternGroup.rotation.y = -lanternAngle + Math.PI / 2;
-
-    const lanternStoneMat = makePbrMaterial('carvedVolcanicBasalt', {
-      color: 0xa6a1b0,
-      roughness: 0.82,
-      metalness: 0.05,
-    });
-    const lanternCapMat = makePbrMaterial('cobblestonePark', {
-      color: 0x74886d,
-      roughness: 0.82,
-      metalness: 0.04,
-    });
-    const lanternCoreMat = new THREE.MeshStandardMaterial({
-      color: 0xffe8a3,
-      emissive: 0xffa62b,
-      emissiveIntensity: 1.3,
-      roughness: 0.25,
-    });
-    this.menuLanternCoreMat = lanternCoreMat;
-
-    const lBase = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.125, 0.07, 8), lanternStoneMat);
-    lBase.position.y = 0.035;
-    lBase.castShadow = true;
-    lanternGroup.add(lBase);
-
-    const lPillar = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.058, 0.14, 8), lanternStoneMat);
-    lPillar.position.y = 0.12;
-    lPillar.castShadow = true;
-    lanternGroup.add(lPillar);
-
-    const lSill = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.03, 0.16), lanternStoneMat);
-    lSill.position.y = 0.2;
-    lanternGroup.add(lSill);
-
-    const lCore = new THREE.Mesh(new THREE.OctahedronGeometry(0.056, 0), lanternCoreMat);
-    lCore.position.y = 0.265;
-    lanternGroup.add(lCore);
-
-    const lCornerGeo = new THREE.BoxGeometry(0.022, 0.105, 0.022);
-    for (const cx of [-0.056, 0.056]) {
-      for (const cz of [-0.056, 0.056]) {
-        const post = new THREE.Mesh(lCornerGeo, lanternStoneMat);
-        post.position.set(cx, 0.265, cz);
-        lanternGroup.add(post);
-      }
-    }
-
-    const lRoof = new THREE.Mesh(new THREE.ConeGeometry(0.165, 0.11, 4), lanternCapMat);
-    lRoof.position.y = 0.365;
-    lRoof.rotation.y = Math.PI / 4;
-    lRoof.castShadow = true;
-    lanternGroup.add(lRoof);
-
-    const lFinial = new THREE.Mesh(new THREE.SphereGeometry(0.026, 8, 8), lanternStoneMat);
-    lFinial.position.y = 0.425;
-    lanternGroup.add(lFinial);
-
-    const lanternLight = new THREE.PointLight(
-      0xffb85c,
-      this.graphicsQuality !== 'smooth' ? 1.15 : 0,
-      3.6,
-      1.7
-    );
-    lanternLight.position.set(0, 0.265, 0);
-    lanternLight.visible = this.graphicsQuality !== 'smooth';
-    lanternGroup.add(lanternLight);
-    this.menuLanternLight = lanternLight;
-
-    turntable.add(lanternGroup);
-
-    // Sculpted oak timber picket fence along the rear meadow rim
+    // Sculpted oak timber picket fence adorned with Christmas Wreath & Warm Fairy-Light Strand
     const fenceWoodMat = makePbrMaterial('agedOakPlanks', {
       color: 0xa46233,
       roughness: 0.76,
@@ -2851,22 +3021,38 @@ export class SceneManager {
       }
     }
 
-    // Lush swaying grass tufts around the outer meadow rim
-    const bladeMatA = new THREE.MeshStandardMaterial({ color: 0x3ec656, roughness: 0.72 });
-    const bladeMatB = new THREE.MeshStandardMaterial({ color: 0x6ce37b, roughness: 0.72 });
-    const bladeGeo = new THREE.ConeGeometry(0.022, 0.135, 5);
-    bladeGeo.translate(0, 0.067, 0);
+    const fenceWreath = createChristmasWreath(0.45);
+    fenceWreath.scale.setScalar(0.28);
+    fenceWreath.position.set(0.02, 0.15, -1.3);
+    turntable.add(fenceWreath);
 
-    const tuftCount = 14;
+    const fenceLights = createFairyLightStrand(
+      new THREE.Vector3(-1.58, 0.66, 0),
+      new THREE.Vector3(1.58, 0.66, 0),
+      0.16,
+      9,
+      'warm'
+    );
+    fenceLights.scale.setScalar(0.36);
+    fenceLights.position.set(0.02, 0, -1.21);
+    turntable.add(fenceLights);
+
+    // Winter frosted evergreen tufts along outer front rim
+    const bladeMatA = new THREE.MeshStandardMaterial({ color: 0x2d6a4f, roughness: 0.72 });
+    const bladeMatB = new THREE.MeshStandardMaterial({ color: 0xd8f3dc, roughness: 0.68 });
+    const bladeGeo = new THREE.ConeGeometry(0.022, 0.125, 5);
+    bladeGeo.translate(0, 0.062, 0);
+
+    const tuftCount = 12;
     for (let i = 0; i < tuftCount; i++) {
-      const ta = (i / tuftCount) * Math.PI * 2 + 0.12;
-      if (Math.abs(shortestAngleDiff(ta, lanternAngle)) < 0.3) continue;
-      if (Math.abs(shortestAngleDiff(ta, 2.82)) < 0.25) continue;
-      if (ta > 4.2 && ta < 5.25) continue;
-      const tr = 1.24 + (i % 3) * 0.07;
+      const ta = (i / tuftCount) * Math.PI * 2 + 0.15;
+      if (Math.abs(shortestAngleDiff(ta, 2.88)) < 0.35) continue;
+      if (Math.abs(shortestAngleDiff(ta, 0.22)) < 0.35) continue;
+      if (ta > 3.6 && ta < 5.75) continue;
+      const tr = 1.25 + (i % 3) * 0.06;
 
       const tuftGroup = new THREE.Group();
-      tuftGroup.position.set(Math.cos(ta) * tr, -0.005, Math.sin(ta) * tr);
+      tuftGroup.position.set(Math.cos(ta) * tr, -0.004, Math.sin(ta) * tr);
       tuftGroup.rotation.y = ta + 0.4;
       const baseRotZ = (Math.sin(i * 2.1) - 0.5) * 0.06;
       tuftGroup.rotation.z = baseRotZ;
@@ -2878,7 +3064,7 @@ export class SceneManager {
         blade.position.set(Math.cos(ba) * 0.022, 0, Math.sin(ba) * 0.022);
         blade.rotation.z = (b - 1.5) * 0.16;
         blade.rotation.x = Math.cos(ba) * 0.14;
-        blade.scale.setScalar(0.82 + (b % 2) * 0.28);
+        blade.scale.setScalar(0.82 + (b % 2) * 0.26);
         tuftGroup.add(blade);
       }
 
@@ -2890,125 +3076,52 @@ export class SceneManager {
       });
     }
 
-    // 3D multi-petal pastel daisies around the rim
-    const pastelPetalColors = [0xffffff, 0xfff3b0, 0xffd6e7, 0xe7d6ff];
-    const petalMats = pastelPetalColors.map(
-      (hex) => new THREE.MeshStandardMaterial({ color: hex, roughness: 0.54 })
-    );
-    const centerMat = new THREE.MeshStandardMaterial({ color: 0xffca3a, roughness: 0.48 });
-    const leafMat = new THREE.MeshStandardMaterial({ color: 0x3eb853, roughness: 0.72 });
-    const petalGeo = new THREE.SphereGeometry(0.045, 8, 6);
-    const centerGeo = new THREE.SphereGeometry(0.043, 10, 8);
-    const leafGeo = new THREE.SphereGeometry(0.048, 8, 6);
+    // Holly berry clusters & tiny snow blossoms tucked cleanly along front rim
+    const hollyLeafMat = new THREE.MeshStandardMaterial({ color: 0x1b5e36, roughness: 0.62 });
+    const hollyBerryMat = new THREE.MeshPhysicalMaterial({ color: 0xd91c34, roughness: 0.24, clearcoat: 0.7 });
+    const leafGeo = new THREE.SphereGeometry(0.044, 8, 6);
+    const berryGeo = new THREE.SphereGeometry(0.022, 8, 6);
 
-    const daisyAngles = [0.28, 1.15, 2.02, 2.86, 3.98, 5.45, 5.95];
-    for (let i = 0; i < daisyAngles.length; i++) {
-      const a = daisyAngles[i];
-      const r = 1.18 + (i % 2) * 0.12;
-      const fx = Math.cos(a) * r;
-      const fz = Math.sin(a) * r;
+    const hollyAngles = [0.68, 1.25, 2.02, 2.48];
+    for (let i = 0; i < hollyAngles.length; i++) {
+      const a = hollyAngles[i];
+      const r = 1.22 + (i % 2) * 0.1;
+      const holly = new THREE.Group();
+      holly.position.set(Math.cos(a) * r, 0.015, Math.sin(a) * r);
+      holly.rotation.y = a;
 
-      const daisy = new THREE.Group();
-      daisy.position.set(fx, 0.022, fz);
-      daisy.rotation.set(
-        Math.sin(i * 1.9) * 0.06,
-        i * 0.85,
-        Math.cos(i * 1.4) * 0.06
-      );
-
-      for (let l = 0; l < 2; l++) {
-        const leaf = new THREE.Mesh(leafGeo, leafMat);
-        const la = l * 2.1 + 0.4;
-        leaf.scale.set(1.55, 0.24, 0.72);
-        leaf.position.set(Math.cos(la) * 0.068, -0.008, Math.sin(la) * 0.068);
+      for (let l = 0; l < 3; l++) {
+        const leaf = new THREE.Mesh(leafGeo, hollyLeafMat);
+        const la = (l / 3) * Math.PI * 2;
+        leaf.scale.set(1.5, 0.24, 0.65);
+        leaf.position.set(Math.cos(la) * 0.052, 0, Math.sin(la) * 0.052);
         leaf.rotation.y = -la;
-        daisy.add(leaf);
+        holly.add(leaf);
       }
-
-      const petalMat = petalMats[i % petalMats.length];
-      const petalCount = 7;
-      for (let p = 0; p < petalCount; p++) {
-        const pa = (p / petalCount) * Math.PI * 2;
-        const petal = new THREE.Mesh(petalGeo, petalMat);
-        petal.scale.set(1.52, 0.36, 0.72);
-        petal.position.set(Math.cos(pa) * 0.056, 0.006, Math.sin(pa) * 0.056);
-        petal.rotation.y = -pa;
-        petal.rotation.z = 0.14;
-        daisy.add(petal);
+      for (let b = 0; b < 3; b++) {
+        const ba = (b / 3) * Math.PI * 2 + 0.4;
+        const berry = new THREE.Mesh(berryGeo, hollyBerryMat);
+        berry.position.set(Math.cos(ba) * 0.02, 0.02, Math.sin(ba) * 0.02);
+        holly.add(berry);
       }
-
-      const pollen = new THREE.Mesh(centerGeo, centerMat);
-      pollen.scale.set(1, 0.68, 1);
-      pollen.position.y = 0.018;
-      daisy.add(pollen);
-
-      turntable.add(daisy);
+      turntable.add(holly);
     }
 
-    // Cute tiny spotted storybook toadstool mushrooms tucked along the grass rim
-    const stemMat = new THREE.MeshStandardMaterial({ color: 0xfff5e4, roughness: 0.74 });
-    const spotMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 });
-    const capColors = [0xff5d6c, 0xff7b54, 0xff6b8b, 0xff8fab];
-    const shroomSpecs = [
-      { a: 0.82, r: 1.29, s: 1.0 },
-      { a: 2.92, r: 1.27, s: 0.86 },
-      { a: 3.3, r: 1.15, s: 0.78 },
-      { a: 5.58, r: 1.28, s: 0.96 },
-    ];
-    const stemGeo = new THREE.CylinderGeometry(0.025, 0.035, 0.082, 10);
-    const capGeo = new THREE.SphereGeometry(0.074, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.56);
-    const spotGeo = new THREE.SphereGeometry(0.014, 6, 6);
-
-    for (let m = 0; m < shroomSpecs.length; m++) {
-      const ms = shroomSpecs[m];
-      const shroom = new THREE.Group();
-      shroom.position.set(Math.cos(ms.a) * ms.r, 0.005, Math.sin(ms.a) * ms.r);
-      shroom.rotation.set(0.05, ms.a + 0.6, -0.06);
-      shroom.scale.setScalar(ms.s);
-
-      const stem = new THREE.Mesh(stemGeo, stemMat);
-      stem.position.y = 0.04;
-      stem.castShadow = true;
-      shroom.add(stem);
-
-      const capMat = new THREE.MeshStandardMaterial({
-        color: capColors[m],
-        roughness: 0.56,
-        metalness: 0.02,
-      });
-      const cap = new THREE.Mesh(capGeo, capMat);
-      cap.scale.set(1, 0.86, 1);
-      cap.position.y = 0.068;
-      cap.castShadow = true;
-      shroom.add(cap);
-
-      for (let sp = 0; sp < 4; sp++) {
-        const sa = (sp / 4) * Math.PI * 2 + 0.4;
-        const spot = new THREE.Mesh(spotGeo, spotMat);
-        spot.scale.set(1, 0.55, 1);
-        spot.position.set(Math.cos(sa) * 0.044, 0.104, Math.sin(sa) * 0.044);
-        shroom.add(spot);
-      }
-
-      turntable.add(shroom);
-    }
-
-    // Scenic distant floating garden islands with sculpted trees & park arch in background
+    // Distant floating background snow islets crowned with miniature lit Christmas trees
     const bgIsletSpecs: Array<{
       x: number;
       y: number;
       z: number;
       r: number;
-      tree: 'sakura' | 'park';
       arch?: boolean;
     }> = [
-      { x: -3.9, y: -0.75, z: -5.8, r: 1.45, tree: 'sakura', arch: true },
-      { x: 2.9, y: -0.55, z: -6.4, r: 1.35, tree: 'park' },
+      { x: -3.9, y: -0.75, z: -5.8, r: 1.45, arch: true },
+      { x: 2.9, y: -0.55, z: -6.4, r: 1.35 },
     ];
     for (const bg of bgIsletSpecs) {
       const islet = new THREE.Group();
       islet.position.set(bg.x, bg.y, bg.z);
-      const top = new THREE.Mesh(new THREE.CylinderGeometry(bg.r, bg.r * 0.85, 0.3, 18), grassMat);
+      const top = new THREE.Mesh(new THREE.CylinderGeometry(bg.r, bg.r * 0.85, 0.3, 18), snowFloorMat);
       top.position.y = -0.15;
       islet.add(top);
       const cone = new THREE.Mesh(new THREE.ConeGeometry(bg.r * 0.85, bg.r * 1.1, 8), cliffLowerMat);
@@ -3016,14 +3129,18 @@ export class SceneManager {
       cone.position.y = -bg.r * 0.55 - 0.25;
       islet.add(cone);
 
-      const bgTree = createRealisticTree(bg.tree, 0.55);
-      bgTree.position.set(-0.25, 0, -0.15);
+      const bgTree = createChristmasTree(0.56, { lit: true, gifts: true, snowDusted: true });
+      bgTree.position.set(-0.28, 0, -0.15);
       islet.add(bgTree);
+
+      const bgDrift = createSnowDriftMound(0.45, 0.38, 0.14);
+      bgDrift.position.set(0.32, -0.01, 0.2);
+      islet.add(bgDrift);
 
       if (bg.arch) {
         const bgArch = createSculptedArchway('park');
         bgArch.scale.setScalar(0.32);
-        bgArch.position.set(0.35, 0, 0.25);
+        bgArch.position.set(0.38, 0, 0.28);
         bgArch.rotation.y = 0.38;
         islet.add(bgArch);
       }
@@ -3055,28 +3172,52 @@ export class SceneManager {
         cg.add(puff);
       }
       cg.position.copy(cp);
+      cg.userData.baseY = cp.y;
       this.menuGroup.add(cg);
       this.menuClouds.push(cg);
     }
 
-    // Gentle floating golden pollen motes around the menu pedestal
-    const moteCount = 36;
+    // Gentle falling Winter Snowflakes drifting across the Christmas diorama
+    const snowCount = 92;
+    const snowPos = new Float32Array(snowCount * 3);
+    for (let i = 0; i < snowCount; i++) {
+      snowPos[i * 3] = (Math.random() - 0.5) * 4.2;
+      snowPos[i * 3 + 1] = -0.35 + Math.random() * 2.8;
+      snowPos[i * 3 + 2] = -0.8 + Math.random() * 2.8;
+    }
+    const snowGeo = new THREE.BufferGeometry();
+    snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPos, 3));
+    const snowMat = new THREE.PointsMaterial({
+      color: 0xeaf6ff,
+      map: this.getSoftParticleTexture(),
+      size: 0.092,
+      transparent: true,
+      opacity: 0.86,
+      depthWrite: false,
+    });
+    const menuSnow = new THREE.Points(snowGeo, snowMat);
+    menuSnow.visible = this.snowfallEnabled;
+    this.menuGroup.add(menuSnow);
+    this.menuSnowflakes = menuSnow;
+
+    // Warm rising hearth embers around the fireplace & hero
+    const moteCount = 32;
     const motePos = new Float32Array(moteCount * 3);
     for (let i = 0; i < moteCount; i++) {
       const angle = Math.random() * Math.PI * 2;
-      const rad = 0.55 + Math.random() * 1.65;
+      const rad = 0.55 + Math.random() * 1.55;
       motePos[i * 3] = Math.cos(angle) * rad;
-      motePos[i * 3 + 1] = -0.3 + Math.random() * 2.5;
+      motePos[i * 3 + 1] = -0.2 + Math.random() * 2.2;
       motePos[i * 3 + 2] = Math.sin(angle) * rad;
     }
     const moteGeo = new THREE.BufferGeometry();
     moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
     const moteMat = new THREE.PointsMaterial({
-      color: 0xffe47a,
+      color: 0xffb74d,
       map: this.getSoftParticleTexture(),
-      size: 0.11,
+      size: 0.088,
       transparent: true,
-      opacity: 0.82,
+      opacity: 0.78,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -3151,10 +3292,93 @@ export class SceneManager {
       this.podiumGroup.add(braid);
     }
 
-    // Ornate Gala Victory Arch framing behind the champions
+    // Ornate Gala Victory Arch adorned with Christmas Wreath, Fairy-Light Strands & flanking Holiday Trees
     const victoryArch = createSculptedArchway('palace');
     victoryArch.position.set(0, 0, -2.55);
     this.podiumGroup.add(victoryArch);
+
+    const archWreath = createChristmasWreath(0.66);
+    archWreath.position.set(0, 4.02, -2.14);
+    this.podiumGroup.add(archWreath);
+
+    const archStrand = createFairyLightStrand(
+      new THREE.Vector3(-2.55, 3.74, -2.26),
+      new THREE.Vector3(2.55, 3.74, -2.26),
+      0.42,
+      11,
+      'warm'
+    );
+    this.podiumGroup.add(archStrand);
+
+    for (const sx of [-1, 1]) {
+      const galaTree = createChristmasTree(1.22, { lit: true, gifts: true, snowDusted: true });
+      galaTree.position.set(sx * 4.05, 0, -2.05);
+      galaTree.rotation.y = sx * -0.35;
+      this.podiumGroup.add(galaTree);
+
+      const guard = createNutcrackerGuard(0.88);
+      guard.position.set(sx * 2.98, 0, -1.55);
+      this.podiumGroup.add(guard);
+
+      const sideStrand = createFairyLightStrand(
+        new THREE.Vector3(sx * 2.55, 3.74, -2.35),
+        new THREE.Vector3(sx * 4.05, 2.7, -2.05),
+        0.38,
+        7,
+        'festive'
+      );
+      this.podiumGroup.add(sideStrand);
+    }
+
+    const galaSnowman = createCozySnowman(0.92, 'tophat');
+    galaSnowman.position.set(-3.45, 0, 1.1);
+    galaSnowman.rotation.y = 0.48;
+    this.podiumGroup.add(galaSnowman);
+
+    const podiumGifts: Array<{
+      x: number;
+      z: number;
+      rot: number;
+      col: number;
+      rib: number;
+      size: number;
+      style: 'classic' | 'striped' | 'polka';
+    }> = [
+      { x: 3.35, z: 0.72, rot: -0.45, col: 0xdc2626, rib: 0xffd23f, size: 0.62, style: 'striped' },
+      { x: 2.92, z: 1.28, rot: 0.35, col: 0x16a34a, rib: 0xfbbf24, size: 0.48, style: 'polka' },
+      { x: -2.95, z: 1.85, rot: 0.25, col: 0x2563eb, rib: 0xf8fafc, size: 0.52, style: 'classic' },
+    ];
+    for (const g of podiumGifts) {
+      const box = createGiftBox(g.col, g.rib, g.size, g.style);
+      box.position.set(g.x, 0, g.z);
+      box.rotation.y = g.rot;
+      this.podiumGroup.add(box);
+    }
+
+    // Celebratory Winter Snowfall on Podium Gala Stage
+    const podSnowCount = 110;
+    const podSnowPos = new Float32Array(podSnowCount * 3);
+    for (let i = 0; i < podSnowCount; i++) {
+      podSnowPos[i * 3] = (Math.random() - 0.5) * 14.0;
+      podSnowPos[i * 3 + 1] = 0.2 + Math.random() * 8.8;
+      podSnowPos[i * 3 + 2] = -3.5 + Math.random() * 8.5;
+    }
+    const podSnowGeo = new THREE.BufferGeometry();
+    podSnowGeo.setAttribute('position', new THREE.BufferAttribute(podSnowPos, 3));
+    const podSnowPts = new THREE.Points(
+      podSnowGeo,
+      new THREE.PointsMaterial({
+        color: 0xeef7ff,
+        map: this.getSoftParticleTexture(),
+        size: 0.21,
+        transparent: true,
+        opacity: 0.78,
+        depthWrite: false,
+      })
+    );
+    podSnowPts.visible = this.snowfallEnabled;
+    this.podiumGroup.add(podSnowPts);
+    this.podiumSnowflakes = podSnowPts;
 
     // Sweeping golden stage volumetric spotlight cones
     const spotConeGeo = new THREE.CylinderGeometry(0.16, 2.2, 13, 20, 1, true);
@@ -3354,7 +3578,7 @@ export class SceneManager {
       );
       this.animalFactory.setRigSkin(rig, fighter.skin ?? 'classic');
       rig.root.position.set(step.x, step.h + 0.62, 0);
-      rig.crownMesh.visible = !rig.hasCustomModel && i === 0;
+      rig.crownMesh.visible = i === 0 && rig.loadout.head !== 'crown';
       this.podiumGroup.add(rig.root);
       this.podiumEntries.push({ rig, rank: i });
     }
@@ -3517,6 +3741,9 @@ export class SceneManager {
       case 'plaza':
         this.applySkyPalette(0x2674d6, 0xffe3cd, 0xc6e8ff, 48, 165);
         break;
+      case 'north_pole':
+        this.applySkyPalette(0x102854, 0x7ec8e3, 0x4573a8, 52, 185);
+        break;
       default:
         this.applySkyPalette(0x227fe0, 0xdbf4ff, 0xb3e2fa, 54, 170);
         break;
@@ -3541,10 +3768,10 @@ export class SceneManager {
       this.cinemaPass.uniforms['uSaturation'].value = 1.1;
       this.cinemaPass.uniforms['uVignette'].value = 0.24;
       this.cinemaPass.uniforms['uDofBlur'].value = 0.4;
-    } else if (key === 'iceberg' || key === 'ice_rink' || key === 'submarine') {
-      tint.set(0.95, 1.0, 1.06);
+    } else if (key === 'iceberg' || key === 'ice_rink' || key === 'submarine' || key === 'north_pole') {
+      tint.set(key === 'north_pole' ? 0.98 : 0.95, 1.0, 1.05);
       this.cinemaPass.uniforms['uContrast'].value = 1.06;
-      this.cinemaPass.uniforms['uSaturation'].value = 1.07;
+      this.cinemaPass.uniforms['uSaturation'].value = key === 'north_pole' ? 1.09 : 1.07;
       this.cinemaPass.uniforms['uVignette'].value = 0.2;
       this.cinemaPass.uniforms['uDofBlur'].value = 0.36;
     } else if (key === 'blackhole') {
@@ -3591,20 +3818,47 @@ export class SceneManager {
     this.sunLight.target.position.set(0, 0, 0);
     this.sunLight.target.updateMatrixWorld();
 
-    if (mode === 'menu' || mode === 'podium') {
-      this.renderer.toneMappingExposure = 1.08;
+    if (mode === 'menu') {
+      // Cozy Winter Twilight: warm golden sun + hearth bounce with crisp cool winter-blue rim light
+      this.renderer.toneMappingExposure = 1.06;
+      this.hemiLight.color.setHex(0x8bb6f0);
+      this.hemiLight.groundColor.setHex(0xffcf9e);
+      this.sunLight.color.setHex(0xffe0b8);
+      this.rimLight.color.setHex(0x7dd3fc);
+      this.fillLight.color.setHex(0xdbeeff);
+
+      this.sunLight.intensity = 1.95;
+      this.hemiLight.intensity = 0.94;
+      this.rimLight.intensity = 1.06;
+      this.fillLight.intensity = 0.44;
+      this.sunBaseOffset.set(12, 22, 14);
+      this.sunLight.position.copy(this.sunBaseOffset);
+      this.currentShadowSpan = 16;
+      this.sunLight.shadow.camera.left = -16;
+      this.sunLight.shadow.camera.right = 16;
+      this.sunLight.shadow.camera.top = 16;
+      this.sunLight.shadow.camera.bottom = -16;
+      this.sunLight.shadow.camera.far = 65;
+      this.sunLight.shadow.camera.updateProjectionMatrix();
+      if (this.scene.fog instanceof THREE.Fog) {
+        this.scene.fog.near = 38;
+        this.scene.fog.far = 98;
+      }
+    } else if (mode === 'podium') {
+      this.renderer.toneMappingExposure = 1.07;
       this.hemiLight.color.setHex(0xb6ecff);
       this.hemiLight.groundColor.setHex(0xffdca8);
       this.sunLight.color.setHex(0xfff6e6);
       this.rimLight.color.setHex(0xffe2c6);
       this.fillLight.color.setHex(0xdbeeff);
 
-      this.sunLight.intensity = 2.12;
-      this.hemiLight.intensity = 1.02;
-      this.rimLight.intensity = 1.18;
+      this.sunLight.intensity = 2.1;
+      this.hemiLight.intensity = 1.0;
+      this.rimLight.intensity = 1.16;
       this.fillLight.intensity = 0.46;
       this.sunBaseOffset.set(12, 22, 14);
       this.sunLight.position.copy(this.sunBaseOffset);
+      this.currentShadowSpan = 16;
       this.sunLight.shadow.camera.left = -16;
       this.sunLight.shadow.camera.right = 16;
       this.sunLight.shadow.camera.top = 16;
@@ -3616,7 +3870,9 @@ export class SceneManager {
         this.scene.fog.far = 98;
       }
     } else {
-      this.renderer.toneMappingExposure = 1.06;
+      const isSnowyMap =
+        map === 'north_pole' || map === 'plaza' || map === 'iceberg' || map === 'ice_rink';
+      this.renderer.toneMappingExposure = isSnowyMap ? 1.04 : 1.06;
       this.sunBaseOffset.set(map === 'train' ? 20 : 18, map === 'train' ? 22 : 28, map === 'train' ? 16 : 18);
       this.sunLight.position.copy(this.sunBaseOffset);
       if (map === 'volcano') {
@@ -3741,15 +3997,26 @@ export class SceneManager {
         this.fillLight.color.setHex(0xffd29d);
         this.fillLight.intensity = 0.44;
       } else if (map === 'plaza') {
+        // Christmas Snow Village Square: crisp snow ground bounce & warm golden holiday sun
         this.hemiLight.color.setHex(0xcbeeff);
-        this.hemiLight.groundColor.setHex(0x88cc7e);
-        this.hemiLight.intensity = 1.05;
-        this.sunLight.color.setHex(0xfff2dc);
-        this.sunLight.intensity = 2.12;
-        this.rimLight.color.setHex(0xffb3c7);
-        this.rimLight.intensity = 0.84;
-        this.fillLight.color.setHex(0xffe8f0);
-        this.fillLight.intensity = 0.42;
+        this.hemiLight.groundColor.setHex(0xdbeafe);
+        this.hemiLight.intensity = 1.02;
+        this.sunLight.color.setHex(0xffeacc);
+        this.sunLight.intensity = 2.08;
+        this.rimLight.color.setHex(0x93c5fd);
+        this.rimLight.intensity = 0.92;
+        this.fillLight.color.setHex(0xffe8d6);
+        this.fillLight.intensity = 0.44;
+      } else if (map === 'north_pole') {
+        this.hemiLight.color.setHex(0x9ecbff);
+        this.hemiLight.groundColor.setHex(0xdbeafe);
+        this.hemiLight.intensity = 1.02;
+        this.sunLight.color.setHex(0xffe4b8);
+        this.sunLight.intensity = 2.08;
+        this.rimLight.color.setHex(0x7dd3fc);
+        this.rimLight.intensity = 1.06;
+        this.fillLight.color.setHex(0xffe8cc);
+        this.fillLight.intensity = 0.45;
       } else {
         this.hemiLight.color.setHex(0xb6ecff);
         this.hemiLight.groundColor.setHex(0x4b87a8);
@@ -3763,6 +4030,7 @@ export class SceneManager {
       }
 
       const shadowSpan = map === 'gauntlet' ? 22 : 18;
+      this.currentShadowSpan = shadowSpan;
       this.sunLight.shadow.camera.left = -shadowSpan;
       this.sunLight.shadow.camera.right = shadowSpan;
       this.sunLight.shadow.camera.top = shadowSpan;
@@ -3870,6 +4138,14 @@ export class SceneManager {
       u.uCloudColor.value.setHex(0xfff2ec);
       u.uStarAmount.value = 0.14;
       u.uNebulaColor.value.setHex(0xf472b6);
+    } else if (key === 'north_pole') {
+      u.uSunDir.value.set(-0.38, 0.25, -0.89).normalize();
+      u.uSunColor.value.setHex(0xffd08a);
+      u.uSunSize.value = 0.052;
+      u.uCloudAmount.value = 0.34;
+      u.uCloudColor.value.setHex(0xdbeafe);
+      u.uStarAmount.value = 0.72;
+      u.uNebulaColor.value.setHex(0x34d399);
     } else if (key === 'podium') {
       u.uSunDir.value.set(0.0, 0.24, -0.97).normalize();
       u.uSunColor.value.setHex(0xffd27a);
@@ -3879,14 +4155,14 @@ export class SceneManager {
       u.uStarAmount.value = 0.78;
       u.uNebulaColor.value.setHex(0x8b5cf6);
     } else {
-      // Twilight golden-hour garden vista for Menu
-      u.uSunDir.value.set(-0.42, 0.22, -0.88).normalize();
-      u.uSunColor.value.setHex(0xffcfa0);
-      u.uSunSize.value = 0.056;
-      u.uCloudAmount.value = 0.48;
-      u.uCloudColor.value.setHex(0xfff2e6);
-      u.uStarAmount.value = 0.32;
-      u.uNebulaColor.value.setHex(0x818cf8);
+      // Cozy Winter Twilight sky vista for Christmas Home Menu
+      u.uSunDir.value.set(-0.42, 0.16, -0.89).normalize();
+      u.uSunColor.value.setHex(0xffb870);
+      u.uSunSize.value = 0.06;
+      u.uCloudAmount.value = 0.36;
+      u.uCloudColor.value.setHex(0xffe6d4);
+      u.uStarAmount.value = 0.45;
+      u.uNebulaColor.value.setHex(0x6366f1);
     }
   }
 
@@ -3918,16 +4194,24 @@ export class SceneManager {
       (this.menuMotes.material as THREE.Material).dispose();
       this.menuMotes = null;
     }
+    if (this.menuSnowflakes) {
+      this.menuSnowflakes.geometry.dispose();
+      (this.menuSnowflakes.material as THREE.Material).dispose();
+      this.menuSnowflakes = null;
+    }
     disposeHierarchy(this.menuGroup);
     this.menuGroup.clear();
+    delete this.menuGroup.userData.__xmasAnimCache;
     this.menuTurntable = null;
     this.menuClouds = [];
     this.menuGrassTufts = [];
     this.menuLanternLight = null;
     this.menuLanternCoreMat = null;
+    this.vfx.clear();
   }
 
   private clearMatchState(): void {
+    this.photoMode = false;
     this.clearWeatherState();
     this.arenaRenderer.clear();
     for (const rig of this.fighterRigs.values()) {
@@ -3957,6 +4241,7 @@ export class SceneManager {
       this.bossRig = null;
     }
     this.activeCustomMapKey = '';
+    this.lastCustomMapRef = undefined;
     this.activeCustomTheme = null;
 
     if (this.ballVisual) {
@@ -4012,8 +4297,14 @@ export class SceneManager {
       (this.podiumBokeh.material as THREE.Material).dispose();
       this.podiumBokeh = null;
     }
+    if (this.podiumSnowflakes) {
+      this.podiumSnowflakes.geometry.dispose();
+      (this.podiumSnowflakes.material as THREE.Material).dispose();
+      this.podiumSnowflakes = null;
+    }
     disposeHierarchy(this.podiumGroup);
     this.podiumGroup.clear();
+    delete this.podiumGroup.userData.__xmasAnimCache;
   }
 
   private getSoftParticleTexture(): THREE.CanvasTexture {
@@ -4030,8 +4321,8 @@ export class SceneManager {
     ctx.fillRect(0, 0, 64, 64);
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
-    this.softParticleTexture = tex;
-    return tex;
+    this.softParticleTexture = tagSharedPbr(tex);
+    return this.softParticleTexture;
   }
 
   private clearWeatherState(): void {
@@ -4691,44 +4982,44 @@ export class SceneManager {
       this.weatherSecondarySeeds = moteSeeds;
       this.weatherGroup.add(this.weatherSecondaryPoints);
     } else if (map === 'plaza') {
-      // Drifting cherry blossom petals + warm courtyard twilight fireflies
-      const petalCount = 85;
-      const petalPos = new Float32Array(petalCount * 3);
-      const petalCol = new Float32Array(petalCount * 3);
-      const petalSeeds = new Float32Array(petalCount);
-      const blossom = [new THREE.Color(0xfda4af), new THREE.Color(0xfbcfe8), new THREE.Color(0xfff1f2)];
-      for (let i = 0; i < petalCount; i++) {
-        petalPos[i * 3] = (Math.random() - 0.5) * 30;
-        petalPos[i * 3 + 1] = 0.4 + Math.random() * 8.5;
-        petalPos[i * 3 + 2] = (Math.random() - 0.5) * 24;
-        const c = blossom[i % blossom.length];
-        petalCol[i * 3] = c.r;
-        petalCol[i * 3 + 1] = c.g;
-        petalCol[i * 3 + 2] = c.b;
-        petalSeeds[i] = Math.random() * Math.PI * 2;
+      // Magical falling Christmas snowflakes + warm golden lantern fireflies
+      const flakeCount = 135;
+      const flakePos = new Float32Array(flakeCount * 3);
+      const flakeCol = new Float32Array(flakeCount * 3);
+      const flakeSeeds = new Float32Array(flakeCount);
+      const snowPalette = [new THREE.Color(0xffffff), new THREE.Color(0xe0f2fe), new THREE.Color(0xdbeafe)];
+      for (let i = 0; i < flakeCount; i++) {
+        flakePos[i * 3] = (Math.random() - 0.5) * 32;
+        flakePos[i * 3 + 1] = 0.2 + Math.random() * 9.2;
+        flakePos[i * 3 + 2] = (Math.random() - 0.5) * 28;
+        const c = snowPalette[i % snowPalette.length];
+        flakeCol[i * 3] = c.r;
+        flakeCol[i * 3 + 1] = c.g;
+        flakeCol[i * 3 + 2] = c.b;
+        flakeSeeds[i] = Math.random() * Math.PI * 2;
       }
-      const petalGeo = new THREE.BufferGeometry();
-      petalGeo.setAttribute('position', new THREE.BufferAttribute(petalPos, 3));
-      petalGeo.setAttribute('color', new THREE.BufferAttribute(petalCol, 3));
-      const petalMat = new THREE.PointsMaterial({
+      const flakeGeo = new THREE.BufferGeometry();
+      flakeGeo.setAttribute('position', new THREE.BufferAttribute(flakePos, 3));
+      flakeGeo.setAttribute('color', new THREE.BufferAttribute(flakeCol, 3));
+      const flakeMat = new THREE.PointsMaterial({
         vertexColors: true,
         map: softTex,
-        size: 0.24,
+        size: 0.26,
         transparent: true,
-        opacity: 0.85,
+        opacity: 0.88,
         depthWrite: false,
       });
-      this.weatherPrimaryPoints = new THREE.Points(petalGeo, petalMat);
-      this.weatherPrimarySeeds = petalSeeds;
+      this.weatherPrimaryPoints = new THREE.Points(flakeGeo, flakeMat);
+      this.weatherPrimarySeeds = flakeSeeds;
       this.weatherGroup.add(this.weatherPrimaryPoints);
 
-      const flyCount = 48;
+      const flyCount = 52;
       const flyPos = new Float32Array(flyCount * 3);
       const flySeeds = new Float32Array(flyCount);
       for (let i = 0; i < flyCount; i++) {
-        flyPos[i * 3] = (Math.random() - 0.5) * 26;
-        flyPos[i * 3 + 1] = 0.5 + Math.random() * 3.8;
-        flyPos[i * 3 + 2] = (Math.random() - 0.5) * 22;
+        flyPos[i * 3] = (Math.random() - 0.5) * 28;
+        flyPos[i * 3 + 1] = 0.5 + Math.random() * 4.2;
+        flyPos[i * 3 + 2] = (Math.random() - 0.5) * 24;
         flySeeds[i] = Math.random() * Math.PI * 2;
       }
       const flyGeo = new THREE.BufferGeometry();
@@ -4745,7 +5036,67 @@ export class SceneManager {
       this.weatherSecondaryPoints = new THREE.Points(flyGeo, flyMat);
       this.weatherSecondarySeeds = flySeeds;
       this.weatherGroup.add(this.weatherSecondaryPoints);
+    } else if (map === 'north_pole') {
+      // Gentle arctic snow + intensifying wind-blown blizzard flurries & wind streaks
+      const flakeCount = 155;
+      const flakePos = new Float32Array(flakeCount * 3);
+      const flakeCol = new Float32Array(flakeCount * 3);
+      const flakeSeeds = new Float32Array(flakeCount);
+      const snowPalette = [new THREE.Color(0xffffff), new THREE.Color(0xe0f2fe), new THREE.Color(0xdbeafe)];
+      for (let i = 0; i < flakeCount; i++) {
+        flakePos[i * 3] = (Math.random() - 0.5) * 34;
+        flakePos[i * 3 + 1] = 0.2 + Math.random() * 10.5;
+        flakePos[i * 3 + 2] = (Math.random() - 0.5) * 28;
+        const c = snowPalette[i % snowPalette.length];
+        flakeCol[i * 3] = c.r;
+        flakeCol[i * 3 + 1] = c.g;
+        flakeCol[i * 3 + 2] = c.b;
+        flakeSeeds[i] = Math.random() * Math.PI * 2;
+      }
+      const flakeGeo = new THREE.BufferGeometry();
+      flakeGeo.setAttribute('position', new THREE.BufferAttribute(flakePos, 3));
+      flakeGeo.setAttribute('color', new THREE.BufferAttribute(flakeCol, 3));
+      const flakeMat = new THREE.PointsMaterial({
+        vertexColors: true,
+        map: softTex,
+        size: 0.28,
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+      });
+      this.weatherPrimaryPoints = new THREE.Points(flakeGeo, flakeMat);
+      this.weatherPrimarySeeds = flakeSeeds;
+      this.weatherGroup.add(this.weatherPrimaryPoints);
+
+      const lineCount = 56;
+      const linePos = new Float32Array(lineCount * 6);
+      const lineSeeds = new Float32Array(lineCount);
+      for (let i = 0; i < lineCount; i++) {
+        const lx = (Math.random() - 0.5) * 34;
+        const ly = 0.4 + Math.random() * 8.5;
+        const lz = (Math.random() - 0.5) * 24;
+        linePos[i * 6] = lx;
+        linePos[i * 6 + 1] = ly;
+        linePos[i * 6 + 2] = lz;
+        linePos[i * 6 + 3] = lx - 1.5;
+        linePos[i * 6 + 4] = ly + 0.2;
+        linePos[i * 6 + 5] = lz;
+        lineSeeds[i] = 0.8 + Math.random() * 0.7;
+      }
+      const lineGeo = new THREE.BufferGeometry();
+      lineGeo.setAttribute('position', new THREE.BufferAttribute(linePos, 3));
+      const lineMat = new THREE.LineBasicMaterial({
+        color: 0xdbeafe,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      this.weatherLines = new THREE.LineSegments(lineGeo, lineMat);
+      this.weatherLineSeeds = lineSeeds;
+      this.weatherLines.visible = false;
+      this.weatherGroup.add(this.weatherLines);
     }
+    this.applySnowVisibility();
   }
 
   private updateWeather(dt: number): void {
@@ -5148,13 +5499,14 @@ export class SceneManager {
         const pos = this.weatherPrimaryPoints.geometry.attributes.position as THREE.BufferAttribute;
         for (let i = 0; i < pos.count; i++) {
           const seed = this.weatherPrimarySeeds[i];
-          let x = pos.getX(i) + (1.25 + Math.sin(t * 1.7 + seed) * 0.65) * dt;
-          let y = pos.getY(i) - (0.68 + (seed % 0.45)) * dt;
-          const z = pos.getZ(i) + Math.cos(t * 1.3 + seed) * 0.45 * dt;
+          let x = pos.getX(i) + Math.sin(t * 1.45 + seed) * 0.72 * dt;
+          let y = pos.getY(i) - (0.85 + (seed % 0.55)) * dt;
+          const z = pos.getZ(i) + Math.cos(t * 1.2 + seed) * 0.48 * dt;
           if (x > 16) x = -16;
-          if (y < 0.2) {
-            y = 8.8;
-            x = (Math.random() - 0.5) * 30;
+          else if (x < -16) x = 16;
+          if (y < 0.15) {
+            y = 9.2;
+            x = (Math.random() - 0.5) * 32;
           }
           pos.setXYZ(i, x, y, z);
         }
@@ -5172,6 +5524,57 @@ export class SceneManager {
         pos.needsUpdate = true;
         const flyMat = this.weatherSecondaryPoints.material as THREE.PointsMaterial;
         flyMat.opacity = 0.55 + Math.sin(t * 3.8) * 0.22;
+      }
+    } else if (map === 'north_pole') {
+      const hazard = this.latestHazard?.map === 'north_pole' ? this.latestHazard : null;
+      const targetBlizzard = hazard?.blizzardActive ? 1 : 0;
+      this.weatherRainStrength += (targetBlizzard - this.weatherRainStrength) * Math.min(1, dt * 3.2);
+
+      if (this.weatherPrimaryPoints && this.weatherPrimarySeeds) {
+        const pos = this.weatherPrimaryPoints.geometry.attributes.position as THREE.BufferAttribute;
+        const blizzardBoost = this.weatherRainStrength;
+        for (let i = 0; i < pos.count; i++) {
+          const seed = this.weatherPrimarySeeds[i];
+          const windX = Math.sin(t * 1.45 + seed) * 0.75 + blizzardBoost * (9.5 + (seed % 3.5));
+          let x = pos.getX(i) + windX * dt;
+          let y = pos.getY(i) - (0.9 + (seed % 0.6) + blizzardBoost * 1.8) * dt;
+          let z = pos.getZ(i) + (Math.cos(t * 1.15 + seed) * 0.55 + blizzardBoost * 2.2) * dt;
+          if (x > 17) x = -17;
+          else if (x < -17) x = 17;
+          if (z > 14) z = -14;
+          else if (z < -14) z = 14;
+          if (y < 0.1) {
+            y = 10.5;
+            x = (Math.random() - 0.5) * 34;
+          }
+          pos.setXYZ(i, x, y, z);
+        }
+        pos.needsUpdate = true;
+      }
+
+      if (this.weatherLines && this.weatherLineSeeds) {
+        const active = this.snowfallEnabled && this.weatherRainStrength > 0.05;
+        this.weatherLines.visible = active;
+        if (active) {
+          const lineMat = this.weatherLines.material as THREE.LineBasicMaterial;
+          lineMat.opacity = this.weatherRainStrength * 0.44;
+          const pos = this.weatherLines.geometry.attributes.position as THREE.BufferAttribute;
+          const spdX = 24 + this.weatherRainStrength * 14;
+          for (let i = 0; i < this.weatherLineSeeds.length; i++) {
+            const mult = this.weatherLineSeeds[i];
+            let x = pos.getX(i * 2) + spdX * mult * dt;
+            let y = pos.getY(i * 2) - dt * (4.5 * mult);
+            let z = pos.getZ(i * 2) + dt * (2.6 * mult);
+            if (x > 18 || y < 0) {
+              x = -18;
+              y = 0.8 + Math.random() * 8.5;
+              z = (Math.random() - 0.5) * 24;
+            }
+            pos.setXYZ(i * 2, x, y, z);
+            pos.setXYZ(i * 2 + 1, x - 1.55, y + 0.22, z - 0.15);
+          }
+          pos.needsUpdate = true;
+        }
       }
     }
   }

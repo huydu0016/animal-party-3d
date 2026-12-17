@@ -41,6 +41,7 @@ import type {
   AnimalId,
   BossId,
   BotDifficulty,
+  ControlPresetId,
   CustomMapDefinition,
   CustomMapPiece,
   CustomMapPieceKind,
@@ -86,12 +87,25 @@ import {
 import {
   CAPSULE_COST,
   DEFAULT_KEYBINDS,
+  getRankInfo,
+  loadControlPreset,
   loadProgression,
   type CapsuleRollResult,
+  type GiftBoxRewardResult,
   type KeybindConfig,
   type ProgressionState,
 } from '../utils/progression';
 import { renderQrToCanvas } from '../utils/qrCode';
+import { SoundManager } from '../audio/SoundManager';
+
+const HD_SCULPTED_ANIMALS: ReadonlySet<AnimalId> = new Set([
+  'corgi',
+  'croc',
+  'dino',
+  'otter',
+  'golden',
+  'husky',
+]);
 
 export interface SoloMatchSummary extends SoloStats {
   winStreak: number;
@@ -204,10 +218,22 @@ export interface UIManagerCallbacks {
   onDojoSpawnWeapon?: (weapon: WeaponType) => void;
   onSkipReplay?: () => void;
   onRollCapsule?: () => CapsuleRollResult;
+  onClaimDailyQuest?: (questId: string) => {
+    ok: boolean;
+    state: ProgressionState;
+    rewardCoins: number;
+    rewardXp: number;
+  };
+  onOpenGiftBox?: (costCoins: number) => GiftBoxRewardResult;
   onEquipTrail?: (trail: TrailId) => void;
   onEquipTitle?: (title: TitleId) => void;
+  onTogglePhotoMode?: () => void;
+  onSnapPhoto?: () => void;
+  onAdjustPhotoZoom?: (delta: number) => void;
+  onToggleSnowfall?: () => void;
   onSaveKeybinds?: (cfg: KeybindConfig) => void;
   onResetKeybinds?: () => KeybindConfig;
+  onSelectControlPreset?: (preset: ControlPresetId) => KeybindConfig;
   onChangeCustomRules?: (rules: CustomMatchRules) => void;
   onFetchPublicRooms?: () => Promise<PublicRoomInfo[]>;
   onTouchMove?: (x: number, z: number, sprint: boolean) => void;
@@ -256,6 +282,7 @@ const MAP_EMOJI: Record<MapId, string> = {
   blackhole: '🕳️',
   candy_factory: '🍬',
   ice_rink: '🏒',
+  north_pole: '🎅',
   gauntlet: '🏃',
   sky_tower: '🗼',
   plaza: '🎡',
@@ -283,6 +310,7 @@ export class UIManager {
   private modalCloseCleanup: (() => void) | null = null;
   private progression: ProgressionState = loadProgression(false);
   private keybinds: KeybindConfig = { ...DEFAULT_KEYBINDS };
+  private controlPreset: ControlPresetId = loadControlPreset();
   private customRules: CustomMatchRules = { ...DEFAULT_CUSTOM_RULES };
   private localCoop = false;
 
@@ -304,6 +332,8 @@ export class UIManager {
   private prefilledRoomCode = '';
   private muted = false;
   private bgmEnabled = true;
+  private snowfallEnabled = true;
+  private photoModeActive = false;
   private quality: GraphicsQuality = 'high';
   private controlsCollapsed = false;
   private touchManualOverride: boolean | null = null;
@@ -321,6 +351,7 @@ export class UIManager {
   private menuRewardsBtn: HTMLButtonElement | null = null;
   private menuMuteBtn: HTMLButtonElement | null = null;
   private menuBgmBtn: HTMLButtonElement | null = null;
+  private menuSnowBtn: HTMLButtonElement | null = null;
   private menuQualityBtn: HTMLButtonElement | null = null;
   private menuTaglineEl: HTMLElement | null = null;
   private menuGlbResetBtn: HTMLButtonElement | null = null;
@@ -414,6 +445,17 @@ export class UIManager {
   private hudBgmBtn: HTMLButtonElement | null = null;
   private hudQualityBtn: HTMLButtonElement | null = null;
   private hudTouchBtn: HTMLButtonElement | null = null;
+  private hudPhotoBtn: HTMLButtonElement | null = null;
+  private hudTopEl: HTMLElement | null = null;
+  private bottomLeftEl: HTMLElement | null = null;
+  private photoBarEl: HTMLElement | null = null;
+  private lobbyPlazaBarEl: HTMLElement | null = null;
+  private readonly ephemeralTimers = new Set<number>();
+  private matchIntroEl: HTMLElement | null = null;
+  private matchIntroTimerId: number | null = null;
+  private lastIntroRoundKey = '';
+  private controlHintEl: HTMLElement | null = null;
+  private controlHintTimerId: number | null = null;
   private perfBadgeEl: HTMLElement | null = null;
   private controlsTextEl: HTMLElement | null = null;
   private controlsToggleBtn: HTMLButtonElement | null = null;
@@ -476,11 +518,13 @@ export class UIManager {
     customRules?: CustomMatchRules;
     progression?: ProgressionState;
     keybinds?: KeybindConfig;
+    controlPreset?: ControlPresetId;
     hasCustomModel?: boolean;
     prefilledRoomCode?: string;
     muted: boolean;
     bgmEnabled: boolean;
     quality?: GraphicsQuality;
+    snowfallEnabled?: boolean;
   }): void {
     this.screenMode = 'menu';
     this.lobbyPlazaWalkActive = false;
@@ -521,6 +565,9 @@ export class UIManager {
     if (opts.keybinds !== undefined) {
       this.keybinds = { ...opts.keybinds };
     }
+    if (opts.controlPreset !== undefined) {
+      this.controlPreset = opts.controlPreset;
+    }
     if (opts.hasCustomModel !== undefined) {
       if (opts.hasCustomModel) {
         this.customModelActive.add(opts.animal);
@@ -533,6 +580,9 @@ export class UIManager {
     }
     this.muted = opts.muted;
     this.bgmEnabled = opts.bgmEnabled;
+    if (opts.snowfallEnabled !== undefined) {
+      this.snowfallEnabled = opts.snowfallEnabled;
+    }
     if (opts.quality !== undefined) {
       this.quality = opts.quality;
     }
@@ -551,9 +601,15 @@ export class UIManager {
 
     const brandWrap = document.createElement('div');
     brandWrap.className = 'ap-brand-wrap';
+    const logoRow = document.createElement('div');
+    logoRow.className = 'ap-logo-row';
     const logo = document.createElement('div');
     logo.className = 'ap-logo-badge';
     logo.textContent = '🐾 ANIMAL PARTY';
+    const seasonPill = document.createElement('span');
+    seasonPill.className = 'ap-season-pill';
+    seasonPill.textContent = '🎄 Giáng Sinh Ấm Cúng';
+    logoRow.append(logo, seasonPill);
     const subRow = document.createElement('div');
     subRow.className = 'ap-sub-row';
     const sub = document.createElement('div');
@@ -563,15 +619,15 @@ export class UIManager {
     profileBadge.className = 'ap-profile-badge';
     profileBadge.textContent = `🏆 ${this.profileSummary.wins} Thắng · ${this.profileSummary.kos} KO`;
     subRow.append(sub, profileBadge);
-    brandWrap.append(logo, subRow);
+    brandWrap.append(logoRow, subRow);
 
     const headerActions = document.createElement('div');
     headerActions.className = 'ap-header-actions';
     const rewardsBtn = document.createElement('button');
     rewardsBtn.type = 'button';
     rewardsBtn.className = 'ap-btn ap-btn-yellow ap-btn-xs ap-rewards-btn';
-    rewardsBtn.textContent = `🎰 ${this.progression.starCoins}⭐`;
-    rewardsBtn.title = 'Quà Gacha, Vệt chạy, Danh hiệu & Thành tựu';
+    rewardsBtn.textContent = `🎁 ${this.progression.starCoins}⭐`;
+    rewardsBtn.title = 'Nhiệm Vụ, Hồ Sơ, Hộp Quà Noel & Thành Tựu';
     rewardsBtn.addEventListener('click', () => {
       rewardsBtn.blur();
       this.openRewardsModal();
@@ -588,6 +644,14 @@ export class UIManager {
 
     const keysBtn = this.makeIconBtn('⌨️', 'Cài đặt phím', () => this.openKeybindsModal());
     keysBtn.className = 'ap-btn ap-btn-xs';
+
+    const snowBtn = this.makeIconBtn(
+      this.snowfallEnabled ? '❄️' : '🌨️',
+      'Bật/Tắt hiệu ứng tuyết rơi',
+      () => this.callbacks.onToggleSnowfall?.()
+    );
+    snowBtn.className = `ap-btn ap-btn-xs ap-snow-btn${this.snowfallEnabled ? ' is-active' : ''}`;
+    this.menuSnowBtn = snowBtn;
 
     this.menuQualityBtn = this.makeQualityBtn((btn) => {
       btn.blur();
@@ -607,6 +671,7 @@ export class UIManager {
       rewardsBtn,
       albumBtn,
       keysBtn,
+      snowBtn,
       this.menuQualityBtn,
       this.menuMuteBtn,
       this.menuBgmBtn
@@ -734,24 +799,7 @@ export class UIManager {
     const animalCards: HTMLElement[] = [];
     for (const id of ANIMAL_IDS) {
       const meta = ANIMALS[id];
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `ap-animal-card${id === this.selectedAnimal ? ' is-selected' : ''}`;
-      btn.dataset.animal = id;
-
-      const swatch = document.createElement('span');
-      swatch.className = 'ap-animal-swatch';
-      swatch.style.background = meta.primaryColor;
-
-      const emoji = document.createElement('span');
-      emoji.className = 'ap-animal-emoji';
-      emoji.textContent = meta.emoji;
-
-      const name = document.createElement('span');
-      name.className = 'ap-animal-name';
-      name.textContent = meta.name;
-
-      btn.append(swatch, emoji, name);
+      const btn = this.makeAnimalCardElement(id, id === this.selectedAnimal);
       btn.addEventListener('click', () => {
         this.selectedAnimal = id;
         for (const c of animalCards) {
@@ -1009,9 +1057,11 @@ export class UIManager {
     botLabel.textContent = 'Số Bot AI';
     const botPills = this.makePillSelector<number>(
       [
+        { value: 1, label: '1 Bot' },
         { value: 3, label: '3 Bot' },
-        { value: 4, label: '4 Bot' },
         { value: 5, label: '5 Bot' },
+        { value: 7, label: '7 Bot' },
+        { value: 9, label: '9 Bot (10P)' },
       ],
       this.soloBotCount,
       (val) => {
@@ -1750,6 +1800,7 @@ export class UIManager {
     muted: boolean;
     bgmEnabled: boolean;
     quality?: GraphicsQuality;
+    snowfallEnabled?: boolean;
     isMultiplayer: boolean;
     botDifficulty?: BotDifficulty;
   }): void {
@@ -1761,9 +1812,14 @@ export class UIManager {
     }
     this.muted = opts.muted;
     this.bgmEnabled = opts.bgmEnabled;
+    if (opts.snowfallEnabled !== undefined) {
+      this.snowfallEnabled = opts.snowfallEnabled;
+    }
     if (opts.quality !== undefined) {
       this.quality = opts.quality;
     }
+    this.photoModeActive = false;
+    this.lastIntroRoundKey = '';
     if (opts.botDifficulty) {
       this.botDifficulty = opts.botDifficulty;
     }
@@ -1855,7 +1911,7 @@ export class UIManager {
     spectatorBanner.className = 'ap-spectator-banner ap-hidden';
     const specHint = document.createElement('div');
     specHint.className = 'ap-spectator-hint';
-    specHint.textContent = '👀 ĐÃ BỊ LOẠI — Chọn đồ phá & nhấn J / Chuột trái ném:';
+    specHint.textContent = `👀 ĐÃ BỊ LOẠI — Chọn đồ phá & nhấn ${this.formatKeyCode(this.keybinds.punch)} / Chuột trái ném:`;
     const specItemsRow = document.createElement('div');
     specItemsRow.className = 'ap-spectator-items';
     for (const item of SPECTATOR_ITEMS) {
@@ -1945,6 +2001,12 @@ export class UIManager {
     });
     touchBtn.classList.toggle('is-active', this.touchEnabled);
     this.hudTouchBtn = touchBtn;
+    const photoBtn = this.makeIconBtn('📸', 'Chế độ Chụp Ảnh (P)', (btn) => {
+      btn.blur();
+      this.callbacks.onTogglePhotoMode?.();
+    });
+    photoBtn.className = 'ap-btn ap-btn-sm ap-hud-photo-btn';
+    this.hudPhotoBtn = photoBtn;
     const fsBtn = this.makeIconBtn('⛶', 'Toàn màn hình', (btn) => {
       btn.blur();
       this.callbacks.onToggleFullscreen();
@@ -1957,13 +2019,23 @@ export class UIManager {
       leaveBtn.blur();
       this.callbacks.onLeaveMatch();
     });
-    topRight.append(this.hudQualityBtn, this.hudMuteBtn, this.hudBgmBtn, touchBtn, fsBtn, leaveBtn);
+    topRight.append(
+      this.hudQualityBtn,
+      this.hudMuteBtn,
+      this.hudBgmBtn,
+      photoBtn,
+      touchBtn,
+      fsBtn,
+      leaveBtn
+    );
 
     hudTop.append(scoreStrip, centerTop, topRight);
+    this.hudTopEl = hudTop;
 
     // Bottom Left: Combat Telemetry (Combo/Charge/Guard) + Emotes + Collapsible controls
     const bottomLeft = document.createElement('div');
     bottomLeft.className = 'ap-bottom-left';
+    this.bottomLeftEl = bottomLeft;
 
     const combatHud = document.createElement('div');
     combatHud.className = 'ap-combat-hud ap-hidden';
@@ -2071,8 +2143,7 @@ export class UIManager {
     this.controlsToggleBtn = toggleBtn;
 
     const controlsText = document.createElement('span');
-    controlsText.innerHTML =
-      '<span class="ap-kbd">WASD</span> Chạy · <span class="ap-kbd">Space</span> Nhảy · <span class="ap-kbd">J</span>/<span class="ap-kbd">Chuột trái</span> Đấm · <span class="ap-kbd">K</span>/<span class="ap-kbd">Chuột phải</span> Túm/Cứu · <span class="ap-kbd">X</span> Tuyệt chiêu · <span class="ap-kbd">L</span>/<span class="ap-kbd">Q</span> Đá · <span class="ap-kbd">F</span>/<span class="ap-kbd">E</span> Húc · <span class="ap-kbd">C</span> Né · <span class="ap-kbd">R</span> Khiên';
+    controlsText.innerHTML = this.buildMatchControlsHtml();
     if (this.controlsCollapsed) {
       controlsText.classList.add('ap-hidden');
     }
@@ -2132,6 +2203,44 @@ export class UIManager {
     broadcastCard.className = 'ap-broadcast-card ap-hidden';
     this.broadcastCardEl = broadcastCard;
 
+    const matchIntroBanner = document.createElement('div');
+    matchIntroBanner.className = 'ap-match-intro-banner ap-hidden';
+    this.matchIntroEl = matchIntroBanner;
+
+    const photoBar = this.buildPhotoModeBar();
+    this.photoBarEl = photoBar;
+
+    let controlHintEl: HTMLElement | null = null;
+    const hintSeen = this.readStorageFlag('ap_hint_seen');
+    if (!hintSeen) {
+      controlHintEl = document.createElement('div');
+      controlHintEl.className = 'ap-control-hint';
+      const hintBody = document.createElement('span');
+      hintBody.innerHTML = this.buildFirstHintHtml();
+      const hintClose = document.createElement('button');
+      hintClose.type = 'button';
+      hintClose.className = 'ap-control-hint-close';
+      hintClose.textContent = '✕';
+      hintClose.title = 'Ẩn gợi ý';
+      const dismissHint = (): void => {
+        this.writeStorageFlag('ap_hint_seen', '1');
+        if (this.controlHintTimerId !== null) {
+          window.clearTimeout(this.controlHintTimerId);
+          this.controlHintTimerId = null;
+        }
+        controlHintEl?.remove();
+        if (this.controlHintEl === controlHintEl) {
+          this.controlHintEl = null;
+        }
+      };
+      hintClose.addEventListener('click', dismissHint);
+      controlHintEl.append(hintBody, hintClose);
+      this.controlHintEl = controlHintEl;
+      this.controlHintTimerId = window.setTimeout(dismissHint, 15000);
+    } else {
+      this.controlHintEl = null;
+    }
+
     const dojoPalette = this.buildDojoPalette();
     this.dojoPaletteEl = dojoPalette;
     this.dojoVisibleForMode = false;
@@ -2148,9 +2257,14 @@ export class UIManager {
       plazaHud,
       replayBanner,
       broadcastCard,
+      matchIntroBanner,
+      photoBar,
       roundEnd,
       matchEnd
     );
+    if (controlHintEl) {
+      wrapper.appendChild(controlHintEl);
+    }
 
     if (!opts.isMultiplayer) {
       const pauseOverlay = this.buildSoloPauseOverlay();
@@ -2188,6 +2302,7 @@ export class UIManager {
 
     // 1. Score strip
     if (this.scoreStripEl) {
+      this.scoreStripEl.classList.toggle('is-many-players', snapshot.fighters.length > 6);
       const seenIds = new Set<string>();
       for (const fighter of snapshot.fighters) {
         seenIds.add(fighter.id);
@@ -2295,6 +2410,15 @@ export class UIManager {
           this.lastBroadcastRoundKey = bKey;
           this.triggerBroadcastCard(snapshot.round, snapshot.map);
         }
+        if (
+          this.matchIntroEl &&
+          !snapshot.isPlaza &&
+          snapshot.map !== 'plaza' &&
+          bKey !== this.lastIntroRoundKey
+        ) {
+          this.lastIntroRoundKey = bKey;
+          this.triggerMatchIntroBanner(snapshot);
+        }
       } else if (snapshot.phase === 'round_end' || snapshot.phase === 'match_end') {
         if (this.broadcastTimerId !== null) {
           window.clearTimeout(this.broadcastTimerId);
@@ -2302,6 +2426,12 @@ export class UIManager {
         }
         this.broadcastCardEl.classList.add('ap-hidden');
         this.broadcastCardEl.classList.remove('is-active');
+        if (this.matchIntroTimerId !== null) {
+          window.clearTimeout(this.matchIntroTimerId);
+          this.matchIntroTimerId = null;
+        }
+        this.matchIntroEl?.classList.add('ap-hidden');
+        this.matchIntroEl?.classList.remove('is-active');
       }
     }
 
@@ -2376,28 +2506,29 @@ export class UIManager {
         );
         const selfDowned = downedList.find((f) => f.id === this.localPlayerId);
         const allyDowned = downedList.find((f) => f.id !== this.localPlayerId);
+        const grabKeyLabel = this.formatKeyCode(this.keybinds.grab);
         if (selfDowned) {
           const secs = Math.max(1, Math.ceil(selfDowned.downedTimer ?? 0));
           const revPct = Math.round((selfDowned.reviveProgress ?? 0) * 100);
-          const rk = `self|${secs}|${revPct}`;
+          const rk = `self|${secs}|${revPct}|${grabKeyLabel}`;
           if (rk !== this.lastReviveKey) {
             this.lastReviveKey = rk;
             this.reviveBannerEl.textContent =
               revPct > 0
                 ? `💚 Đang được đồng đội cứu (${revPct}%)!`
-                : `🆘 BẠN ĐANG GỤC NGÃ — Chờ đồng đội giữ K cứu (${secs}s)!`;
+                : `🆘 BẠN ĐANG GỤC NGÃ — Chờ đồng đội giữ ${grabKeyLabel} / Chuột phải cứu (${secs}s)!`;
             this.reviveBannerEl.classList.remove('ap-hidden');
           }
         } else if (allyDowned && localFighterForRevive?.alive) {
           const secs = Math.max(1, Math.ceil(allyDowned.downedTimer ?? 0));
           const revPct = Math.round((allyDowned.reviveProgress ?? 0) * 100);
-          const rk = `ally|${allyDowned.id}|${secs}|${revPct}`;
+          const rk = `ally|${allyDowned.id}|${secs}|${revPct}|${grabKeyLabel}`;
           if (rk !== this.lastReviveKey) {
             this.lastReviveKey = rk;
             this.reviveBannerEl.textContent =
               revPct > 0
                 ? `💚 Đang hồi sinh ${allyDowned.name} (${revPct}%)!`
-                : `💚 Giữ K / Chuột phải cứu ${allyDowned.name}! (${secs}s)`;
+                : `💚 Giữ ${grabKeyLabel} / Chuột phải cứu ${allyDowned.name}! (${secs}s)`;
             this.reviveBannerEl.classList.remove('ap-hidden');
           }
         } else if (this.lastReviveKey !== '') {
@@ -2764,9 +2895,11 @@ export class UIManager {
       this.feedStackEl.lastElementChild?.remove();
     }
 
-    window.setTimeout(() => {
+    const tid = window.setTimeout(() => {
+      this.ephemeralTimers.delete(tid);
       item.remove();
     }, 3400);
+    this.ephemeralTimers.add(tid);
   }
 
   showErrorToast(message: string): void {
@@ -2813,8 +2946,88 @@ export class UIManager {
   syncProgression(state: ProgressionState): void {
     this.progression = state;
     if (this.menuRewardsBtn) {
-      this.menuRewardsBtn.textContent = `🎰 ${state.starCoins}⭐`;
+      this.menuRewardsBtn.textContent = `🎁 ${state.starCoins}⭐`;
     }
+  }
+
+  syncSnowfallButton(enabled: boolean): void {
+    this.snowfallEnabled = enabled;
+    if (this.menuSnowBtn) {
+      this.menuSnowBtn.textContent = enabled ? '❄️' : '🌨️';
+      this.menuSnowBtn.classList.toggle('is-active', enabled);
+      this.menuSnowBtn.title = enabled ? 'Tuyết rơi: BẬT' : 'Tuyết rơi: TẮT';
+    }
+  }
+
+  private buildPhotoModeBar(): HTMLElement {
+    const photoBar = document.createElement('div');
+    photoBar.className = 'ap-photo-bar ap-hidden';
+    const photoGuide = document.createElement('span');
+    photoGuide.className = 'ap-photo-guide';
+    photoGuide.textContent = '📸 Chế Độ Chụp Ảnh · Kéo xoay · Cuộn zoom';
+    const snapBtn = document.createElement('button');
+    snapBtn.type = 'button';
+    snapBtn.className = 'ap-btn ap-btn-green ap-btn-xs';
+    snapBtn.textContent = '📸 Chụp Polaroid';
+    snapBtn.addEventListener('click', () => {
+      snapBtn.blur();
+      this.callbacks.onSnapPhoto?.();
+    });
+    const zoomOutBtn = document.createElement('button');
+    zoomOutBtn.type = 'button';
+    zoomOutBtn.className = 'ap-btn ap-btn-xs';
+    zoomOutBtn.textContent = '🔍-';
+    zoomOutBtn.title = 'Thu nhỏ (Zoom out)';
+    zoomOutBtn.addEventListener('click', () => {
+      zoomOutBtn.blur();
+      this.callbacks.onAdjustPhotoZoom?.(2.0);
+    });
+    const zoomInBtn = document.createElement('button');
+    zoomInBtn.type = 'button';
+    zoomInBtn.className = 'ap-btn ap-btn-xs';
+    zoomInBtn.textContent = '🔍+';
+    zoomInBtn.title = 'Phóng to (Zoom in)';
+    zoomInBtn.addEventListener('click', () => {
+      zoomInBtn.blur();
+      this.callbacks.onAdjustPhotoZoom?.(-2.0);
+    });
+    const exitPhotoBtn = document.createElement('button');
+    exitPhotoBtn.type = 'button';
+    exitPhotoBtn.className = 'ap-btn ap-btn-red ap-btn-xs';
+    exitPhotoBtn.textContent = '↩️ Thoát (P)';
+    exitPhotoBtn.addEventListener('click', () => {
+      exitPhotoBtn.blur();
+      this.callbacks.onTogglePhotoMode?.();
+    });
+    photoBar.append(photoGuide, snapBtn, zoomOutBtn, zoomInBtn, exitPhotoBtn);
+    return photoBar;
+  }
+
+  showPhotoModeBar(active: boolean): void {
+    this.photoModeActive = active;
+    if (active && (!this.photoBarEl || !this.photoBarEl.isConnected)) {
+      this.photoBarEl = this.buildPhotoModeBar();
+      this.root.appendChild(this.photoBarEl);
+    }
+    if (this.photoBarEl) {
+      this.photoBarEl.classList.toggle('ap-hidden', !active);
+    }
+    if (this.hudPhotoBtn) {
+      this.hudPhotoBtn.classList.toggle('is-active', active);
+    }
+    if (this.hudTopEl) {
+      this.hudTopEl.classList.toggle('ap-hidden', active);
+    }
+    if (this.bottomLeftEl) {
+      this.bottomLeftEl.classList.toggle('ap-hidden', active);
+    }
+    if (this.controlHintEl) {
+      this.controlHintEl.classList.toggle('ap-hidden', active);
+    }
+    if (this.lobbyPlazaBarEl) {
+      this.lobbyPlazaBarEl.classList.toggle('ap-hidden', active);
+    }
+    this.syncTouchOverlayVisibility();
   }
 
   showReplayBanner(visible: boolean, speed = 0.45): void {
@@ -2871,6 +3084,10 @@ export class UIManager {
   }
 
   dispose(): void {
+    for (const tid of this.ephemeralTimers) {
+      window.clearTimeout(tid);
+    }
+    this.ephemeralTimers.clear();
     this.closeModal();
     this.clearMatchRefs();
     this.root.innerHTML = '';
@@ -2964,12 +3181,18 @@ export class UIManager {
       barActs.appendChild(leaveBtn);
 
       bar.append(info, barActs);
+      this.lobbyPlazaBarEl = bar;
+      bar.classList.toggle('ap-hidden', this.photoModeActive);
       const plazaHud = this.buildPlazaHud();
-      overlay.append(bar, plazaHud);
+      const photoBar = this.buildPhotoModeBar();
+      photoBar.classList.toggle('ap-hidden', !this.photoModeActive);
+      this.photoBarEl = photoBar;
+      overlay.append(bar, plazaHud, photoBar);
       this.screenEl.appendChild(overlay);
       return;
     }
 
+    this.lobbyPlazaBarEl = null;
     overlay.className = 'ap-lobby-screen';
 
     const panel = document.createElement('div');
@@ -3120,10 +3343,14 @@ export class UIManager {
     // Roster 6 slots + Quick Sticker Chat
     const rosterCol = document.createElement('div');
     rosterCol.className = 'ap-lobby-roster-col';
+    const botSlots = Math.min(
+      lobby.settings.botCount,
+      Math.max(0, lobby.maxFighters - activePlayers.length)
+    );
     const rosterTitle = document.createElement('div');
     rosterTitle.className = 'ap-section-title';
     const rosterHeading = document.createElement('span');
-    rosterHeading.textContent = `👥 Đấu thủ (${activePlayers.length + lobby.settings.botCount}/${lobby.maxFighters})`;
+    rosterHeading.textContent = `👥 Đấu thủ (${activePlayers.length + botSlots}/${lobby.maxFighters})`;
     rosterTitle.appendChild(rosterHeading);
     if (queuePlayers.length > 0) {
       const specChip = document.createElement('span');
@@ -3132,8 +3359,10 @@ export class UIManager {
       rosterTitle.appendChild(specChip);
     }
 
+    const isDenseLobby =
+      lobby.players.length > 5 || activePlayers.length + botSlots > 6;
     const rosterGrid = document.createElement('div');
-    rosterGrid.className = 'ap-roster-grid';
+    rosterGrid.className = `ap-roster-grid ap-lobby-players${isDenseLobby ? ' is-dense-10' : ''}`;
 
     for (const p of activePlayers.slice(0, lobby.maxFighters)) {
       const meta = ANIMALS[p.animal];
@@ -3189,10 +3418,6 @@ export class UIManager {
       rosterGrid.appendChild(card);
     }
 
-    const botSlots = Math.min(
-      lobby.settings.botCount,
-      Math.max(0, lobby.maxFighters - activePlayers.length)
-    );
     for (let i = 0; i < botSlots; i += 1) {
       const card = document.createElement('div');
       card.className = 'ap-slot-card is-bot';
@@ -3291,20 +3516,7 @@ export class UIManager {
     const miniGrid = document.createElement('div');
     miniGrid.className = 'ap-animal-grid';
     for (const id of ANIMAL_IDS) {
-      const meta = ANIMALS[id];
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `ap-animal-card${id === localAnimal ? ' is-selected' : ''}`;
-      const swatch = document.createElement('span');
-      swatch.className = 'ap-animal-swatch';
-      swatch.style.background = meta.primaryColor;
-      const emoji = document.createElement('span');
-      emoji.className = 'ap-animal-emoji';
-      emoji.textContent = meta.emoji;
-      const label = document.createElement('span');
-      label.className = 'ap-animal-name';
-      label.textContent = meta.name;
-      btn.append(swatch, emoji, label);
+      const btn = this.makeAnimalCardElement(id, id === localAnimal);
       btn.addEventListener('click', () => {
         this.selectedAnimal = id;
         this.callbacks.onLobbySelectAnimal(id);
@@ -3456,9 +3668,9 @@ export class UIManager {
       const botLabel = document.createElement('span');
       botLabel.className = 'ap-label';
       botLabel.textContent = 'Bot AI lấp chỗ';
-      const maxBotsAllowed = Math.max(0, lobby.maxFighters - lobby.players.length);
+      const maxBotsAllowed = Math.max(0, lobby.maxFighters - activePlayers.length);
       const botPills = this.makePillSelector<number>(
-        [0, 1, 2, 3, 4, 5].map((n) => ({
+        [0, 1, 2, 3, 5, 7, 9].map((n) => ({
           value: n,
           label: `${n}`,
           disabled: n > maxBotsAllowed,
@@ -3774,6 +3986,19 @@ export class UIManager {
       }
       this.matchEndEl.appendChild(statsStrip);
     }
+
+    const rank = getRankInfo(this.progression.xp);
+    const rankCard = document.createElement('div');
+    rankCard.className = 'ap-podium-rank-card';
+    const pct = Math.min(100, Math.max(0, Math.round(rank.progressRatio * 100)));
+    rankCard.innerHTML = `
+      <div class="ap-rank-head">
+        <span>${rank.tierEmoji} Cấp ${rank.level} · ${this.escapeHtml(rank.tierName)}</span>
+        <span>${rank.currentXp}/${rank.nextLevelXp} XP · ⭐ ${this.progression.starCoins}</span>
+      </div>
+      <div class="ap-rank-track"><div class="ap-rank-fill" style="width:${pct}%"></div></div>
+    `;
+    this.matchEndEl.appendChild(rankCard);
 
     const polaroidBox = document.createElement('div');
     polaroidBox.className = 'ap-polaroid-box';
@@ -4224,34 +4449,134 @@ export class UIManager {
 
   private openRewardsModal(onClose?: () => void): void {
     let lastRoll: CapsuleRollResult | null = null;
-    this.openModal('🎰 Quà, Vệt Chạy, Danh Hiệu & Thành Tựu', (body) => {
+    let lastGift: GiftBoxRewardResult | null = null;
+    this.openModal('🎁 Nhiệm Vụ, Hồ Sơ & Quà Giáng Sinh', (body) => {
       const renderContent = (): void => {
         body.innerHTML = '';
         const state = this.progression;
         const { unlockAll } = this.profileSummary;
+        const rank = getRankInfo(state.xp);
+        const rankPct = Math.min(100, Math.max(0, Math.round(rank.progressRatio * 100)));
 
-        // 1. Star Coins + Prize Capsule
+        // 0. Rank Level, Tier & Career Profile Card
+        const rankCard = document.createElement('div');
+        rankCard.className = 'ap-modal-subcard ap-rank-hero-card';
+        const favEntry = Object.entries(state.career?.animalPlayCounts ?? {}).sort(
+          (a, b) => (b[1] ?? 0) - (a[1] ?? 0)
+        )[0];
+        const favAnimal =
+          (favEntry ? ANIMALS[favEntry[0] as AnimalId] : undefined) ?? ANIMALS[this.selectedAnimal];
+        const matches = state.totals.matches;
+        const winRate = matches > 0 ? Math.round((state.totals.wins / matches) * 100) : 0;
+
+        rankCard.innerHTML = `
+          <div class="ap-rank-top-row">
+            <div class="ap-rank-tier-pill">${rank.tierEmoji} Cấp ${rank.level} · ${this.escapeHtml(rank.tierName)}</div>
+            <div class="ap-coin-pill">⭐ ${state.starCoins} Xu Sao</div>
+          </div>
+          <div class="ap-rank-xp-meta">
+            <span>Tổng XP: ${rank.totalXp}</span>
+            <span>${rank.currentXp}/${rank.nextLevelXp} XP tới cấp ${rank.level + 1}</span>
+          </div>
+          <div class="ap-rank-track"><div class="ap-rank-fill" style="width:${rankPct}%"></div></div>
+          <div class="ap-career-grid">
+            <div class="ap-career-stat"><strong>${matches}</strong><span>Trận</span></div>
+            <div class="ap-career-stat"><strong>${winRate}%</strong><span>Tỉ lệ thắng</span></div>
+            <div class="ap-career-stat"><strong>${state.totals.kos}</strong><span>Hạ gục KO</span></div>
+            <div class="ap-career-stat"><strong>${favAnimal.emoji} ${this.escapeHtml(favAnimal.name)}</strong><span>Thú cưng</span></div>
+            <div class="ap-career-stat"><strong>${state.career?.cratesBroken ?? 0}</strong><span>Hộp quà đập</span></div>
+            <div class="ap-career-stat"><strong>${state.career?.bossesDefeated ?? 0}</strong><span>Boss đã hạ</span></div>
+            <div class="ap-career-stat"><strong>x${state.career?.highestCombo ?? 0}</strong><span>Combo max</span></div>
+          </div>
+        `;
+        body.appendChild(rankCard);
+
+        // 1. Daily Christmas Quests (3)
+        if (state.dailyQuests && state.dailyQuests.length > 0) {
+          const questTitle = document.createElement('div');
+          questTitle.className = 'ap-modal-sec-title';
+          questTitle.textContent = '🎄 Nhiệm Vụ Giáng Sinh Hôm Nay';
+          const questList = document.createElement('div');
+          questList.className = 'ap-quest-list';
+          for (const q of state.dailyQuests) {
+            const pct = Math.min(100, Math.max(0, Math.round((q.progress / Math.max(1, q.target)) * 100)));
+            const ready = !q.claimed && q.progress >= q.target;
+            const row = document.createElement('div');
+            row.className = `ap-quest-row${q.claimed ? ' is-claimed' : ready ? ' is-ready' : ''}`;
+
+            const info = document.createElement('div');
+            info.className = 'ap-quest-info';
+            info.innerHTML = `
+              <div class="ap-quest-head">
+                <span>${q.emoji} ${this.escapeHtml(q.title)}</span>
+                <span class="ap-quest-prog">${Math.min(q.progress, q.target)}/${q.target}</span>
+              </div>
+              <div class="ap-quest-track"><div class="ap-quest-fill" style="width:${pct}%"></div></div>
+              <div class="ap-quest-reward">Thưởng: +${q.rewardCoins} ⭐ · +${q.rewardXp} XP</div>
+            `;
+
+            const claimBtn = document.createElement('button');
+            claimBtn.type = 'button';
+            claimBtn.className = `ap-btn ap-btn-xs ${q.claimed ? '' : ready ? 'ap-btn-green' : 'ap-btn-yellow'}`;
+            claimBtn.textContent = q.claimed ? '✅ Đã nhận' : ready ? '🎁 Nhận quà' : 'Chưa xong';
+            claimBtn.disabled = !ready;
+            claimBtn.addEventListener('click', () => {
+              if (claimBtn.disabled || !this.callbacks.onClaimDailyQuest) return;
+              claimBtn.disabled = true;
+              const claimRes = this.callbacks.onClaimDailyQuest(q.id);
+              this.progression = claimRes.state;
+              this.syncProgression(claimRes.state);
+              renderContent();
+            });
+
+            row.append(info, claimBtn);
+            questList.appendChild(row);
+          }
+          body.append(questTitle, questList);
+        }
+
+        // 2. Christmas Gift Box + Prize Capsule
         const gachaCard = document.createElement('div');
         gachaCard.className = 'ap-modal-subcard ap-gacha-box';
-        const coinPill = document.createElement('div');
-        coinPill.className = 'ap-coin-pill';
-        coinPill.textContent = `⭐ ${state.starCoins} Xu Sao`;
+
+        const giftBtn = document.createElement('button');
+        giftBtn.type = 'button';
+        giftBtn.className = 'ap-btn ap-btn-red ap-btn-sm';
+        giftBtn.textContent = `🎁 Mở Hộp Quà Noel · ${CAPSULE_COST} ⭐`;
+        giftBtn.disabled = state.starCoins < CAPSULE_COST;
+        giftBtn.addEventListener('click', () => {
+          if (!this.callbacks.onOpenGiftBox) return;
+          lastRoll = null;
+          lastGift = this.callbacks.onOpenGiftBox(CAPSULE_COST);
+          this.progression = lastGift.state;
+          this.syncProgression(lastGift.state);
+          renderContent();
+        });
 
         const rollBtn = document.createElement('button');
         rollBtn.type = 'button';
         rollBtn.className = 'ap-btn ap-btn-green ap-btn-sm';
-        rollBtn.textContent = `🎁 Quay Quà · ${CAPSULE_COST} ⭐`;
+        rollBtn.textContent = `🎰 Quay Quà · ${CAPSULE_COST} ⭐`;
         rollBtn.disabled = state.starCoins < CAPSULE_COST;
         rollBtn.addEventListener('click', () => {
           if (!this.callbacks.onRollCapsule) return;
+          lastGift = null;
           lastRoll = this.callbacks.onRollCapsule();
           this.progression = lastRoll.state;
           this.syncProgression(lastRoll.state);
           renderContent();
         });
-        gachaCard.append(coinPill, rollBtn);
+        gachaCard.append(giftBtn, rollBtn);
 
-        if (lastRoll && lastRoll.ok) {
+        if (lastGift && lastGift.ok) {
+          const reveal = document.createElement('div');
+          reveal.className = 'ap-gacha-reveal';
+          reveal.textContent =
+            lastGift.kind === 'coins'
+              ? `🎄 BÙM! Nhận ${lastGift.emoji} ${lastGift.label}`
+              : `🎉 Mở Hộp Quà Noel nhận mới: ${lastGift.emoji} ${lastGift.label}!`;
+          gachaCard.appendChild(reveal);
+        } else if (lastRoll && lastRoll.ok) {
           const reveal = document.createElement('div');
           reveal.className = 'ap-gacha-reveal';
           reveal.textContent = lastRoll.isDuplicate
@@ -4457,6 +4782,46 @@ export class UIManager {
         }
         body.innerHTML = '';
 
+        // Ergonomic Preset Switcher (Office vs Classic) + Mouse Cheat-Sheet
+        const presetWrap = document.createElement('div');
+        presetWrap.className = 'ap-preset-bar';
+        const officeBtn = document.createElement('button');
+        officeBtn.type = 'button';
+        officeBtn.className = `ap-btn ap-btn-sm ap-preset-btn${this.controlPreset === 'office' ? ' is-active' : ''}`;
+        officeBtn.textContent = '🖱️ Dân Văn Phòng (WASD + Chuột — Dễ nhất)';
+        officeBtn.addEventListener('click', () => {
+          cleanupCapture();
+          this.controlPreset = 'office';
+          const next = this.callbacks.onSelectControlPreset?.('office');
+          if (next) {
+            draft = { ...next };
+            this.keybinds = { ...next };
+          }
+          this.syncMatchControlsText();
+          renderKeys();
+        });
+
+        const classicBtn = document.createElement('button');
+        classicBtn.type = 'button';
+        classicBtn.className = `ap-btn ap-btn-sm ap-preset-btn${this.controlPreset === 'classic' ? ' is-active' : ''}`;
+        classicBtn.textContent = '⌨️ Cổ Điển (2 Tay — WASD + J/K/L)';
+        classicBtn.addEventListener('click', () => {
+          cleanupCapture();
+          this.controlPreset = 'classic';
+          const next = this.callbacks.onSelectControlPreset?.('classic');
+          if (next) {
+            draft = { ...next };
+            this.keybinds = { ...next };
+          }
+          this.syncMatchControlsText();
+          renderKeys();
+        });
+        presetWrap.append(officeBtn, classicBtn);
+
+        const mouseBadge = document.createElement('div');
+        mouseBadge.className = 'ap-mouse-summary-card';
+        mouseBadge.innerHTML = `<span style="white-space:nowrap">🖱️ <strong>Trái</strong>: Đấm/Gồng</span> · <span style="white-space:nowrap">🖱️ <strong>Phải</strong> / <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.grab))}</span>: Ôm &amp; Nhặt</span> · <span style="white-space:nowrap">🖱️ <strong>Giữa</strong> / <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.dropkick))}</span>: Đá Bay</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.jump))}</span>: Nhảy</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.dodge))}</span>: Né</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.guard))}</span>: Đỡ</span> · <span style="white-space:nowrap"><span class="ap-kbd">X</span>: Chiêu Cuối</span>`;
+
         const grid = document.createElement('div');
         grid.className = 'ap-keybind-grid';
         for (const f of fields) {
@@ -4483,6 +4848,7 @@ export class UIManager {
                 draft = { ...draft, [f.key]: e.code };
                 this.keybinds = { ...draft };
                 this.callbacks.onSaveKeybinds?.(draft);
+                this.syncMatchControlsText();
               }
               cleanupCapture();
               renderKeys();
@@ -4502,16 +4868,18 @@ export class UIManager {
         const resetBtn = document.createElement('button');
         resetBtn.type = 'button';
         resetBtn.className = 'ap-btn ap-btn-yellow ap-btn-sm';
-        resetBtn.textContent = '↺ Khôi phục mặc định';
+        resetBtn.textContent = '↺ Khôi phục mặc định (Dân Văn Phòng)';
         resetBtn.addEventListener('click', () => {
           cleanupCapture();
+          this.controlPreset = 'office';
           const def = this.callbacks.onResetKeybinds?.() ?? { ...DEFAULT_KEYBINDS };
           draft = { ...def };
           this.keybinds = { ...def };
+          this.syncMatchControlsText();
           renderKeys();
         });
 
-        body.append(grid, note, resetBtn);
+        body.append(presetWrap, mouseBadge, grid, note, resetBtn);
       };
       renderKeys();
     }, cleanupCapture);
@@ -4766,6 +5134,30 @@ export class UIManager {
     });
   }
 
+  private buildMatchControlsHtml(): string {
+    const k = this.keybinds;
+    const mv = `${this.escapeHtml(this.formatKeyCode(k.moveUp))}${this.escapeHtml(this.formatKeyCode(k.moveLeft))}${this.escapeHtml(this.formatKeyCode(k.moveDown))}${this.escapeHtml(this.formatKeyCode(k.moveRight))}`;
+    return `<span class="ap-kbd">${mv}</span> Chạy · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.jump))}</span> Nhảy · <span class="ap-kbd">🖱️ Trái</span>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.punch))}</span> Đấm · <span class="ap-kbd">🖱️ Phải</span>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.grab))}</span> Ôm/Nhặt · <span class="ap-kbd">🖱️ Giữa</span>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.dropkick))}</span> Đá bay · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.headbutt))}</span> Húc · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.dodge))}</span> Né · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.guard))}</span> Đỡ · <span class="ap-kbd">X</span> Chiêu cuối`;
+  }
+
+  private buildFirstHintHtml(): string {
+    const k = this.keybinds;
+    const mv = `${this.escapeHtml(this.formatKeyCode(k.moveUp))}${this.escapeHtml(this.formatKeyCode(k.moveLeft))}${this.escapeHtml(this.formatKeyCode(k.moveDown))}${this.escapeHtml(this.formatKeyCode(k.moveRight))}`;
+    return `💡 <span class="ap-kbd">${mv}</span> Chạy · <span class="ap-kbd">🖱️ Trái</span> Đấm · <span class="ap-kbd">🖱️ Phải</span>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.grab))}</span> Ôm/Nhặt · <span class="ap-kbd">🖱️ Giữa</span>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.dropkick))}</span> Đá · <span class="ap-kbd">X</span> Chiêu cuối · <span class="ap-kbd">P</span> Chụp ảnh!`;
+  }
+
+  private syncMatchControlsText(): void {
+    if (this.controlsTextEl) {
+      this.controlsTextEl.innerHTML = this.buildMatchControlsHtml();
+    }
+    if (this.controlHintEl) {
+      const span = this.controlHintEl.querySelector('span');
+      if (span) {
+        span.innerHTML = this.buildFirstHintHtml();
+      }
+    }
+  }
+
   private formatKeyCode(code: string): string {
     if (code.startsWith('Key')) return code.slice(3);
     if (code.startsWith('Digit')) return code.slice(5);
@@ -4824,6 +5216,39 @@ export class UIManager {
     return strip;
   }
 
+  private makeAnimalCardElement(id: AnimalId, selected: boolean): HTMLButtonElement {
+    const meta = ANIMALS[id];
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `ap-animal-card${selected ? ' is-selected' : ''}`;
+    btn.dataset.animal = id;
+    btn.title = HD_SCULPTED_ANIMALS.has(id)
+      ? `${meta.name} (3D điêu khắc HD) — ${meta.tagline}`
+      : `${meta.name} — ${meta.tagline}`;
+
+    const swatch = document.createElement('span');
+    swatch.className = 'ap-animal-swatch';
+    swatch.style.background = meta.primaryColor;
+
+    if (HD_SCULPTED_ANIMALS.has(id)) {
+      const hdBadge = document.createElement('span');
+      hdBadge.className = 'ap-animal-hd';
+      hdBadge.textContent = '3D';
+      btn.appendChild(hdBadge);
+    }
+
+    const emoji = document.createElement('span');
+    emoji.className = 'ap-animal-emoji';
+    emoji.textContent = meta.emoji;
+
+    const name = document.createElement('span');
+    name.className = 'ap-animal-name';
+    name.textContent = meta.name;
+
+    btn.append(swatch, emoji, name);
+    return btn;
+  }
+
   private makeLoadoutSelector(
     current: AccessoryLoadout,
     onChange: (next: AccessoryLoadout) => void,
@@ -4835,11 +5260,14 @@ export class UIManager {
     const buttons: Array<{ id: AccessoryId; btn: HTMLButtonElement }> = [];
     const { wins, kos, unlockAll } = this.profileSummary;
 
+    const isHeadAcc = (id: AccessoryId): boolean =>
+      id === 'beanie' || id === 'crown' || id === 'santa_hat' || id === 'reindeer_antlers';
+
     const isBtnActive = (id: AccessoryId, loadout: AccessoryLoadout): boolean => {
       if (id === 'none') {
         return loadout.head === 'none' && loadout.eyes === 'none' && loadout.back === 'none';
       }
-      if (id === 'beanie' || id === 'crown') return loadout.head === id;
+      if (isHeadAcc(id)) return loadout.head === id;
       if (id === 'goggles' || id === 'sunglasses') return loadout.eyes === id;
       return loadout.back === id;
     };
@@ -4865,7 +5293,7 @@ export class UIManager {
         }
         if (id === 'none') {
           active = { ...DEFAULT_LOADOUT };
-        } else if (id === 'beanie' || id === 'crown') {
+        } else if (id === 'beanie' || id === 'crown' || id === 'santa_hat' || id === 'reindeer_antlers') {
           active = { ...active, head: active.head === id ? 'none' : id };
         } else if (id === 'goggles' || id === 'sunglasses') {
           active = { ...active, eyes: active.eyes === id ? 'none' : id };
@@ -4874,6 +5302,9 @@ export class UIManager {
         }
         syncBtns();
         onChange({ ...active });
+        if ((id === 'santa_hat' || id === 'reindeer_antlers') && active.head === id) {
+          SoundManager.playFestiveChimeActive();
+        }
       });
       buttons.push({ id, btn });
       group.appendChild(btn);
@@ -5053,7 +5484,8 @@ export class UIManager {
       this.screenMode === 'match' &&
       this.touchEnabled &&
       !this.renderedMatchEndPhase &&
-      !this.soloPaused;
+      !this.soloPaused &&
+      !this.photoModeActive;
     if (this.matchScreenEl) {
       this.matchScreenEl.classList.toggle('is-touch-active', show);
     }
@@ -5187,11 +5619,13 @@ export class UIManager {
     } catch {
       this.showInfoToast(text);
     }
-    window.setTimeout(() => {
+    const tid = window.setTimeout(() => {
+      this.ephemeralTimers.delete(tid);
       if (button.isConnected) {
         button.textContent = original;
       }
     }, 1500);
+    this.ephemeralTimers.add(tid);
   }
 
   private pushGlobalToast(message: string, isError: boolean): void {
@@ -5199,9 +5633,11 @@ export class UIManager {
     el.className = `ap-global-toast ${isError ? 'is-error' : 'is-info'}`;
     el.textContent = message;
     this.globalToastsEl.appendChild(el);
-    window.setTimeout(() => {
+    const tid = window.setTimeout(() => {
+      this.ephemeralTimers.delete(tid);
       el.remove();
     }, 3200);
+    this.ephemeralTimers.add(tid);
   }
 
   private getCleanName(): string {
@@ -5241,15 +5677,78 @@ export class UIManager {
     }, 1600);
   }
 
+  private triggerMatchIntroBanner(snapshot: GameSnapshot): void {
+    if (!this.matchIntroEl) return;
+    if (this.matchIntroTimerId !== null) {
+      window.clearTimeout(this.matchIntroTimerId);
+      this.matchIntroTimerId = null;
+    }
+    const mapMeta = MAPS[snapshot.map];
+    const mapEmoji = MAP_EMOJI[snapshot.map] ?? '🗺️';
+    const mapName = mapMeta?.name ?? snapshot.map;
+    const hazardDesc = mapMeta?.hazardLabel ?? 'Đấu trường 3D hỗn chiến!';
+    const chips =
+      snapshot.fighters
+        .slice(0, 6)
+        .map(
+          (f) =>
+            `<span class="ap-intro-chip">${ANIMALS[f.animal].emoji} ${this.escapeHtml(f.name)}</span>`
+        )
+        .join('') +
+      (snapshot.fighters.length > 6
+        ? `<span class="ap-intro-chip">+${snapshot.fighters.length - 6} thú nữa!</span>`
+        : '');
+    this.matchIntroEl.innerHTML = `
+      <div class="ap-intro-title">${mapEmoji} ${this.escapeHtml(mapName)}</div>
+      <div class="ap-intro-sub">${this.escapeHtml(hazardDesc)}</div>
+      <div class="ap-intro-fighters">${chips}</div>
+    `;
+    this.matchIntroEl.classList.remove('ap-hidden', 'is-active');
+    void this.matchIntroEl.offsetWidth;
+    this.matchIntroEl.classList.add('is-active');
+    this.matchIntroTimerId = window.setTimeout(() => {
+      this.matchIntroTimerId = null;
+      if (this.matchIntroEl) {
+        this.matchIntroEl.classList.remove('is-active');
+        this.matchIntroEl.classList.add('ap-hidden');
+      }
+    }, 2100);
+  }
+
+  private readStorageFlag(key: string): string | null {
+    try {
+      return window.localStorage?.getItem(key) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  private writeStorageFlag(key: string, value: string): void {
+    try {
+      window.localStorage?.setItem(key, value);
+    } catch {
+      // ignore storage errors
+    }
+  }
+
   private clearMatchRefs(): void {
     if (this.broadcastTimerId !== null) {
       window.clearTimeout(this.broadcastTimerId);
       this.broadcastTimerId = null;
     }
+    if (this.matchIntroTimerId !== null) {
+      window.clearTimeout(this.matchIntroTimerId);
+      this.matchIntroTimerId = null;
+    }
+    if (this.controlHintTimerId !== null) {
+      window.clearTimeout(this.controlHintTimerId);
+      this.controlHintTimerId = null;
+    }
     this.menuRoomCodeInput = null;
     this.menuRewardsBtn = null;
     this.menuMuteBtn = null;
     this.menuBgmBtn = null;
+    this.menuSnowBtn = null;
     this.menuQualityBtn = null;
     this.menuTaglineEl = null;
     this.menuGlbResetBtn = null;
@@ -5333,6 +5832,18 @@ export class UIManager {
     this.hudBgmBtn = null;
     this.hudQualityBtn = null;
     this.hudTouchBtn = null;
+    this.hudPhotoBtn = null;
+    this.hudTopEl = null;
+    this.bottomLeftEl = null;
+    if (this.photoBarEl && this.photoBarEl.parentElement === this.root) {
+      this.photoBarEl.remove();
+    }
+    this.photoBarEl = null;
+    this.lobbyPlazaBarEl = null;
+    this.matchIntroEl = null;
+    this.lastIntroRoundKey = '';
+    this.controlHintEl = null;
+    this.photoModeActive = false;
     this.perfBadgeEl = null;
     this.controlsTextEl = null;
     this.controlsToggleBtn = null;
@@ -5358,6 +5869,7 @@ export class UIManager {
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 }

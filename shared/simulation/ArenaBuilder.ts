@@ -86,6 +86,16 @@ export interface ArenaHandle {
     minZ?: number;
     maxZ?: number;
   } | null;
+  getConveyorZones?(): Array<{
+    beltDir: number;
+    beltSpeed: number;
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+    axis: 'x' | 'z';
+  }>;
+  consumeSleighDrop?(): boolean;
   getBlackholeState?(): { phase: 'calm' | 'warning' | 'sucking'; pullStrength: number } | null;
   getFighterHazardForces?(fighters: ArenaHazardFighterInput[]): ArenaHazardForce[];
   consumeHazardEvents?(): ArenaHazardEvent[];
@@ -2121,6 +2131,191 @@ export function buildArena(
     };
   }
 
+  if (mapId === 'north_pole') {
+    // Courtyard floor: x in [-11.5, 11.5], z in [-8.8, 8.8], top y = 0
+    arenaBodies.push(createStaticBox(world, arenaMaterial, 23.0, 1.4, 17.6, 0, -0.7, 0));
+    // Central raised Hearth Stone Plinth: r = 2.85, top strictly at y = 0.25
+    arenaBodies.push(createStaticCylinder(world, arenaMaterial, 0, -0.175, 0, 2.85, 0.85, 16));
+    // Solid Hearth Firebox / Tree trunk pillar at center: r = 0.72 up to y = 3.5
+    arenaBodies.push(createStaticCylinder(world, arenaMaterial, 0, 1.75, 0, 0.72, 3.5, 12));
+
+    let time = 0;
+    let beltOffset = 0;
+    let beltDir = 1;
+    let beltSwitchClock = 0;
+    const hearthRadius = 5.4;
+    let blizzardClock = 0;
+    let blizzardActive = false;
+    let blizzardTimer = 0;
+    let sleighClock = 0;
+    let sleighActive = false;
+    let sleighX = -18;
+    const sleighZ = 0;
+    let sleighMidDropped = false;
+    let pendingSleighDrop = false;
+    let warning: string | null = null;
+
+    const northPoleConveyors: Array<{
+      beltDir: number;
+      beltSpeed: number;
+      minX: number;
+      maxX: number;
+      minZ: number;
+      maxZ: number;
+      axis: 'x' | 'z';
+    }> = [
+      {
+        beltDir: -beltDir,
+        beltSpeed: 3.4,
+        minX: -9.5,
+        maxX: 9.5,
+        minZ: -7.6,
+        maxZ: -5.0,
+        axis: 'x',
+      },
+      {
+        beltDir: beltDir,
+        beltSpeed: 3.4,
+        minX: -9.5,
+        maxX: 9.5,
+        minZ: 5.0,
+        maxZ: 7.6,
+        axis: 'x',
+      },
+    ];
+
+    const getSurfaceY = (x: number, z: number): number | null => {
+      if (Math.hypot(x, z) <= 2.85) return 0.25;
+      if (Math.abs(x) <= 11.5 && Math.abs(z) <= 8.8) return 0.0;
+      return null;
+    };
+
+    const isOverSafeGround = (x: number, z: number, margin = 0): boolean =>
+      isPointInBox2D(x, z, 0, 0, 11.5, 8.8, margin);
+
+    const getSafeDropPoint = (rng: () => number = Math.random) => {
+      let x = (rng() * 2 - 1) * 8.5;
+      let z = (rng() * 2 - 1) * 6.5;
+      const r = Math.hypot(x, z);
+      if (r < 1.35) {
+        const ang = rng() * Math.PI * 2;
+        x = Math.cos(ang) * 2.1;
+        z = Math.sin(ang) * 2.1;
+      }
+      return {
+        x,
+        y: Math.hypot(x, z) <= 2.85 ? 0.25 : 0,
+        z,
+      };
+    };
+
+    return {
+      map: mapId,
+      arenaMaterial,
+      arenaBodies,
+      isOverSafeGround,
+      getSafeDropPoint,
+      getSurfaceY,
+      getKothCenter: () => ({ x: 0, y: 0.25, z: 0 }),
+      getInitialMapProps: (): MapPropSnapshot[] => [
+        { id: 'pad_np_l', kind: 'jump_pad', x: -8.5, y: 0, z: 0, rotY: 0, cooldown: 0, activeTimer: 0 },
+        { id: 'pad_np_r', kind: 'jump_pad', x: 8.5, y: 0, z: 0, rotY: 0, cooldown: 0, activeTimer: 0 },
+      ],
+      updateHazard(dt: number, _roundTimer: number, suddenDeath: boolean) {
+        time += dt;
+
+        beltSwitchClock += dt;
+        const switchPeriod = suddenDeath ? 9.5 : 14.0;
+        if (beltSwitchClock >= switchPeriod) {
+          beltSwitchClock = 0;
+          beltDir = -beltDir;
+        }
+        const beltRate = suddenDeath ? 3.2 : 2.3;
+        beltOffset += beltDir * beltRate * dt;
+
+        if (blizzardActive) {
+          blizzardTimer -= dt;
+          if (blizzardTimer <= 0) {
+            blizzardActive = false;
+            blizzardTimer = 0;
+            warning = sleighActive ? '🛷 Ông Già Noel sắp thả quà!' : null;
+          }
+        } else {
+          blizzardClock += dt;
+          const blizPeriod = suddenDeath ? 12.0 : 18.0;
+          if (blizzardClock >= blizPeriod) {
+            blizzardClock = 0;
+            blizzardActive = true;
+            blizzardTimer = 8.0;
+            warning = '❄️ Bão tuyết Bắc Cực! Lại gần Lò Sưởi giữa làng!';
+          }
+        }
+
+        if (sleighActive) {
+          sleighX += (36 / 4.2) * dt;
+          if (!sleighMidDropped && sleighX >= 0) {
+            sleighMidDropped = true;
+            pendingSleighDrop = true;
+          }
+          if (sleighX >= 18) {
+            sleighActive = false;
+            sleighX = -18;
+            if (!blizzardActive) warning = null;
+          }
+        } else {
+          sleighClock += dt;
+          const sleighPeriod = suddenDeath ? 10.5 : 14.0;
+          if (sleighClock >= sleighPeriod) {
+            sleighClock = 0;
+            sleighActive = true;
+            sleighX = -18;
+            sleighMidDropped = false;
+            if (!blizzardActive) {
+              warning = '🛷 Ông Già Noel đang bay tới thả quà!';
+            }
+          }
+        }
+      },
+      getHazardSnapshot(): HazardSnapshot {
+        return {
+          map: 'north_pole',
+          time,
+          beltOffset,
+          beltDir,
+          sleighActive,
+          sleighX,
+          sleighZ,
+          hearthRadius,
+          blizzardActive,
+          warning,
+        };
+      },
+      getEliminationType(y: number) {
+        return y < MAPS.north_pole.killY ? 'fallout' : null;
+      },
+      getWindForce() {
+        return { fx: 0, fz: 0 };
+      },
+      getConveyorZones() {
+        northPoleConveyors[0].beltDir = -beltDir;
+        northPoleConveyors[1].beltDir = beltDir;
+        return northPoleConveyors;
+      },
+      consumeSleighDrop() {
+        if (!pendingSleighDrop) return false;
+        pendingSleighDrop = false;
+        return true;
+      },
+      dispose() {
+        for (const body of arenaBodies) {
+          if (body.world) world.removeBody(body);
+        }
+        world.removeContactMaterial(fighterGroundContact);
+        world.removeContactMaterial(weaponGroundContact);
+      },
+    };
+  }
+
   if (mapId === 'candy_factory') {
     arenaBodies.push(createStaticBox(world, arenaMaterial, 24.0, 1.4, 16.0, 0, -0.7, 0));
 
@@ -2242,6 +2437,7 @@ export function buildArena(
 
     const isOverSafeGround = (x: number, z: number, margin = 0): boolean =>
       isPointInBox2D(x, z, 0, 0, 13.0, 8.0, margin) ||
+      isPointInBox2D(x, z, 0, 0, 14.1, 2.6, margin) ||
       isPointInBox2D(x, z, -13.1, 0, 1.0, 2.6, margin) ||
       isPointInBox2D(x, z, 13.1, 0, 1.0, 2.6, margin);
 

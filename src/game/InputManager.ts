@@ -14,6 +14,28 @@ export type ActionKey =
 
 const MIN_PULSE_MS = 34;
 
+const SEC_GRAB: readonly string[] = ['KeyE', 'KeyK'];
+const SEC_DROPKICK: readonly string[] = ['KeyQ', 'KeyL'];
+const SEC_GUARD: readonly string[] = ['KeyG'];
+const SEC_DODGE_SOLO: readonly string[] = ['KeyC', 'ControlLeft', 'ShiftRight'];
+const SEC_DODGE_COOP: readonly string[] = ['KeyC', 'ControlLeft'];
+const SEC_ULT: readonly string[] = ['KeyX', 'KeyU'];
+const SEC_EMPTY: readonly string[] = [];
+
+const EMPTY_GAMEPAD_STATE = Object.freeze({
+  moveX: 0,
+  moveZ: 0,
+  sprint: false,
+  jump: false,
+  punch: false,
+  grab: false,
+  dropkick: false,
+  headbutt: false,
+  dodge: false,
+  guard: false,
+  ult: false,
+});
+
 function makeActionFlags(): Record<ActionKey, boolean> {
   return {
     jump: false,
@@ -67,6 +89,9 @@ export class InputManager {
   private readonly touchActions: Record<ActionKey, boolean> = makeActionFlags();
   private prevGamepadActions: Record<ActionKey, boolean> = makeActionFlags();
   private prevGamepad2Actions: Record<ActionKey, boolean> = makeActionFlags();
+  private onGamepadChange: ((connected: boolean, padName: string) => void) | null = null;
+  private onPhotoToggle: (() => void) | null = null;
+  private readonly lastRumbleAtBySlot = new Map<number, number>();
 
   private readonly handleKeyDown = (e: KeyboardEvent): void => {
     if (this.isTextInputFocused(e.target)) {
@@ -91,6 +116,10 @@ export class InputManager {
         this.latchAction(p1Act);
       }
 
+      if (code === 'KeyP' && !p1Act && !this.boundKeySet.has(code)) {
+        this.onPhotoToggle?.();
+      }
+
       if (this.localCoop) {
         const p2Act = this.matchP2PressedAction(code);
         if (p2Act) {
@@ -99,14 +128,17 @@ export class InputManager {
       }
 
       const allowNumpadShortcuts = !this.localCoop;
-      if (code === 'Digit1' || (allowNumpadShortcuts && code === 'Numpad1')) {
-        this.handleDigitShortcut(0, 'wave');
-      } else if (code === 'Digit2' || (allowNumpadShortcuts && code === 'Numpad2')) {
-        this.handleDigitShortcut(1, 'dance');
-      } else if (code === 'Digit3' || (allowNumpadShortcuts && code === 'Numpad3')) {
-        this.handleDigitShortcut(2, 'angry');
-      } else if (code === 'Digit4' || (allowNumpadShortcuts && code === 'Numpad4')) {
-        this.handleDigitShortcut(3, 'help');
+      const isBoundToP1 = Boolean(p1Act) || this.boundKeySet.has(code);
+      if (!isBoundToP1) {
+        if (code === 'Digit1' || (allowNumpadShortcuts && code === 'Numpad1')) {
+          this.handleDigitShortcut(0, 'wave');
+        } else if (code === 'Digit2' || (allowNumpadShortcuts && code === 'Numpad2')) {
+          this.handleDigitShortcut(1, 'dance');
+        } else if (code === 'Digit3' || (allowNumpadShortcuts && code === 'Numpad3')) {
+          this.handleDigitShortcut(2, 'angry');
+        } else if (code === 'Digit4' || (allowNumpadShortcuts && code === 'Numpad4')) {
+          this.handleDigitShortcut(3, 'help');
+        }
       }
     }
   };
@@ -124,11 +156,23 @@ export class InputManager {
         this.latchAction('punch');
       }
       this.mouseButtons.add(0);
+    } else if (e.button === 1) {
+      e.preventDefault();
+      if (!this.mouseButtons.has(1)) {
+        this.latchAction('dropkick');
+      }
+      this.mouseButtons.add(1);
     } else if (e.button === 2) {
       if (!this.mouseButtons.has(2)) {
         this.latchAction('grab');
       }
       this.mouseButtons.add(2);
+    }
+  };
+
+  private readonly handleCanvasAuxClick = (e: MouseEvent): void => {
+    if (e.button === 1 && e.target === this.canvas) {
+      e.preventDefault();
     }
   };
 
@@ -144,13 +188,49 @@ export class InputManager {
     this.resetState();
   };
 
+  private readonly handleVisibilityChange = (): void => {
+    if (typeof document !== 'undefined' && document.hidden) {
+      this.resetState();
+    }
+  };
+
+  private readonly handleGamepadConnected = (e: GamepadEvent): void => {
+    this.onGamepadChange?.(true, e.gamepad?.id ?? 'Gamepad');
+  };
+
+  private readonly handleGamepadDisconnected = (e: GamepadEvent): void => {
+    this.resetGamepadSlotState(0);
+    this.resetGamepadSlotState(1);
+    this.lastRumbleAtBySlot.clear();
+    this.onGamepadChange?.(false, e.gamepad?.id ?? 'Gamepad');
+  };
+
+  private resetGamepadSlotState(playerSlot: number): void {
+    const prevMap = playerSlot === 1 ? this.prevGamepad2Actions : this.prevGamepadActions;
+    const edgeMap = playerSlot === 1 ? this.pendingEdgeP2 : this.pendingEdge;
+    const pulseMap = playerSlot === 1 ? this.pulseUntilP2 : this.pulseUntil;
+    (Object.keys(prevMap) as ActionKey[]).forEach((k) => {
+      if (prevMap[k]) {
+        prevMap[k] = false;
+        edgeMap[k] = false;
+        pulseMap[k] = 0;
+      }
+    });
+  }
+
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('mouseup', this.handleWindowMouseUp);
     window.addEventListener('blur', this.handleWindowBlur);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    }
+    window.addEventListener('gamepadconnected', this.handleGamepadConnected);
+    window.addEventListener('gamepaddisconnected', this.handleGamepadDisconnected);
     this.canvas.addEventListener('mousedown', this.handleCanvasMouseDown);
+    this.canvas.addEventListener('auxclick', this.handleCanvasAuxClick);
     this.canvas.addEventListener('contextmenu', this.handleCanvasContextMenu);
   }
 
@@ -165,6 +245,11 @@ export class InputManager {
   setKeybinds(cfg: KeybindConfig): void {
     this.keybinds = { ...cfg };
     this.boundKeySet = new Set<string>(Object.values(this.keybinds));
+    this.resetState();
+  }
+
+  public clearHeldState(): void {
+    this.resetState();
   }
 
   setLocalCoop(enabled: boolean): void {
@@ -186,6 +271,58 @@ export class InputManager {
 
   setOnSpectatorItemChange(cb: ((item: SpectatorItemType) => void) | null): void {
     this.onSpectatorItemChange = cb;
+  }
+
+  public setOnGamepadChange(cb: ((connected: boolean, padName: string) => void) | null): void {
+    this.onGamepadChange = cb;
+  }
+
+  public setOnPhotoToggle(cb: (() => void) | null): void {
+    this.onPhotoToggle = cb;
+  }
+
+  public rumbleGamepad(
+    strongMagnitude: number,
+    weakMagnitude: number,
+    durationMs: number,
+    playerSlot = 0
+  ): void {
+    const now = performance.now();
+    const prev = this.lastRumbleAtBySlot.get(playerSlot) ?? 0;
+    if (now - prev < 45) return;
+
+    const pad = this.getConnectedGamepad(playerSlot);
+    if (!pad) return;
+
+    const actuator = (
+      pad as Gamepad & {
+        vibrationActuator?: {
+          playEffect?: (type: string, params: Record<string, number>) => Promise<unknown>;
+        };
+      }
+    ).vibrationActuator;
+    if (!actuator || typeof actuator.playEffect !== 'function') return;
+
+    this.lastRumbleAtBySlot.set(playerSlot, now);
+    const strong = Number.isFinite(strongMagnitude) ? Math.max(0, Math.min(1, strongMagnitude)) : 0;
+    const weak = Number.isFinite(weakMagnitude) ? Math.max(0, Math.min(1, weakMagnitude)) : 0;
+    const duration = Number.isFinite(durationMs)
+      ? Math.max(20, Math.min(2000, Math.round(durationMs)))
+      : 80;
+    try {
+      void actuator
+        .playEffect('dual-rumble', {
+          startDelay: 0,
+          duration,
+          weakMagnitude: weak,
+          strongMagnitude: strong,
+        })
+        ?.catch(() => {
+          // Ignore unsupported haptic rejection
+        });
+    } catch {
+      // Ignore browser/driver haptic errors
+    }
   }
 
   triggerEmote(emote: EmoteType): void {
@@ -222,16 +359,28 @@ export class InputManager {
     let moveX = 0;
     let moveZ = 0;
 
-    if (this.heldKeys.has(this.keybinds.moveLeft) || (!this.localCoop && this.heldKeys.has('ArrowLeft'))) {
+    if (
+      this.heldKeys.has(this.keybinds.moveLeft) ||
+      (!this.localCoop && !this.boundKeySet.has('ArrowLeft') && this.heldKeys.has('ArrowLeft'))
+    ) {
       moveX -= 1;
     }
-    if (this.heldKeys.has(this.keybinds.moveRight) || (!this.localCoop && this.heldKeys.has('ArrowRight'))) {
+    if (
+      this.heldKeys.has(this.keybinds.moveRight) ||
+      (!this.localCoop && !this.boundKeySet.has('ArrowRight') && this.heldKeys.has('ArrowRight'))
+    ) {
       moveX += 1;
     }
-    if (this.heldKeys.has(this.keybinds.moveUp) || (!this.localCoop && this.heldKeys.has('ArrowUp'))) {
+    if (
+      this.heldKeys.has(this.keybinds.moveUp) ||
+      (!this.localCoop && !this.boundKeySet.has('ArrowUp') && this.heldKeys.has('ArrowUp'))
+    ) {
       moveZ -= 1;
     }
-    if (this.heldKeys.has(this.keybinds.moveDown) || (!this.localCoop && this.heldKeys.has('ArrowDown'))) {
+    if (
+      this.heldKeys.has(this.keybinds.moveDown) ||
+      (!this.localCoop && !this.boundKeySet.has('ArrowDown') && this.heldKeys.has('ArrowDown'))
+    ) {
       moveZ += 1;
     }
 
@@ -268,7 +417,10 @@ export class InputManager {
     );
     const dropkick = this.consumeAction(
       'dropkick',
-      this.isP1ActionHeld('dropkick') || gp.dropkick || this.touchActions.dropkick,
+      this.isP1ActionHeld('dropkick') ||
+        this.mouseButtons.has(1) ||
+        gp.dropkick ||
+        this.touchActions.dropkick,
       now
     );
     const headbutt = this.consumeAction(
@@ -420,8 +572,17 @@ export class InputManager {
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('mouseup', this.handleWindowMouseUp);
     window.removeEventListener('blur', this.handleWindowBlur);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    }
+    window.removeEventListener('gamepadconnected', this.handleGamepadConnected);
+    window.removeEventListener('gamepaddisconnected', this.handleGamepadDisconnected);
     this.canvas.removeEventListener('mousedown', this.handleCanvasMouseDown);
+    this.canvas.removeEventListener('auxclick', this.handleCanvasAuxClick);
     this.canvas.removeEventListener('contextmenu', this.handleCanvasContextMenu);
+    this.onGamepadChange = null;
+    this.onPhotoToggle = null;
+    this.onSpectatorItemChange = null;
     this.resetState();
   }
 
@@ -443,43 +604,42 @@ export class InputManager {
     });
   }
 
+  private getSecondaryP1Codes(action: ActionKey): readonly string[] {
+    switch (action) {
+      case 'grab':
+        return SEC_GRAB;
+      case 'dropkick':
+        return SEC_DROPKICK;
+      case 'guard':
+        return SEC_GUARD;
+      case 'dodge':
+        return this.localCoop ? SEC_DODGE_COOP : SEC_DODGE_SOLO;
+      case 'ult':
+        return SEC_ULT;
+      default:
+        return SEC_EMPTY;
+    }
+  }
+
   private isSecondaryP1Alias(code: string, action: ActionKey): boolean {
     if (this.boundKeySet.has(code)) return false;
-    if (action === 'dropkick') return code === 'KeyQ';
-    if (action === 'headbutt') return code === 'KeyE';
-    if (action === 'guard') return code === 'KeyG';
-    if (action === 'dodge') return !this.localCoop && code === 'ShiftRight';
-    return false;
+    return this.getSecondaryP1Codes(action).includes(code);
   }
 
   private isP1ActionHeld(action: ActionKey): boolean {
-    if (action === 'ult') {
-      return (
-        (!this.boundKeySet.has('KeyX') && this.heldKeys.has('KeyX')) ||
-        (!this.boundKeySet.has('KeyU') && this.heldKeys.has('KeyU'))
-      );
-    }
-    if (this.heldKeys.has(this.keybinds[action])) return true;
-    if (action === 'dropkick' && this.isSecondaryP1Alias('KeyQ', 'dropkick') && this.heldKeys.has('KeyQ')) {
+    if (action !== 'ult' && this.heldKeys.has(this.keybinds[action])) {
       return true;
     }
-    if (action === 'headbutt' && this.isSecondaryP1Alias('KeyE', 'headbutt') && this.heldKeys.has('KeyE')) {
-      return true;
-    }
-    if (action === 'guard' && this.isSecondaryP1Alias('KeyG', 'guard') && this.heldKeys.has('KeyG')) {
-      return true;
-    }
-    if (action === 'dodge' && this.isSecondaryP1Alias('ShiftRight', 'dodge') && this.heldKeys.has('ShiftRight')) {
-      return true;
+    for (const code of this.getSecondaryP1Codes(action)) {
+      if (!this.boundKeySet.has(code) && this.heldKeys.has(code)) {
+        return true;
+      }
     }
     return false;
   }
 
   private matchP1PressedAction(code: string): ActionKey | null {
-    if (
-      (!this.boundKeySet.has('KeyX') && code === 'KeyX') ||
-      (!this.boundKeySet.has('KeyU') && code === 'KeyU')
-    ) {
+    if (this.isSecondaryP1Alias(code, 'ult')) {
       return 'ult';
     }
     const actions: Array<Exclude<ActionKey, 'ult'>> = [
@@ -566,6 +726,29 @@ export class InputManager {
     );
   }
 
+  private getConnectedGamepad(playerSlot = 0): Gamepad | null {
+    if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
+      return null;
+    }
+    let pads: (Gamepad | null)[];
+    try {
+      pads = navigator.getGamepads();
+    } catch {
+      return null;
+    }
+    let found = 0;
+    for (let i = 0; i < pads.length; i += 1) {
+      const p = pads[i];
+      if (p?.connected) {
+        if (found === playerSlot) {
+          return p;
+        }
+        found += 1;
+      }
+    }
+    return null;
+  }
+
   private pollGamepad(playerSlot = 0): {
     moveX: number;
     moveZ: number;
@@ -579,42 +762,27 @@ export class InputManager {
     guard: boolean;
     ult: boolean;
   } {
-    const empty = {
-      moveX: 0,
-      moveZ: 0,
-      sprint: false,
-      jump: false,
-      punch: false,
-      grab: false,
-      dropkick: false,
-      headbutt: false,
-      dodge: false,
-      guard: false,
-      ult: false,
-    };
-
-    if (!this.inMatch || typeof navigator.getGamepads !== 'function') {
-      return empty;
+    if (!this.inMatch) {
+      return EMPTY_GAMEPAD_STATE;
     }
 
-    const pads = navigator.getGamepads();
-    const connected: Gamepad[] = [];
-    for (let i = 0; i < pads.length; i += 1) {
-      const p = pads[i];
-      if (p?.connected) {
-        connected.push(p);
-      }
-    }
-    const pad = connected[playerSlot] ?? null;
+    const pad = this.getConnectedGamepad(playerSlot);
     if (!pad) {
-      return empty;
+      this.resetGamepadSlotState(playerSlot);
+      return EMPTY_GAMEPAD_STATE;
     }
 
-    const deadzone = 0.18;
+    const deadzone = 0.16;
     const rawX = pad.axes[0] ?? 0;
     const rawZ = pad.axes[1] ?? 0;
-    let moveX = Math.abs(rawX) > deadzone ? rawX : 0;
-    let moveZ = Math.abs(rawZ) > deadzone ? rawZ : 0;
+    const rawMag = Math.hypot(rawX, rawZ);
+    let moveX = 0;
+    let moveZ = 0;
+    if (rawMag > deadzone) {
+      const scaled = Math.min(1, (rawMag - deadzone) / (1 - deadzone));
+      moveX = (rawX / rawMag) * scaled;
+      moveZ = (rawZ / rawMag) * scaled;
+    }
 
     if (pad.buttons[14]?.pressed) moveX -= 1;
     if (pad.buttons[15]?.pressed) moveX += 1;

@@ -1,7 +1,16 @@
-import type { AchievementId, MatchPlayerStats, TitleId, TrailId } from '../../shared/types';
+import type {
+  AchievementId,
+  AnimalId,
+  ControlPresetId,
+  MapId,
+  MatchPlayerStats,
+  TitleId,
+  TrailId,
+} from '../../shared/types';
 import {
   ACHIEVEMENTS,
   ACHIEVEMENT_IDS,
+  ANIMAL_IDS,
   TITLES,
   TITLE_IDS,
   TRAILS,
@@ -23,7 +32,22 @@ export interface KeybindConfig {
   sprint: string;
 }
 
-export const DEFAULT_KEYBINDS: KeybindConfig = {
+export const OFFICE_KEYBINDS: KeybindConfig = {
+  moveUp: 'KeyW',
+  moveDown: 'KeyS',
+  moveLeft: 'KeyA',
+  moveRight: 'KeyD',
+  jump: 'Space',
+  punch: 'KeyJ',
+  grab: 'KeyE',
+  dropkick: 'KeyQ',
+  headbutt: 'KeyF',
+  dodge: 'KeyC',
+  guard: 'KeyR',
+  sprint: 'ShiftLeft',
+};
+
+export const CLASSIC_KEYBINDS: KeybindConfig = {
   moveUp: 'KeyW',
   moveDown: 'KeyS',
   moveLeft: 'KeyA',
@@ -38,15 +62,48 @@ export const DEFAULT_KEYBINDS: KeybindConfig = {
   sprint: 'ShiftLeft',
 };
 
+export const DEFAULT_KEYBINDS: KeybindConfig = { ...OFFICE_KEYBINDS };
+
 export const CAPSULE_COST = 50;
 const DUPLICATE_REFUND_COINS = 20;
 
 const PROGRESSION_STORAGE_KEY = 'ap_progression_v1';
 const KEYBINDS_STORAGE_KEY = 'ap_keybinds_v1';
+export const CONTROL_PRESET_STORAGE_KEY = 'ap_control_preset_v1';
 const memoryStorage = new Map<string, string>();
+
+export interface DailyQuestItem {
+  id: string;
+  title: string;
+  emoji: string;
+  target: number;
+  progress: number;
+  rewardCoins: number;
+  rewardXp: number;
+  claimed: boolean;
+}
+
+export interface CareerStats {
+  animalPlayCounts: Partial<Record<AnimalId, number>>;
+  cratesBroken: number;
+  bossesDefeated: number;
+  northPoleWins: number;
+  highestCombo: number;
+}
+
+export interface RankInfo {
+  level: number;
+  tierName: string;
+  tierEmoji: string;
+  currentXp: number;
+  nextLevelXp: number;
+  progressRatio: number;
+  totalXp: number;
+}
 
 export interface ProgressionState {
   starCoins: number;
+  xp: number;
   unlockedAchievements: AchievementId[];
   unlockedTrails: TrailId[];
   unlockedTitles: TitleId[];
@@ -63,6 +120,20 @@ export interface ProgressionState {
     candyScored: number;
     winStreak: number;
   };
+  career: CareerStats;
+  dailyDate: string;
+  dailyQuests: DailyQuestItem[];
+}
+
+export interface GiftBoxRewardResult {
+  ok: boolean;
+  reason?: 'insufficient_coins';
+  kind?: 'trail' | 'title' | 'coins';
+  itemId?: TrailId | TitleId;
+  label: string;
+  emoji: string;
+  bonusCoins: number;
+  state: ProgressionState;
 }
 
 export interface CapsuleRollResult {
@@ -106,9 +177,53 @@ function writeStorageItem(key: string, value: string): void {
   }
 }
 
+function getTodayDateKey(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function createDailyQuestTemplates(): DailyQuestItem[] {
+  return [
+    {
+      id: 'q_crates',
+      title: 'Đập 3 Hộp Quà Giáng Sinh',
+      emoji: '🎁',
+      target: 3,
+      progress: 0,
+      rewardCoins: 35,
+      rewardXp: 90,
+      claimed: false,
+    },
+    {
+      id: 'q_festive_ko',
+      title: 'Hạ gục 3 đối thủ khi đội Mũ Noel hoặc Sừng Tuần Lộc',
+      emoji: '🎅',
+      target: 3,
+      progress: 0,
+      rewardCoins: 45,
+      rewardXp: 110,
+      claimed: false,
+    },
+    {
+      id: 'q_arctic',
+      title: 'Chơi 2 trận (hoặc thắng Làng Bắc Cực / Boss Raid)',
+      emoji: '❄️',
+      target: 2,
+      progress: 0,
+      rewardCoins: 40,
+      rewardXp: 120,
+      claimed: false,
+    },
+  ];
+}
+
 function createDefaultProgression(): ProgressionState {
   return {
     starCoins: 0,
+    xp: 0,
     unlockedAchievements: [],
     unlockedTrails: ['none'],
     unlockedTitles: ['none'],
@@ -125,16 +240,115 @@ function createDefaultProgression(): ProgressionState {
       candyScored: 0,
       winStreak: 0,
     },
+    career: {
+      animalPlayCounts: {},
+      cratesBroken: 0,
+      bossesDefeated: 0,
+      northPoleWins: 0,
+      highestCombo: 0,
+    },
+    dailyDate: getTodayDateKey(),
+    dailyQuests: createDailyQuestTemplates(),
   };
 }
 
+const MAX_SAFE_STAT = 1_000_000_000;
+
 function toNonNegInt(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.min(MAX_SAFE_STAT, Math.max(0, Math.floor(value)))
+    : 0;
+}
+
+export function getRankInfo(xp: number): RankInfo {
+  const totalXp = toNonNegInt(xp);
+  // Cumulative XP to reach level (1 + k) is sum_{j=0..k-1}(120 + 45j) = (45k^2 + 195k) / 2.
+  const xpForLevelUps = (k: number): number => (45 * k * k + 195 * k) / 2;
+  let k = Math.max(0, Math.floor((-195 + Math.sqrt(38025 + 360 * totalXp)) / 90));
+  while (xpForLevelUps(k + 1) <= totalXp) k += 1;
+  while (k > 0 && xpForLevelUps(k) > totalXp) k -= 1;
+
+  const level = k + 1;
+  const remaining = totalXp - xpForLevelUps(k);
+  const nextLevelXp = 120 + k * 45;
+
+  let tierName = 'Đồng';
+  let tierEmoji = '🥉';
+  if (level >= 26) {
+    tierName = 'Huyền Thoại Thú Bông';
+    tierEmoji = '👑';
+  } else if (level >= 19) {
+    tierName = 'Kim Cương';
+    tierEmoji = '💠';
+  } else if (level >= 13) {
+    tierName = 'Bạch Kim';
+    tierEmoji = '💎';
+  } else if (level >= 8) {
+    tierName = 'Vàng';
+    tierEmoji = '🥇';
+  } else if (level >= 4) {
+    tierName = 'Bạc';
+    tierEmoji = '🥈';
+  }
+
+  return {
+    level,
+    tierName,
+    tierEmoji,
+    currentXp: remaining,
+    nextLevelXp,
+    progressRatio: nextLevelXp > 0 ? Math.min(1, remaining / nextLevelXp) : 0,
+    totalXp,
+  };
+}
+
+function sanitizeCareerStats(rawCareer: unknown): CareerStats {
+  const src = rawCareer && typeof rawCareer === 'object' ? (rawCareer as Partial<CareerStats>) : {};
+  const counts: Partial<Record<AnimalId, number>> = {};
+  if (src.animalPlayCounts && typeof src.animalPlayCounts === 'object') {
+    for (const id of ANIMAL_IDS) {
+      const val = toNonNegInt((src.animalPlayCounts as Record<string, unknown>)[id]);
+      if (val > 0) counts[id] = val;
+    }
+  }
+  return {
+    animalPlayCounts: counts,
+    cratesBroken: toNonNegInt(src.cratesBroken),
+    bossesDefeated: toNonNegInt(src.bossesDefeated),
+    northPoleWins: toNonNegInt(src.northPoleWins),
+    highestCombo: toNonNegInt(src.highestCombo),
+  };
+}
+
+function sanitizeDailyQuests(rawDate: unknown, rawQuests: unknown): { dailyDate: string; dailyQuests: DailyQuestItem[] } {
+  const today = getTodayDateKey();
+  const templates = createDailyQuestTemplates();
+  if (typeof rawDate !== 'string' || rawDate !== today || !Array.isArray(rawQuests)) {
+    return { dailyDate: today, dailyQuests: templates };
+  }
+
+  const byId = new Map<string, Partial<DailyQuestItem>>();
+  for (const item of rawQuests) {
+    if (item && typeof item === 'object' && typeof (item as DailyQuestItem).id === 'string') {
+      byId.set((item as DailyQuestItem).id, item as Partial<DailyQuestItem>);
+    }
+  }
+
+  const merged = templates.map((tpl) => {
+    const saved = byId.get(tpl.id);
+    if (!saved) return tpl;
+    return {
+      ...tpl,
+      progress: Math.min(tpl.target, toNonNegInt(saved.progress)),
+      claimed: Boolean(saved.claimed),
+    };
+  });
+  return { dailyDate: today, dailyQuests: merged };
 }
 
 function sanitizeProgression(raw: unknown, unlockAll = false): ProgressionState {
   const def = createDefaultProgression();
-  if (!raw || typeof raw !== 'object') {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return unlockAll ? applyUnlockAllView(def) : def;
   }
 
@@ -178,8 +392,11 @@ function sanitizeProgression(raw: unknown, unlockAll = false): ProgressionState 
 
   const t: Partial<ProgressionState['totals']> =
     obj.totals && typeof obj.totals === 'object' ? obj.totals : {};
+  const { dailyDate, dailyQuests } = sanitizeDailyQuests(obj.dailyDate, obj.dailyQuests);
+
   return {
     starCoins: toNonNegInt(obj.starCoins),
+    xp: toNonNegInt(obj.xp),
     unlockedAchievements: ACHIEVEMENT_IDS.filter((id) => achievements.has(id)),
     unlockedTrails: TRAIL_IDS.filter((id) => trails.has(id)),
     unlockedTitles: TITLE_IDS.filter((id) => titles.has(id)),
@@ -196,6 +413,9 @@ function sanitizeProgression(raw: unknown, unlockAll = false): ProgressionState 
       candyScored: toNonNegInt(t.candyScored),
       winStreak: toNonNegInt(t.winStreak),
     },
+    career: sanitizeCareerStats(obj.career),
+    dailyDate,
+    dailyQuests,
   };
 }
 
@@ -205,6 +425,11 @@ function applyUnlockAllView(state: ProgressionState): ProgressionState {
     unlockedTrails: [...TRAIL_IDS],
     unlockedTitles: [...TITLE_IDS],
     totals: { ...state.totals },
+    career: {
+      ...state.career,
+      animalPlayCounts: { ...state.career.animalPlayCounts },
+    },
+    dailyQuests: state.dailyQuests.map((q) => ({ ...q })),
     unlockedAchievements: [...state.unlockedAchievements],
   };
 }
@@ -244,7 +469,13 @@ export function recordMatchProgression(opts: {
   stats?: MatchPlayerStats;
   winStreak: number;
   isDojo?: boolean;
-}): { state: ProgressionState; newlyUnlocked: AchievementId[]; earnedCoins: number } {
+  animal?: AnimalId;
+  map?: MapId;
+  wearsFestiveHat?: boolean;
+  cratesBroken?: number;
+  bossesDefeated?: number;
+  maxCombo?: number;
+}): { state: ProgressionState; newlyUnlocked: AchievementId[]; earnedCoins: number; earnedXp: number } {
   const state = loadProgression(false);
   const stats = opts.stats;
   const isDojo = Boolean(opts.isDojo);
@@ -264,6 +495,9 @@ export function recordMatchProgression(opts: {
   const shovelElims = toNonNegInt(stats?.shovelElims);
   const blackholeSurvived = toNonNegInt(stats?.blackholeSurvived);
   const candyScored = toNonNegInt(stats?.candyScored);
+  const crates = toNonNegInt(opts.cratesBroken ?? stats?.cratesBroken);
+  const bosses = toNonNegInt(opts.bossesDefeated ?? (stats?.bossDefeated ? 1 : 0));
+  const maxCombo = toNonNegInt(opts.maxCombo ?? stats?.maxCombo);
 
   if (!isDojo) {
     state.totals.kos += kos;
@@ -272,11 +506,38 @@ export function recordMatchProgression(opts: {
     state.totals.shovelElims += shovelElims;
     state.totals.blackholeSurvived += blackholeSurvived;
     state.totals.candyScored += candyScored;
+
+    if (opts.animal && ANIMAL_IDS.includes(opts.animal)) {
+      state.career.animalPlayCounts[opts.animal] =
+        (state.career.animalPlayCounts[opts.animal] ?? 0) + 1;
+    }
+    state.career.cratesBroken += crates;
+    state.career.bossesDefeated += bosses;
+    if (effectiveWon && opts.map === 'north_pole') {
+      state.career.northPoleWins += 1;
+    }
+    state.career.highestCombo = Math.max(state.career.highestCombo, maxCombo);
+
+    for (const q of state.dailyQuests) {
+      if (q.id === 'q_crates') {
+        q.progress = Math.min(q.target, q.progress + crates);
+      } else if (q.id === 'q_festive_ko') {
+        if (opts.wearsFestiveHat) {
+          q.progress = Math.min(q.target, q.progress + kos);
+        }
+      } else if (q.id === 'q_arctic') {
+        const arcticInc = effectiveWon && (opts.map === 'north_pole' || bosses > 0) ? 2 : 1;
+        q.progress = Math.min(q.target, q.progress + arcticInc);
+      }
+    }
   }
 
   let earnedCoins = isDojo
     ? 0
     : 15 + (effectiveWon ? 25 : 0) + Math.min(30, kos * 5) + Math.min(10, candyScored * 2);
+  const earnedXp = isDojo
+    ? 0
+    : 25 + (effectiveWon ? 40 : 0) + kos * 8 + crates * 4 + (bosses > 0 ? 45 : 0);
 
   const unlockedSet = new Set<AchievementId>(state.unlockedAchievements);
   const newlyUnlocked: AchievementId[] = [];
@@ -303,9 +564,113 @@ export function recordMatchProgression(opts: {
 
   state.unlockedAchievements = ACHIEVEMENT_IDS.filter((id) => unlockedSet.has(id));
   state.starCoins += earnedCoins;
+  state.xp += earnedXp;
 
   saveEarnedPreservingEquipped(state);
-  return { state, newlyUnlocked, earnedCoins };
+  return { state, newlyUnlocked, earnedCoins, earnedXp };
+}
+
+export function claimDailyQuest(
+  questId: string,
+  unlockAll = false
+): { ok: boolean; state: ProgressionState; rewardCoins: number; rewardXp: number } {
+  const state = loadProgression(false);
+  const quest = state.dailyQuests.find((q) => q.id === questId);
+  if (!quest || quest.claimed || quest.progress < quest.target) {
+    return {
+      ok: false,
+      state: unlockAll ? applyUnlockAllView(state) : state,
+      rewardCoins: 0,
+      rewardXp: 0,
+    };
+  }
+
+  quest.claimed = true;
+  state.starCoins += quest.rewardCoins;
+  state.xp += quest.rewardXp;
+  saveEarnedPreservingEquipped(state);
+  return {
+    ok: true,
+    state: loadProgression(unlockAll),
+    rewardCoins: quest.rewardCoins,
+    rewardXp: quest.rewardXp,
+  };
+}
+
+export function openGiftBoxReward(costCoins: number, unlockAll = false): GiftBoxRewardResult {
+  const state = loadProgression(false);
+  const cost = toNonNegInt(costCoins);
+  if (state.starCoins < cost) {
+    return {
+      ok: false,
+      reason: 'insufficient_coins',
+      label: `Chưa đủ ${cost} Sao Vàng`,
+      emoji: '⭐',
+      bonusCoins: 0,
+      state: unlockAll ? applyUnlockAllView(state) : state,
+    };
+  }
+
+  state.starCoins -= cost;
+
+  const ownedTrails = new Set<TrailId>(state.unlockedTrails);
+  const ownedTitles = new Set<TitleId>(state.unlockedTitles);
+  const unownedTrails = TRAIL_IDS.filter((id) => id !== 'none' && !ownedTrails.has(id));
+  const unownedTitles = TITLE_IDS.filter((id) => id !== 'none' && !ownedTitles.has(id));
+
+  const tryCollectible = (unownedTrails.length > 0 || unownedTitles.length > 0) && Math.random() < 0.72;
+  if (tryCollectible) {
+    const pickTrail =
+      unownedTrails.length > 0 && unownedTitles.length > 0
+        ? Math.random() < unownedTrails.length / (unownedTrails.length + unownedTitles.length)
+        : unownedTrails.length > 0;
+
+    if (pickTrail) {
+      const itemId = unownedTrails[Math.floor(Math.random() * unownedTrails.length)];
+      ownedTrails.add(itemId);
+      state.unlockedTrails = TRAIL_IDS.filter((id) => ownedTrails.has(id));
+      saveEarnedPreservingEquipped(state);
+      const meta = TRAILS[itemId];
+      return {
+        ok: true,
+        kind: 'trail',
+        itemId,
+        label: meta.name,
+        emoji: meta.emoji,
+        bonusCoins: 0,
+        state: loadProgression(unlockAll),
+      };
+    }
+
+    const itemId = unownedTitles[Math.floor(Math.random() * unownedTitles.length)];
+    ownedTitles.add(itemId);
+    state.unlockedTitles = TITLE_IDS.filter((id) => ownedTitles.has(id));
+    saveEarnedPreservingEquipped(state);
+    const meta = TITLES[itemId];
+    return {
+      ok: true,
+      kind: 'title',
+      itemId,
+      label: meta.name,
+      emoji: meta.emoji,
+      bonusCoins: 0,
+      state: loadProgression(unlockAll),
+    };
+  }
+
+  const jackpots = cost > 0 ? [65, 80, 100, 125] : [30, 45, 60];
+  const bonusCoins = jackpots[Math.floor(Math.random() * jackpots.length)];
+  state.starCoins += bonusCoins;
+  saveEarnedPreservingEquipped(state);
+
+  return {
+    ok: true,
+    kind: 'coins',
+    label: `+${bonusCoins} Sao Vàng Giáng Sinh!`,
+    emoji: '🎁',
+    bonusCoins,
+    state: loadProgression(unlockAll),
+  };
 }
 
 export function rollPrizeCapsule(): CapsuleRollResult {
@@ -469,7 +834,23 @@ export function saveKeybinds(cfg: KeybindConfig): void {
 }
 
 export function resetKeybinds(): KeybindConfig {
-  const defaults = { ...DEFAULT_KEYBINDS };
-  saveKeybinds(defaults);
-  return defaults;
+  return applyControlPreset('office');
+}
+
+export function loadControlPreset(): ControlPresetId {
+  return readStorageItem(CONTROL_PRESET_STORAGE_KEY) === 'classic' ? 'classic' : 'office';
+}
+
+export function saveControlPreset(preset: ControlPresetId): void {
+  const normalized: ControlPresetId = preset === 'classic' ? 'classic' : 'office';
+  writeStorageItem(CONTROL_PRESET_STORAGE_KEY, normalized);
+}
+
+export function applyControlPreset(preset: ControlPresetId): KeybindConfig {
+  const normalized: ControlPresetId = preset === 'classic' ? 'classic' : 'office';
+  saveControlPreset(normalized);
+  const cfg: KeybindConfig =
+    normalized === 'classic' ? { ...CLASSIC_KEYBINDS } : { ...OFFICE_KEYBINDS };
+  saveKeybinds(cfg);
+  return cfg;
 }

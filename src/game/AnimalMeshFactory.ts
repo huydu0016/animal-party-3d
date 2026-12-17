@@ -21,11 +21,19 @@ import type {
   TitleId,
   WeaponType,
 } from '../../shared/types';
-import type { CustomModelLoader } from './CustomModelLoader';
+import type { CustomGlbFitMeta, CustomModelLoader } from './CustomModelLoader';
 import { getPbrTextures, isSharedPbrTexture, makePbrMaterial } from './PbrAssetLibrary';
 import { createWeaponModel } from './WeaponMeshFactory';
 
 export type PunchVariant = 'jab' | 'hook' | 'haymaker' | 'throw';
+
+const SKIN_GOLD_LIGHT = new THREE.Color(0xffdc52);
+const SKIN_SAKURA_LIGHT = new THREE.Color(0xffb8d4);
+const COLOR_WHITE = new THREE.Color(0xffffff);
+const PLUSH_WARM_RIM = new THREE.Color(0xfff8ee);
+const KNIT_WARM_RIM = new THREE.Color(0xfff6ea);
+const SCRATCH_PRIMARY_COLOR = new THREE.Color();
+const SCRATCH_BRIGHT_COLOR = new THREE.Color();
 
 export interface BossRig {
   id: BossId;
@@ -120,6 +128,12 @@ export interface AnimalRig {
   nameCtx: CanvasRenderingContext2D;
   nameTexture: THREE.CanvasTexture;
   lastHudKey: string;
+  lastHudName: string;
+  lastHudColor: string;
+  lastHudTeam: TeamId | null;
+  lastHudTitle: TitleId;
+  lastHudFlags: number;
+  lastHudQuant: number;
   speechSprite: THREE.Sprite;
   speechCanvas: HTMLCanvasElement;
   speechCtx: CanvasRenderingContext2D;
@@ -132,10 +146,19 @@ export interface AnimalRig {
   capePivot: THREE.Group;
   wingLeftPivot: THREE.Group;
   wingRightPivot: THREE.Group;
+  santaPomPivot: THREE.Group;
+  antlerBellPivots: THREE.Group[];
   proceduralParts: THREE.Object3D[];
   customModelContainer: THREE.Group;
   customMixer: THREE.AnimationMixer | null;
   hasCustomModel: boolean;
+  customGlbFit: CustomGlbFitMeta | null;
+  curCustomY: number;
+  curCustomZ: number;
+  curCustomRotX: number;
+  curCustomRotY: number;
+  curCustomRotZ: number;
+  curCustomSquash: number;
   // Spring & smooth exponential damping joint state
   earAngle: number;
   earVel: number;
@@ -217,6 +240,8 @@ export interface AnimalRig {
   dodgeDuration: number;
   bellyFlopTimer: number;
   candyChompTimer: number;
+  hitFlashTimer: number;
+  hitFlashApplied: boolean;
 }
 
 export interface RigUpdateOptions {
@@ -263,7 +288,11 @@ function disposeRigHierarchy(root: THREE.Object3D): void {
       obj instanceof THREE.LineSegments ||
       obj instanceof THREE.Points
     ) {
-      if (obj.geometry) {
+      if (
+        obj.geometry &&
+        obj.geometry.userData?.sharedCustomGlb !== true &&
+        obj.geometry.userData?.sharedPbr !== true
+      ) {
         obj.geometry.dispose();
       }
       const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
@@ -273,7 +302,11 @@ function disposeRigHierarchy(root: THREE.Object3D): void {
         for (const k of MAT_TEX_KEYS) {
           const tex = matRec[k];
           if (tex instanceof THREE.Texture) {
-            if (isSharedPbrTexture(tex) || tex.userData?.sharedPlushCache === true) {
+            if (
+              isSharedPbrTexture(tex) ||
+              tex.userData?.sharedPlushCache === true ||
+              tex.userData?.sharedCustomGlb === true
+            ) {
               continue;
             }
             tex.dispose();
@@ -547,24 +580,24 @@ function getPlushTextures(): PlushTextureSet {
 
 function plushMat(
   color: string | number,
-  roughness = 0.89,
+  roughness = 0.88,
   vertexColors = false
 ): THREE.MeshPhysicalMaterial {
   const { albedoMap, roughnessMap, microFurNormalMap } = getPlushTextures();
   const base = new THREE.Color(color);
-  const sheenColor = base.clone().lerp(new THREE.Color(0xfff7ea), 0.74);
+  const sheenColor = base.clone().lerp(PLUSH_WARM_RIM, 0.76);
 
   return new THREE.MeshPhysicalMaterial({
     color: base,
     map: albedoMap,
     normalMap: microFurNormalMap,
-    normalScale: new THREE.Vector2(0.18, 0.18),
+    normalScale: new THREE.Vector2(0.21, 0.21),
     roughness,
     metalness: 0,
-    sheen: 0.94,
-    sheenRoughness: 0.36,
+    sheen: 1.0,
+    sheenRoughness: 0.31,
     sheenColor,
-    envMapIntensity: 0.85,
+    envMapIntensity: 0.92,
     roughnessMap,
     vertexColors,
   });
@@ -572,7 +605,7 @@ function plushMat(
 
 function knitMat(color: string | number, repeatX = 3.5, repeatY = 2.5): THREE.MeshPhysicalMaterial {
   const base = new THREE.Color(color);
-  const sheenColor = base.clone().lerp(new THREE.Color(0xfff6ea), 0.58);
+  const sheenColor = base.clone().lerp(KNIT_WARM_RIM, 0.58);
   return makePbrMaterial('knitWoolFabric', {
     color: base,
     repeatX,
@@ -585,16 +618,16 @@ function knitMat(color: string | number, repeatX = 3.5, repeatY = 2.5): THREE.Me
   });
 }
 
-function acrylicMat(color: string | number, roughness = 0.03): THREE.MeshPhysicalMaterial {
+function acrylicMat(color: string | number, roughness = 0.02): THREE.MeshPhysicalMaterial {
   return new THREE.MeshPhysicalMaterial({
     color,
     roughness,
     metalness: 0.03,
-    ior: 1.52,
-    reflectivity: 0.94,
-    envMapIntensity: 1.38,
+    ior: 1.54,
+    reflectivity: 0.96,
+    envMapIntensity: 1.52,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.025,
+    clearcoatRoughness: 0.018,
   });
 }
 
@@ -1310,6 +1343,10 @@ function getSpeciesIrisColor(animal: AnimalId): number {
       return 0x2d8a8a; // deep river-teal
     case 'dino':
       return 0xc49a22; // sunny chartreuse-amber
+    case 'golden':
+      return 0xb8732a; // warm honey-amber retriever
+    case 'husky':
+      return 0x38bdf8; // piercing arctic sky-blue
   }
 }
 
@@ -1370,7 +1407,8 @@ export class AnimalMeshFactory {
     // Layered soft chest fur tuft (omitted on ribbed/smooth bellies & otter's seashell charm)
     if (animal !== 'croc' && animal !== 'dino' && animal !== 'pig' && animal !== 'otter') {
       const chestRuff = new THREE.Group();
-      const extraFluffy = animal === 'corgi' || animal === 'fox';
+      const extraFluffy =
+        animal === 'corgi' || animal === 'fox' || animal === 'golden' || animal === 'husky';
       const mainTuft = new THREE.Mesh(
         new THREE.SphereGeometry(extraFluffy ? 0.128 : 0.115, 14, 12),
         bellyMat
@@ -1411,10 +1449,14 @@ export class AnimalMeshFactory {
     }
 
     // Sculpted chubby baby-cheek plush head with vertex-color AO
+    // Separate headProceduralGroup inside headPivot so head accessories stay visible on custom .glb models!
     const headPivot = new THREE.Group();
     headPivot.position.set(0, 0.44, 0.04);
     bodyPivot.add(headPivot);
-    proceduralParts.push(headPivot);
+
+    const headProceduralGroup = new THREE.Group();
+    headPivot.add(headProceduralGroup);
+    proceduralParts.push(headProceduralGroup);
 
     const headMat = animal === 'panda' ? plushMat(meta.primaryColor) : primary;
     const headAoMat =
@@ -1422,7 +1464,7 @@ export class AnimalMeshFactory {
     const head = new THREE.Mesh(makeSculptedHeadGeometry(isReptile), headAoMat);
     head.castShadow = true;
     head.receiveShadow = true;
-    headPivot.add(head);
+    headProceduralGroup.add(head);
 
     // Soft airbrushed radial-gradient rosy cheek blush decals hugging the sculpted cheeks
     const baseBlushOpacity = animal === 'bunny' || animal === 'penguin' ? 0.94 : 0.88;
@@ -1444,7 +1486,7 @@ export class AnimalMeshFactory {
       );
       const blushMesh = new THREE.Mesh(blushGeo, blushDecalMat);
       blushMesh.renderOrder = 4;
-      headPivot.add(blushMesh);
+      headProceduralGroup.add(blushMesh);
 
       // Extra cute double-blush accent dots on Bunny
       if (animal === 'bunny') {
@@ -1459,7 +1501,7 @@ export class AnimalMeshFactory {
         );
         const subBlush = new THREE.Mesh(subBlushGeo, blushDecalMat);
         subBlush.renderOrder = 5;
-        headPivot.add(subBlush);
+        headProceduralGroup.add(subBlush);
       }
     }
 
@@ -1472,6 +1514,10 @@ export class AnimalMeshFactory {
         ? ANIMALS.panda.secondaryColor
         : animal === 'corgi' || animal === 'shiba'
         ? '#fff5e4'
+        : animal === 'golden'
+        ? '#fff3d6'
+        : animal === 'husky'
+        ? '#f8fafc'
         : animal === 'fox'
         ? '#fff8f0'
         : animal === 'penguin'
@@ -1489,18 +1535,23 @@ export class AnimalMeshFactory {
       rightEyelid,
       leftBrow,
       rightBrow,
-    } = this.addPlushEyes(headPivot, animal, headMat, plushMat(browColor));
+    } = this.addPlushEyes(headProceduralGroup, animal, headMat, plushMat(browColor));
 
     const shockMouth = this.buildShockMouth(animal);
     shockMouth.visible = false;
-    headPivot.add(shockMouth);
+    headProceduralGroup.add(shockMouth);
 
     // Plush arms, chubby paws & weapon mount
     const armMat = animal === 'panda' ? secondary : primary;
     const pawTipMat =
       animal === 'fox' || animal === 'pig'
         ? accent
-        : animal === 'corgi' || animal === 'cat' || animal === 'bunny' || animal === 'shiba'
+        : animal === 'corgi' ||
+          animal === 'cat' ||
+          animal === 'bunny' ||
+          animal === 'shiba' ||
+          animal === 'golden' ||
+          animal === 'husky'
         ? secondary
         : armMat;
     const { leftArmPivot, rightArmPivot, leftArmLimb, rightArmLimb, weaponMount } = this.addPaws(
@@ -1523,7 +1574,12 @@ export class AnimalMeshFactory {
     const footMat =
       animal === 'duck' || animal === 'penguin' || animal === 'fox' || animal === 'pig'
         ? accent
-        : animal === 'corgi' || animal === 'cat' || animal === 'bunny' || animal === 'shiba'
+        : animal === 'corgi' ||
+          animal === 'cat' ||
+          animal === 'bunny' ||
+          animal === 'shiba' ||
+          animal === 'golden' ||
+          animal === 'husky'
         ? secondary
         : legMat;
     const { leftLegPivot, rightLegPivot } = this.buildLegs(
@@ -1548,7 +1604,15 @@ export class AnimalMeshFactory {
       baseEarRotZ,
       builtInCollar,
       headTuftGroup,
-    } = this.addSpeciesDetails(animal, bodyPivot, headPivot, tailPivot, primary, secondary, accent);
+    } = this.addSpeciesDetails(
+      animal,
+      bodyPivot,
+      headProceduralGroup,
+      tailPivot,
+      primary,
+      secondary,
+      accent
+    );
 
     const {
       accessoryNodes,
@@ -1556,6 +1620,8 @@ export class AnimalMeshFactory {
       capePivot,
       wingLeftPivot,
       wingRightPivot,
+      santaPomPivot,
+      antlerBellPivots,
     } = this.buildAccessories(animal, headPivot, bodyPivot);
 
     const crownMesh = this.buildCrown();
@@ -1658,8 +1724,8 @@ export class AnimalMeshFactory {
     bodyPivot.add(customModelContainer);
 
     const nameCanvas = document.createElement('canvas');
-    nameCanvas.width = 288;
-    nameCanvas.height = 112;
+    nameCanvas.width = 320;
+    nameCanvas.height = 120;
     const nameCtx = nameCanvas.getContext('2d')!;
     const nameTexture = new THREE.CanvasTexture(nameCanvas);
     nameTexture.colorSpace = THREE.SRGBColorSpace;
@@ -1670,8 +1736,8 @@ export class AnimalMeshFactory {
       depthWrite: false,
     });
     const nameSprite = new THREE.Sprite(spriteMat);
-    nameSprite.scale.set(2.06, 0.8, 1);
-    nameSprite.position.set(0, 1.34, 0);
+    nameSprite.scale.set(1.74, 0.6525, 1);
+    nameSprite.position.set(0, 1.36, 0);
     nameSprite.renderOrder = 20;
     nameSprite.visible = showHud;
     root.add(nameSprite);
@@ -1689,7 +1755,7 @@ export class AnimalMeshFactory {
       depthWrite: false,
     });
     const speechSprite = new THREE.Sprite(speechMat);
-    speechSprite.scale.set(2.2, 0.66, 1);
+    speechSprite.scale.set(1.96, 0.588, 1);
     speechSprite.position.set(0, 1.72, 0);
     speechSprite.renderOrder = 22;
     speechSprite.visible = false;
@@ -1750,6 +1816,12 @@ export class AnimalMeshFactory {
       nameCtx,
       nameTexture,
       lastHudKey: '',
+      lastHudName: '',
+      lastHudColor: '',
+      lastHudTeam: null,
+      lastHudTitle: 'none',
+      lastHudFlags: -1,
+      lastHudQuant: -1,
       speechSprite,
       speechCanvas,
       speechCtx,
@@ -1762,10 +1834,19 @@ export class AnimalMeshFactory {
       capePivot,
       wingLeftPivot,
       wingRightPivot,
+      santaPomPivot,
+      antlerBellPivots,
       proceduralParts,
       customModelContainer,
       customMixer: null,
       hasCustomModel: false,
+      customGlbFit: null,
+      curCustomY: 0.05,
+      curCustomZ: 0,
+      curCustomRotX: 0,
+      curCustomRotY: 0,
+      curCustomRotZ: 0,
+      curCustomSquash: 0,
       earAngle: 0,
       earVel: 0,
       squash: 0,
@@ -1844,6 +1925,8 @@ export class AnimalMeshFactory {
       dodgeDuration: 0.32,
       bellyFlopTimer: 0,
       candyChompTimer: 0,
+      hitFlashTimer: 0,
+      hitFlashApplied: false,
     };
 
     rig.skinBackups = this.collectSkinBackups(rig);
@@ -1866,9 +1949,21 @@ export class AnimalMeshFactory {
   public setRigSkin(rig: AnimalRig, skin: SkinId = 'classic'): void {
     const nextSkin: SkinId =
       skin === 'golden' || skin === 'sakura' || skin === 'obsidian' ? skin : 'classic';
-    if (rig.skin === nextSkin) return;
+    const hadFlash = rig.hitFlashApplied;
+    rig.hitFlashTimer = 0;
+    rig.hitFlashApplied = false;
+    if (rig.skin === nextSkin && !hadFlash) return;
     rig.skin = nextSkin;
     this.applySkinAndChill(rig);
+  }
+
+  private applyHitFlashTint(rig: AnimalRig): void {
+    if (rig.skinBackups.length === 0) return;
+    for (const b of rig.skinBackups) {
+      b.mat.emissive.setHex(0xfff7e6);
+      b.mat.emissiveIntensity = 0.72;
+    }
+    rig.hitFlashApplied = true;
   }
 
   private applySkinAndChill(rig: AnimalRig): void {
@@ -1927,7 +2022,7 @@ export class AnimalMeshFactory {
         } else {
           // Gleaming 24k metallic-sheen plush gold coat & golden accents
           const t = THREE.MathUtils.clamp((b.origLum - 0.16) / 0.56, 0, 1);
-          mat.color.setHex(0xd99816).lerp(new THREE.Color(0xffdc52), t * 0.85);
+          mat.color.setHex(0xd99816).lerp(SKIN_GOLD_LIGHT, t * 0.85);
           mat.roughness = 0.32;
           mat.metalness = 0.56;
           mat.sheen = 1.0;
@@ -1988,7 +2083,7 @@ export class AnimalMeshFactory {
         } else {
           // Cherry-blossom pastel pink fur tint + subtle rose emissive warmth
           const t = THREE.MathUtils.clamp((b.origLum - 0.16) / 0.56, 0, 1);
-          mat.color.setHex(0xe86b9c).lerp(new THREE.Color(0xffb8d4), t * 0.88);
+          mat.color.setHex(0xe86b9c).lerp(SKIN_SAKURA_LIGHT, t * 0.88);
           mat.roughness = 0.76;
           mat.metalness = 0.03;
           mat.sheen = 1.0;
@@ -2089,6 +2184,9 @@ export class AnimalMeshFactory {
         mat.normalScale.set(furNormScale, furNormScale);
       }
     }
+    if (rig.hitFlashTimer > 0) {
+      this.applyHitFlashTint(rig);
+    }
   }
 
   private collectSkinBackups(rig: AnimalRig): SkinMaterialBackup[] {
@@ -2151,6 +2249,9 @@ export class AnimalMeshFactory {
     for (const part of rig.proceduralParts) {
       visit(part);
     }
+    if (rig.hasCustomModel) {
+      visit(rig.customModelContainer);
+    }
     return backups;
   }
 
@@ -2159,29 +2260,91 @@ export class AnimalMeshFactory {
     rig.loadout = next;
     rig.accessory = loadoutPrimaryAccessory(next);
 
-    if (rig.hasCustomModel) {
-      for (const node of Object.values(rig.accessoryNodes)) {
-        node.visible = false;
-      }
-      if (rig.builtInCollar) rig.builtInCollar.visible = false;
-      if (rig.headTuftGroup) rig.headTuftGroup.visible = false;
-      return;
-    }
-
     const wearBeanie = next.head === 'beanie';
     const wearCrown = next.head === 'crown';
+    const wearSantaHat = next.head === 'santa_hat';
+    const wearAntlers = next.head === 'reindeer_antlers';
+    const wearAnyHead = wearBeanie || wearCrown || wearSantaHat || wearAntlers;
+    const wearCuffHat = wearBeanie || wearSantaHat;
+
     rig.accessoryNodes.beanie.visible = wearBeanie;
     rig.accessoryNodes.crown.visible = wearCrown;
+    rig.accessoryNodes.santa_hat.visible = wearSantaHat;
+    rig.accessoryNodes.reindeer_antlers.visible = wearAntlers;
     rig.accessoryNodes.goggles.visible = next.eyes === 'goggles';
     rig.accessoryNodes.sunglasses.visible = next.eyes === 'sunglasses';
     rig.accessoryNodes.scarf.visible = next.back === 'scarf';
     rig.accessoryNodes.cape.visible = next.back === 'cape';
     rig.accessoryNodes.angel_wings.visible = next.back === 'angel_wings';
 
-    // When wearing both Beanie and Aviator Goggles, seat the goggle strap & cups snugly outside the knit cuff
-    if (wearBeanie && next.eyes === 'goggles') {
-      rig.accessoryNodes.goggles.position.set(0, -0.008, 0.026);
-      rig.accessoryNodes.goggles.scale.set(1.05, 1.02, 1.06);
+    if (rig.hasCustomModel && rig.customGlbFit) {
+      if (rig.builtInCollar) rig.builtInCollar.visible = false;
+      if (rig.headTuftGroup) rig.headTuftGroup.visible = false;
+
+      const fit = rig.customGlbFit;
+      const hs = fit.headScale;
+      const headPivotY = fit.eyeY - 0.055 * hs;
+      rig.headPivot.position.set(0, headPivotY, fit.headCenterZ);
+
+      const localCrownTop = (fit.crownY - headPivotY) / hs;
+      const isReptileGlb = rig.animal === 'croc' || rig.animal === 'dino';
+      const isPointedEarGlb = rig.animal === 'corgi' || rig.animal === 'husky';
+      const hatZOff = isReptileGlb ? -0.042 : -0.02;
+      const hatYAdjust = rig.animal === 'otter' ? -0.016 : isPointedEarGlb ? 0.008 : 0;
+      const festiveHeadScale = isPointedEarGlb ? 1.04 : rig.animal === 'golden' ? 1.03 : 1.0;
+
+      rig.accessoryNodes.beanie.position.set(0, localCrownTop - 0.14 + hatYAdjust, hatZOff);
+      rig.accessoryNodes.beanie.scale.setScalar(1);
+      rig.accessoryNodes.santa_hat.position.set(0, localCrownTop - 0.132 + hatYAdjust, hatZOff);
+      rig.accessoryNodes.santa_hat.scale.setScalar(festiveHeadScale);
+      rig.accessoryNodes.reindeer_antlers.position.set(
+        0,
+        localCrownTop - 0.082 + hatYAdjust,
+        isReptileGlb ? -0.022 : 0.0
+      );
+      rig.accessoryNodes.reindeer_antlers.scale.setScalar(festiveHeadScale);
+      rig.accessoryNodes.crown.position.set(0, localCrownTop - 0.02 + hatYAdjust, 0.01);
+      rig.crownMesh.position.set(
+        0,
+        wearCuffHat || wearAntlers ? localCrownTop + 0.175 + hatYAdjust : localCrownTop + 0.04,
+        0
+      );
+
+      const eyeLocalZOff = THREE.MathUtils.clamp(
+        (fit.eyeFrontZ - fit.headCenterZ) / hs - 0.35,
+        -0.14,
+        0.14
+      );
+      rig.accessoryNodes.sunglasses.position.set(0, 0, eyeLocalZOff);
+      if (wearCuffHat && next.eyes === 'goggles') {
+        rig.accessoryNodes.goggles.position.set(0, -0.02, eyeLocalZOff + 0.028);
+        rig.accessoryNodes.goggles.scale.set(1.06, 1.02, 1.07);
+      } else {
+        rig.accessoryNodes.goggles.position.set(0, -0.02, eyeLocalZOff);
+        rig.accessoryNodes.goggles.scale.set(1, 1, 1);
+      }
+
+      if (wearCrown) {
+        rig.crownMesh.visible = false;
+      }
+      return;
+    }
+
+    // Standard procedural plush accessory alignment
+    rig.headPivot.position.set(0, 0.44, 0.04);
+    rig.accessoryNodes.beanie.position.set(0, 0.215, -0.02);
+    rig.accessoryNodes.beanie.scale.setScalar(1);
+    rig.accessoryNodes.santa_hat.position.set(0, 0.218, -0.02);
+    rig.accessoryNodes.santa_hat.scale.setScalar(1);
+    rig.accessoryNodes.reindeer_antlers.position.set(0, 0.242, 0.0);
+    rig.accessoryNodes.reindeer_antlers.scale.setScalar(1);
+    rig.accessoryNodes.crown.position.set(0, 0.345, 0.01);
+    rig.accessoryNodes.sunglasses.position.set(0, 0, 0);
+
+    // When wearing Beanie or Santa Hat with Aviator Goggles, seat the goggle strap snugly outside the cuff
+    if (wearCuffHat && next.eyes === 'goggles') {
+      rig.accessoryNodes.goggles.position.set(0, -0.008, 0.028);
+      rig.accessoryNodes.goggles.scale.set(1.06, 1.02, 1.07);
     } else {
       rig.accessoryNodes.goggles.position.set(0, 0, 0);
       rig.accessoryNodes.goggles.scale.set(1, 1, 1);
@@ -2192,13 +2355,13 @@ export class AnimalMeshFactory {
     }
 
     if (rig.headTuftGroup) {
-      rig.headTuftGroup.visible = !wearBeanie && !wearCrown;
+      rig.headTuftGroup.visible = !wearAnyHead;
     }
 
     if (wearCrown) {
       rig.crownMesh.visible = false;
     }
-    rig.crownMesh.position.y = wearBeanie ? 0.57 : 0.44;
+    rig.crownMesh.position.set(0, wearCuffHat || wearAntlers ? 0.58 : 0.44, 0);
   }
 
   public setRigAccessory(rig: AnimalRig, accessory: AccessoryId): void {
@@ -2206,42 +2369,118 @@ export class AnimalMeshFactory {
   }
 
   public applyCustomModel(rig: AnimalRig, customLoader: CustomModelLoader): void {
+    // Clear any active combat hit-flash and restore baseline skin backups before swapping hierarchy
+    const hadFlash = rig.hitFlashApplied;
+    rig.hitFlashTimer = 0;
+    rig.hitFlashApplied = false;
+    const savedSkin = rig.skin;
+    const savedChillQuant = rig.appliedChillQuant;
+    if (
+      rig.skinBackups.length > 0 &&
+      (rig.skin !== 'classic' || rig.appliedChillQuant !== 0 || hadFlash)
+    ) {
+      rig.skin = 'classic';
+      rig.appliedChillQuant = 0;
+      this.applySkinAndChill(rig);
+    }
+
     const inst = customLoader.instantiate(rig.animal);
     if (rig.customMixer) {
       rig.customMixer.stopAllAction();
       rig.customMixer = null;
     }
+
+    // Detach shared rig nodes before clearing customModelContainer so we never drop them
+    if (rig.headPivot.parent === rig.customModelContainer) {
+      rig.bodyPivot.add(rig.headPivot);
+    }
+    for (const backKey of ['scarf', 'cape', 'angel_wings'] as const) {
+      const node = rig.accessoryNodes[backKey];
+      if (node.parent === rig.customModelContainer) {
+        rig.bodyPivot.add(node);
+      }
+    }
+    if (rig.weaponMount.parent === rig.customModelContainer) {
+      rig.bodyPivot.add(rig.weaponMount);
+    }
+
+    // Dispose any previously instantiated cloned .glb materials (shared geometries & textures stay protected!)
+    disposeRigHierarchy(rig.customModelContainer);
     rig.customModelContainer.clear();
 
     if (!inst) {
       rig.hasCustomModel = false;
+      rig.customGlbFit = null;
       rig.customModelContainer.visible = false;
+      rig.customModelContainer.position.set(0, 0, 0);
+      rig.customModelContainer.rotation.set(0, 0, 0);
+      rig.customModelContainer.scale.set(1, 1, 1);
+
+      rig.headPivot.position.set(0, 0.44, 0.04);
+      rig.headPivot.scale.set(1, 1, 1);
+      rig.accessoryNodes.scarf.position.set(0, 0, 0);
+      rig.accessoryNodes.scarf.scale.set(1, 1, 1);
+      rig.accessoryNodes.cape.position.set(0, 0, 0);
+      rig.accessoryNodes.cape.scale.set(1, 1, 1);
+      rig.accessoryNodes.angel_wings.position.set(0, 0.155, -0.268);
+      rig.accessoryNodes.angel_wings.scale.set(1, 1, 1);
+
       for (const part of rig.proceduralParts) part.visible = true;
-      this.setRigLoadout(rig, rig.loadout);
       if (rig.weaponMount.parent !== rig.rightArmPivot) {
         rig.rightArmPivot.add(rig.weaponMount);
         rig.weaponMount.position.set(0.025, -0.22, 0.055);
         rig.weaponMount.rotation.set(0, 0, 0);
       }
+
+      rig.skinBackups = this.collectSkinBackups(rig);
+      rig.skin = savedSkin;
+      rig.appliedChillQuant = savedChillQuant;
+      this.applySkinAndChill(rig);
+      this.setRigLoadout(rig, rig.loadout);
       return;
     }
 
     rig.hasCustomModel = true;
+    rig.customGlbFit = inst.fit;
     rig.customModelContainer.add(inst.group);
     rig.customModelContainer.visible = true;
+    rig.customModelContainer.position.set(0, 0.05, 0);
+    rig.customModelContainer.rotation.set(0, 0, 0);
+    rig.customModelContainer.scale.set(1, 1, 1);
     rig.customMixer = inst.mixer;
 
     for (const part of rig.proceduralParts) part.visible = false;
-    for (const node of Object.values(rig.accessoryNodes)) {
-      node.visible = false;
-    }
     if (rig.builtInCollar) rig.builtInCollar.visible = false;
     if (rig.headTuftGroup) rig.headTuftGroup.visible = false;
-    if (rig.weaponMount.parent !== rig.bodyPivot) {
-      rig.bodyPivot.add(rig.weaponMount);
-      rig.weaponMount.position.set(0.42, -0.04, 0.25);
-      rig.weaponMount.rotation.set(0, 0, 0);
-    }
+
+    // Parent headPivot, back accessories & weaponMount onto customModelContainer so they follow every .glb bounce/roll/lunge!
+    const fit = inst.fit;
+    rig.customModelContainer.add(rig.headPivot);
+    rig.headPivot.scale.setScalar(fit.headScale);
+
+    const backScale = 0.82;
+    const neckYOff = fit.neckY - 0.23 * backScale;
+    rig.customModelContainer.add(rig.accessoryNodes.scarf);
+    rig.accessoryNodes.scarf.position.set(0, neckYOff, 0.01);
+    rig.accessoryNodes.scarf.scale.setScalar(backScale);
+
+    rig.customModelContainer.add(rig.accessoryNodes.cape);
+    rig.accessoryNodes.cape.position.set(0, neckYOff, fit.backZ + 0.18);
+    rig.accessoryNodes.cape.scale.setScalar(backScale);
+
+    rig.customModelContainer.add(rig.accessoryNodes.angel_wings);
+    rig.accessoryNodes.angel_wings.position.set(0, fit.neckY - 0.06, fit.backZ - 0.02);
+    rig.accessoryNodes.angel_wings.scale.setScalar(0.86);
+
+    rig.customModelContainer.add(rig.weaponMount);
+    rig.weaponMount.position.set(0.46, fit.neckY - 0.12, 0.22);
+    rig.weaponMount.rotation.set(0, 0, 0);
+
+    rig.skinBackups = this.collectSkinBackups(rig);
+    rig.skin = savedSkin;
+    rig.appliedChillQuant = savedChillQuant;
+    this.applySkinAndChill(rig);
+    this.setRigLoadout(rig, rig.loadout);
   }
 
   public updateRigShadow(
@@ -2344,19 +2583,62 @@ export class AnimalMeshFactory {
 
     const visible = snapshot.alive || snapshot.action !== 'eliminated';
     rig.root.visible = visible;
-    if (!visible) return;
+    if (!visible) {
+      if (rig.hitFlashTimer > 0 || rig.hitFlashApplied) {
+        rig.hitFlashTimer = 0;
+        rig.hitFlashApplied = false;
+        this.applySkinAndChill(rig);
+      }
+      return;
+    }
 
     const facing = options?.renderFacing ?? snapshot.facing;
     rig.root.rotation.y = facing + snapshot.spinY;
 
-    const desiredLoadout = normalizeLoadout(snapshot.loadout, snapshot.accessory ?? 'none');
+    // Zero-allocation loadout dirty check for 10-player 60fps hot loop
+    const fallbackAcc = snapshot.accessory ?? 'none';
+    let desiredHead: AccessoryLoadout['head'] =
+      fallbackAcc === 'beanie' ||
+      fallbackAcc === 'crown' ||
+      fallbackAcc === 'santa_hat' ||
+      fallbackAcc === 'reindeer_antlers'
+        ? fallbackAcc
+        : 'none';
+    let desiredEyes: AccessoryLoadout['eyes'] =
+      fallbackAcc === 'goggles' || fallbackAcc === 'sunglasses' ? fallbackAcc : 'none';
+    let desiredBack: AccessoryLoadout['back'] =
+      fallbackAcc === 'scarf' || fallbackAcc === 'cape' || fallbackAcc === 'angel_wings'
+        ? fallbackAcc
+        : 'none';
+    const sl = snapshot.loadout;
+    if (sl) {
+      if (
+        sl.head === 'none' ||
+        sl.head === 'beanie' ||
+        sl.head === 'crown' ||
+        sl.head === 'santa_hat' ||
+        sl.head === 'reindeer_antlers'
+      ) {
+        desiredHead = sl.head;
+      }
+      if (sl.eyes === 'none' || sl.eyes === 'goggles' || sl.eyes === 'sunglasses') {
+        desiredEyes = sl.eyes;
+      }
+      if (
+        sl.back === 'none' ||
+        sl.back === 'scarf' ||
+        sl.back === 'cape' ||
+        sl.back === 'angel_wings'
+      ) {
+        desiredBack = sl.back;
+      }
+    }
     if (
-      !rig.hasCustomModel &&
-      (rig.loadout.head !== desiredLoadout.head ||
-        rig.loadout.eyes !== desiredLoadout.eyes ||
-        rig.loadout.back !== desiredLoadout.back)
+      rig.loadout.head !== desiredHead ||
+      rig.loadout.eyes !== desiredEyes ||
+      rig.loadout.back !== desiredBack
     ) {
-      this.setRigLoadout(rig, desiredLoadout);
+      this.setRigLoadout(rig, { head: desiredHead, eyes: desiredEyes, back: desiredBack });
     }
 
     const desiredSkin: SkinId = snapshot.skin ?? 'classic';
@@ -2450,29 +2732,71 @@ export class AnimalMeshFactory {
       rig.customMixer.update(dt);
     }
 
-    if (rig.wasGrounded && !snapshot.grounded && snapshot.vy > 3.5) {
-      rig.squash = 0.24;
+    if (rig.wasGrounded && !snapshot.grounded && snapshot.vy > 3.2) {
+      rig.squash = Math.min(0.3, 0.22 + Math.max(0, snapshot.vy - 3.2) * 0.018);
+      rig.squashVel = 1.1;
     } else if (!rig.wasGrounded && snapshot.grounded) {
-      rig.squash = -0.26;
+      const impactFallSpeed = Math.max(0, -rig.prevVy);
+      const landCrunch = THREE.MathUtils.clamp(0.24 + impactFallSpeed * 0.018, 0.24, 0.36);
+      rig.squash = -landCrunch;
+      rig.squashVel = -1.35;
     }
     rig.wasGrounded = snapshot.grounded;
 
-    // Impact squash-and-stretch on sudden knockback spikes or sudden high-speed launch
+    // 75ms White Combat Hit-Flash + tactile heavy-impact squash crunch
+    if (rig.hitFlashTimer > 0) {
+      rig.hitFlashTimer = Math.max(0, rig.hitFlashTimer - dt);
+    }
+    const suddenDv =
+      rig.prevHp >= 0
+        ? Math.hypot(
+            snapshot.vx - rig.prevVx,
+            snapshot.vy - rig.prevVy,
+            snapshot.vz - rig.prevVz
+          )
+        : 0;
+    const hpDrop = rig.prevHp >= 0 ? rig.prevHp - snapshot.hp : 0;
+
+    if (
+      rig.prevHp >= 0 &&
+      snapshot.alive &&
+      (hpDrop >= 4 ||
+        suddenDv > 6.5 ||
+        (rig.prevAction !== 'ko' && snapshot.action === 'ko') ||
+        (rig.prevAction !== 'parry' && snapshot.action === 'parry'))
+    ) {
+      rig.hitFlashTimer = 0.075;
+    }
+
+    if (rig.hitFlashTimer > 0) {
+      this.applyHitFlashTint(rig);
+    } else if (rig.hitFlashApplied) {
+      rig.hitFlashApplied = false;
+      this.applySkinAndChill(rig);
+    }
+
+    // Impact squash-and-stretch on sudden knockback spikes, heavy hits, parry pop, or high-speed launch
     if (rig.prevHp >= 0 && snapshot.alive) {
-      const dv = Math.hypot(
-        snapshot.vx - rig.prevVx,
-        snapshot.vy - rig.prevVy,
-        snapshot.vz - rig.prevVz
-      );
-      const hpDrop = rig.prevHp - snapshot.hp;
-      if (dv > 5.5 || hpDrop > 6) {
-        rig.squash = -Math.min(0.38, 0.19 + dv * 0.015);
+      if (
+        suddenDv > 5.5 ||
+        hpDrop >= 4 ||
+        (rig.prevAction !== 'ko' && snapshot.action === 'ko')
+      ) {
+        const hitCrunch = Math.min(
+          0.4,
+          0.21 + suddenDv * 0.016 + Math.max(0, hpDrop) * 0.005
+        );
+        rig.squash = Math.min(rig.squash, -hitCrunch);
+        rig.squashVel = -1.6;
+      } else if (rig.prevAction !== 'parry' && snapshot.action === 'parry') {
+        rig.squash = Math.max(rig.squash, 0.22);
+        rig.squashVel = 1.4;
       } else if (
         !snapshot.grounded &&
         Math.hypot(snapshot.vx, snapshot.vy, snapshot.vz) > 10.5 &&
-        rig.squash < 0.12
+        rig.squash < 0.14
       ) {
-        rig.squash = 0.12;
+        rig.squash = 0.14;
       }
     }
 
@@ -2542,11 +2866,11 @@ export class AnimalMeshFactory {
       rig.curBodyRotX = Math.atan2(Math.sin(rig.curBodyRotX), Math.cos(rig.curBodyRotX));
     }
 
-    const squashForce = -rig.squash * 120 - rig.squashVel * 14;
-    rig.squashVel += squashForce * dt;
-    rig.squash += rig.squashVel * dt;
+    const squashForce = -rig.squash * 132 - rig.squashVel * 14.5;
+    rig.squashVel += squashForce * simDt;
+    rig.squash = THREE.MathUtils.clamp(rig.squash + rig.squashVel * simDt, -0.42, 0.36);
     const sy = 1 + rig.squash;
-    const sxz = 1 / Math.sqrt(Math.max(0.65, sy));
+    const sxz = 1 / Math.sqrt(Math.max(0.62, sy));
 
     const isCarried = snapshot.grabbedById !== null;
     let earTarget = THREE.MathUtils.clamp(
@@ -2606,7 +2930,8 @@ export class AnimalMeshFactory {
       (snapshot.vy < -7.5 || Math.hypot(snapshot.vx, snapshot.vy, snapshot.vz) > 12.5);
     const isColdShiver = isSwimming && (snapshot.chillProgress ?? 0) > 0.2;
     const isUltRoarMouth =
-      isUltActive && (snapshot.animal === 'dino' || snapshot.animal === 'duck');
+      isUltActive &&
+      (snapshot.animal === 'dino' || snapshot.animal === 'duck' || snapshot.animal === 'husky');
     const isOShock =
       !isColdShiver &&
       (isUltRoarMouth ||
@@ -2703,7 +3028,6 @@ export class AnimalMeshFactory {
     }
 
     rig.crownMesh.visible =
-      !rig.hasCustomModel &&
       rig.loadout.head !== 'crown' &&
       Boolean(options?.isLeader && snapshot.score > 0);
     rig.localRing.visible = Boolean(options?.isLocalPlayer && snapshot.alive);
@@ -2714,8 +3038,8 @@ export class AnimalMeshFactory {
       const ultHex = ULTIMATES[snapshot.animal]?.color ?? '#facc15';
       if (rig.lastUltColorHex !== ultHex) {
         rig.lastUltColorHex = ultHex;
-        const primaryCol = new THREE.Color(ultHex);
-        const brightCol = primaryCol.clone().lerp(new THREE.Color(0xffffff), 0.52);
+        const primaryCol = SCRATCH_PRIMARY_COLOR.set(ultHex);
+        const brightCol = SCRATCH_BRIGHT_COLOR.copy(primaryCol).lerp(COLOR_WHITE, 0.52);
         const baseRingMat = rig.ultAuraGroup.userData.baseRingMat as THREE.MeshBasicMaterial | undefined;
         const crestMat = rig.ultAuraGroup.userData.crestMat as THREE.MeshBasicMaterial | undefined;
         const orbitMat = rig.ultAuraGroup.userData.orbitMat as THREE.MeshBasicMaterial | undefined;
@@ -4065,6 +4389,39 @@ export class AnimalMeshFactory {
               rLegX = -stomp * 0.88;
               break;
             }
+            case 'golden': {
+              // Cú Húc Hoàng Kim: Blazing Golden Retriever Heroic Shoulder-Ram Rush!
+              const rush = Math.sin(time * 23);
+              bodyPosY = -0.06 + Math.abs(rush) * 0.15;
+              bodyRotX = 0.58;
+              bodyRotZ = rush * 0.14;
+              headRotX = -0.32;
+              lArmX = -1.32 - rush * 0.48;
+              rArmX = -1.32 + rush * 0.48;
+              lArmZ = -0.32;
+              rArmZ = 0.32;
+              lLegX = rush * 0.94;
+              rLegX = -rush * 0.94;
+              tailY = Math.sin(time * 30) * 0.8;
+              break;
+            }
+            case 'husky': {
+              // Hú Bão Tuyết: Dramatic Skyward Siberian Blizzard Wolf Howl!
+              const howlVib = Math.sin(time * 38) * 0.048;
+              bodyPosY = -0.05 + Math.abs(Math.sin(time * 11)) * 0.06;
+              bodyRotX = -0.26 + howlVib;
+              headRotX = -0.64 + howlVib * 1.25;
+              headRotZ = Math.cos(time * 32) * 0.055;
+              lArmX = -0.78;
+              rArmX = -0.78;
+              lArmZ = -0.72;
+              rArmZ = 0.72;
+              lLegX = isMoving ? swing * 0.68 : -0.22;
+              rLegX = isMoving ? -swing * 0.68 : 0.22;
+              tailX = 0.46;
+              tailY = Math.sin(time * 20) * 0.68;
+              break;
+            }
             case 'corgi':
             default: {
               // Royal Torpedo Charge / Sonic Hip Ram!
@@ -4546,6 +4903,11 @@ export class AnimalMeshFactory {
       targetCapeZ
     );
 
+    // Keep paws planted cleanly on the floor during grounded landing & heavy-hit squash crunch
+    if (snapshot.grounded && !isKo && !isDowned && !isSwimming && !isFrozen && rig.squash < 0) {
+      rig.bodyPivot.position.y = rig.curBodyY + rig.squash * 0.47;
+    }
+
     rig.prevVx = snapshot.vx;
     rig.prevVy = snapshot.vy;
     rig.prevVz = snapshot.vz;
@@ -4554,6 +4916,23 @@ export class AnimalMeshFactory {
     rig.prevAction = snapshot.action;
     rig.prevActionTimer = snapshot.actionTimer;
     rig.prevWeaponType = snapshot.weaponType;
+
+    if (rig.hasCustomModel) {
+      this.updateCustomGlbPose(
+        rig,
+        snapshot,
+        dt,
+        time,
+        horizSpeed,
+        isMoving,
+        isKo,
+        isFrozen,
+        isSwimming,
+        isDowned,
+        isReviving,
+        isUltActive
+      );
+    }
 
     if (rig.earLeftPivot && rig.earRightPivot && !isFrozen) {
       const bounce = rig.earAngle + (isMoving ? Math.sin(rig.walkPhase * 2) * 0.09 : 0);
@@ -4580,6 +4959,12 @@ export class AnimalMeshFactory {
       ? Math.sin(time * (7.5 + horizSpeed * 0.55)) * 0.24
       : Math.sin(time * 3.4) * 0.13;
     this.applyWingFlutter(rig, wingTarget, dt);
+    this.applyFestiveHeadMotion(
+      rig,
+      time,
+      isFrozen ? 0 : isMoving ? 0.55 + Math.min(0.65, horizSpeed * 0.08) : snapshot.action === 'celebrate' || hasEmote ? 0.9 : 0.16,
+      isFrozen ? 0 : rig.earAngle
+    );
 
     // Champion Streak Fire: golden-amber flame wisps + swirling double-helix ember particles (onFireStreak === true)
     const showStreakAura = Boolean(snapshot.onFireStreak) && snapshot.alive && !isFrozen;
@@ -4630,12 +5015,22 @@ export class AnimalMeshFactory {
     }
 
     const showHud = options?.showHud ?? true;
+    const isLocalHud = Boolean(options?.isLocalPlayer);
     const invSqrtScale = 1 / Math.sqrt(Math.max(0.6, rig.curSizeScale));
     const titleId: TitleId = snapshot.title ?? 'none';
     const hasTitleBadge = Boolean(titleId !== 'none' && TITLES[titleId]?.badge);
+    const baseNameY =
+      rig.loadout.head === 'reindeer_antlers'
+        ? 1.44
+        : rig.loadout.head !== 'none' || rig.crownMesh.visible
+        ? 1.39
+        : 1.35;
     rig.nameSprite.visible = showHud && snapshot.alive;
     if (rig.nameSprite.visible) {
-      rig.nameSprite.scale.set(2.06 * invSqrtScale, 0.8 * invSqrtScale, 1);
+      const nameW = (isLocalHud ? 1.82 : 1.74) * invSqrtScale;
+      const nameH = (isLocalHud ? 0.6825 : 0.6525) * invSqrtScale;
+      rig.nameSprite.position.y = baseNameY;
+      rig.nameSprite.scale.set(nameW, nameH, 1);
       const revProg = THREE.MathUtils.clamp(snapshot.reviveProgress ?? 0, 0, 1);
       const downedRemain = THREE.MathUtils.clamp((snapshot.downedTimer ?? 0) / 12, 0, 1);
       const barRatio = isDowned
@@ -4646,9 +5041,27 @@ export class AnimalMeshFactory {
         ? 1 - Math.max(0, Math.min(1, snapshot.koTimer / Math.max(0.1, snapshot.maxKoTimer)))
         : Math.max(0, Math.min(1, snapshot.stamina / Math.max(1, snapshot.maxStamina)));
       const quantized = Math.round(barRatio * 24);
-      const hudKey = `${snapshot.name}|${snapshot.color}|${rig.activeTeam ?? ''}|${titleId}|${snapshot.onFireStreak ? 1 : 0}|${isKo ? 1 : 0}|${isFrozen ? 1 : 0}|${isDowned ? (revProg > 0.01 ? 2 : 1) : 0}|${quantized}`;
-      if (hudKey !== rig.lastHudKey) {
-        rig.lastHudKey = hudKey;
+      const hudFlags =
+        (snapshot.onFireStreak ? 1 : 0) |
+        (isKo ? 2 : 0) |
+        (isFrozen ? 4 : 0) |
+        (isDowned ? (revProg > 0.01 ? 16 : 8) : 0);
+      if (
+        rig.lastHudKey === '' ||
+        rig.lastHudQuant !== quantized ||
+        rig.lastHudFlags !== hudFlags ||
+        rig.lastHudName !== snapshot.name ||
+        rig.lastHudColor !== snapshot.color ||
+        rig.lastHudTeam !== rig.activeTeam ||
+        rig.lastHudTitle !== titleId
+      ) {
+        rig.lastHudName = snapshot.name;
+        rig.lastHudColor = snapshot.color;
+        rig.lastHudTeam = rig.activeTeam;
+        rig.lastHudTitle = titleId;
+        rig.lastHudFlags = hudFlags;
+        rig.lastHudQuant = quantized;
+        rig.lastHudKey = `${snapshot.name}|${snapshot.color}|${rig.activeTeam ?? ''}|${titleId}|${hudFlags}|${quantized}`;
         this.redrawHudSprite(
           rig,
           snapshot.name,
@@ -4667,7 +5080,13 @@ export class AnimalMeshFactory {
     }
 
     // Floating crisp 3D speech callout bubble above head
-    const explicitSpeech = snapshot.speechText?.trim() || '';
+    const rawSpeech = snapshot.speechText;
+    const explicitSpeech =
+      rawSpeech && rawSpeech.length > 0
+        ? rawSpeech.charCodeAt(0) <= 32 || rawSpeech.charCodeAt(rawSpeech.length - 1) <= 32
+          ? rawSpeech.trim()
+          : rawSpeech
+        : '';
     const emoteSpeech =
       !explicitSpeech && snapshot.emote && snapshot.emoteTimer > 0
         ? CALLOUT_BUBBLES[snapshot.emote]?.text ?? ''
@@ -4680,13 +5099,15 @@ export class AnimalMeshFactory {
         this.redrawSpeechSprite(rig, activeSpeech);
       }
       rig.speechPop = dampVal(rig.speechPop, 1, 18, dt);
-      const bob = Math.sin(time * 5.5) * 0.032;
+      const bob = Math.sin(time * 5.5) * 0.03;
       rig.speechSprite.visible = true;
-      const baseSpeechY = rig.nameSprite.visible ? (hasTitleBadge ? 1.84 : 1.72) : 1.36;
+      const baseSpeechY = rig.nameSprite.visible
+        ? baseNameY + (hasTitleBadge ? 0.44 : 0.34)
+        : 1.36;
       rig.speechSprite.position.y = baseSpeechY + bob;
       rig.speechSprite.scale.set(
-        2.22 * rig.speechPop * invSqrtScale,
-        0.666 * rig.speechPop * invSqrtScale,
+        1.96 * rig.speechPop * invSqrtScale,
+        0.588 * rig.speechPop * invSqrtScale,
         1
       );
     } else {
@@ -4716,9 +5137,11 @@ export class AnimalMeshFactory {
     rig.speechSprite.visible = false;
     rig.koEyes.visible = false;
     rig.bodyPivot.visible = true;
-    if (rig.appliedChillQuant !== 0) {
+    if (rig.appliedChillQuant !== 0 || rig.hitFlashTimer > 0 || rig.hitFlashApplied) {
       rig.curChillProgress = 0;
       rig.appliedChillQuant = 0;
+      rig.hitFlashTimer = 0;
+      rig.hitFlashApplied = false;
       this.applySkinAndChill(rig);
     }
     this.syncEquippedWeapon(rig, null);
@@ -4839,6 +5262,36 @@ export class AnimalMeshFactory {
       ? Math.sin(time * 14.5) * 0.38
       : Math.sin(time * 3.2) * 0.14;
     this.applyWingFlutter(rig, menuWingTarget, dt);
+    this.applyFestiveHeadMotion(
+      rig,
+      time,
+      celebrate ? 0.92 : 0.2,
+      celebrate ? -Math.abs(Math.sin(time * 7.2)) * 0.34 : Math.sin(time * 2.8) * 0.06
+    );
+
+    if (rig.hasCustomModel) {
+      const hop = celebrate ? Math.abs(Math.sin(time * 7.2)) : 0;
+      const idleBob = Math.sin(time * 2.8) * 0.022;
+      const targetY = 0.05 + (celebrate ? hop * 0.14 : idleBob);
+      const targetRotY = celebrate ? Math.sin(time * 4.2) * 0.26 : Math.sin(time * 1.2) * 0.08;
+      const targetRotZ = celebrate ? Math.sin(time * 7.2) * 0.1 : Math.sin(time * 1.8) * 0.03;
+      const targetSq = celebrate ? hop * 0.12 - 0.04 : idleBob * 0.8;
+      rig.curCustomY = dampVal(rig.curCustomY, targetY, 15, dt);
+      rig.curCustomZ = dampVal(rig.curCustomZ, 0, 15, dt);
+      rig.curCustomRotX = dampVal(rig.curCustomRotX, 0, 15, dt);
+      rig.curCustomRotY = dampVal(rig.curCustomRotY, targetRotY, 15, dt);
+      rig.curCustomRotZ = dampVal(rig.curCustomRotZ, targetRotZ, 15, dt);
+      rig.curCustomSquash = dampVal(rig.curCustomSquash, targetSq, 16, dt);
+      const csy = 1 + rig.curCustomSquash;
+      const csxz = 1 / Math.sqrt(Math.max(0.7, csy));
+      rig.customModelContainer.position.set(0, rig.curCustomY, rig.curCustomZ);
+      rig.customModelContainer.rotation.set(
+        rig.curCustomRotX,
+        rig.curCustomRotY,
+        rig.curCustomRotZ
+      );
+      rig.customModelContainer.scale.set(csxz, csy, csxz);
+    }
   }
 
   public updatePodiumPose(rig: AnimalRig, dt: number, time: number, rank: number): void {
@@ -4862,18 +5315,21 @@ export class AnimalMeshFactory {
     rig.bodyPivot.visible = true;
     rig.curSizeScale = 1;
     rig.root.scale.setScalar(1);
-    if (rig.appliedChillQuant !== 0) {
+    if (rig.appliedChillQuant !== 0 || rig.hitFlashTimer > 0 || rig.hitFlashApplied) {
       rig.curChillProgress = 0;
       rig.appliedChillQuant = 0;
+      rig.hitFlashTimer = 0;
+      rig.hitFlashApplied = false;
       this.applySkinAndChill(rig);
     }
-    rig.crownMesh.visible = !rig.hasCustomModel && rig.loadout.head !== 'crown' && rank === 0;
+    rig.crownMesh.visible = rig.loadout.head !== 'crown' && rank === 0;
     this.syncEquippedWeapon(rig, null);
     rig.leftArmPivot.position.set(-0.355, 0.12, 0.02);
     rig.rightArmPivot.position.set(0.355, 0.12, 0.02);
     rig.leftArmLimb.scale.set(1, 1, 1);
     rig.rightArmLimb.scale.set(1, 1, 1);
-    rig.headPivot.scale.set(1, 1, 1);
+    const podiumHeadScale = rig.hasCustomModel && rig.customGlbFit ? rig.customGlbFit.headScale : 1;
+    rig.headPivot.scale.setScalar(podiumHeadScale);
 
     if (rig.customMixer) {
       rig.customMixer.update(dt);
@@ -4907,6 +5363,188 @@ export class AnimalMeshFactory {
     this.updateEarTips(rig, -Math.abs(Math.sin(phase * 5.5)) * 0.26, Math.sin(phase * 3.2) * 0.05);
     const podiumWingTarget = Math.sin(phase * (rank === 0 ? 13.5 : 9.5)) * (rank === 0 ? 0.36 : 0.22);
     this.applyWingFlutter(rig, podiumWingTarget, dt);
+    this.applyFestiveHeadMotion(
+      rig,
+      phase,
+      rank === 0 ? 0.95 : 0.55,
+      -Math.abs(Math.sin(phase * (rank === 0 ? 6.5 : 4.5))) * 0.3
+    );
+
+    if (rig.hasCustomModel) {
+      const hop = Math.abs(Math.sin(phase * (rank === 0 ? 6.5 : 4.5)));
+      const sq = hop * (rank === 0 ? 0.13 : 0.07) - 0.03;
+      const csy = 1 + sq;
+      const csxz = 1 / Math.sqrt(Math.max(0.72, csy));
+      rig.customModelContainer.position.set(0, 0.05 + hop * (rank === 0 ? 0.08 : 0.04), 0);
+      rig.customModelContainer.rotation.set(
+        0,
+        Math.sin(phase * 3.2) * (rank === 0 ? 0.18 : 0.1),
+        Math.sin(phase * 5.0) * 0.07
+      );
+      rig.customModelContainer.scale.set(csxz, csy, csxz);
+    }
+  }
+
+  private updateCustomGlbPose(
+    rig: AnimalRig,
+    snapshot: FighterSnapshot,
+    dt: number,
+    time: number,
+    horizSpeed: number,
+    isMoving: boolean,
+    isKo: boolean,
+    isFrozen: boolean,
+    isSwimming: boolean,
+    isDowned: boolean,
+    isReviving: boolean,
+    isUltActive: boolean
+  ): void {
+    let targetY = 0.05;
+    let targetZ = 0;
+    let targetRotX = 0;
+    let targetRotY = 0;
+    let targetRotZ = 0;
+    let targetSquash = rig.squash * 0.72;
+
+    const waddle = Math.sin(rig.walkPhase);
+    const stride = Math.cos(rig.walkPhase);
+
+    if (isFrozen) {
+      targetY = 0.05;
+      targetSquash = 0;
+    } else if (isKo) {
+      targetY = -0.02;
+      targetSquash = -0.08;
+    } else if (isDowned) {
+      // Dramatic slumped SOS pose
+      const revProg = THREE.MathUtils.clamp(snapshot.reviveProgress ?? 0, 0, 1);
+      const breathe = Math.sin(time * 4.6) * 0.02;
+      targetY = -0.09 + revProg * 0.06 + breathe;
+      targetRotX = 0.28 - revProg * 0.14;
+      targetRotZ = 0.14 * (1 - revProg * 0.5);
+      targetSquash = -0.1 + breathe;
+    } else if (isReviving) {
+      const pat = Math.sin(time * 15);
+      targetY = -0.03 + Math.abs(pat) * 0.03;
+      targetZ = 0.08;
+      targetRotX = 0.22 + pat * 0.04;
+    } else if (isSwimming) {
+      // Buoyant swim bob, paddle twist & cold-water hypothermia shiver
+      const chill = THREE.MathUtils.clamp(snapshot.chillProgress ?? 0, 0, 1);
+      const bob = Math.sin(time * 6.5) * 0.05;
+      const shiver = Math.sin(time * (40 + chill * 26)) * (0.025 + chill * 0.085);
+      const paddle = Math.sin(time * (13 - chill * 4));
+      targetY = -0.05 + bob;
+      targetRotX = 0.22;
+      targetRotY = paddle * 0.24;
+      targetRotZ = shiver;
+    } else if (snapshot.action === 'dropkick') {
+      // Horizontal airborne flying dropkick dive + heroic stretch
+      targetY = 0.16;
+      targetZ = 0.14;
+      targetRotX = -0.34;
+      targetRotZ = 0.18;
+      targetSquash = 0.16;
+    } else if (snapshot.action === 'headbutt') {
+      // Forward torpedo headbutt ram
+      targetY = 0.06;
+      targetZ = 0.22;
+      targetRotX = 0.36;
+      targetSquash = 0.12;
+    } else if (snapshot.action === 'dodge') {
+      // Tight tucked 360° dodge somersault boost (layered smoothly with bodyPivot 2*PI X-roll)
+      const rawDodge = snapshot.dodgeTimer ?? snapshot.actionTimer;
+      const p = 1 - THREE.MathUtils.clamp(rawDodge / Math.max(0.2, rig.dodgeDuration), 0, 1);
+      targetY = 0.05 + Math.sin(p * Math.PI) * 0.12;
+      targetSquash = -0.14;
+    } else if (snapshot.action === 'punch') {
+      // Snappy forward punch lunge & dynamic shoulder-whip yaw twist
+      const p = 1 - THREE.MathUtils.clamp(snapshot.actionTimer / Math.max(0.18, rig.punchDuration), 0, 1);
+      const punchArc = Math.sin(p * Math.PI);
+      const handSign = snapshot.punchHand === 'left' ? -1 : 1;
+      targetZ = punchArc * 0.25;
+      targetRotX = punchArc * 0.24;
+      targetRotY =
+        rig.punchVariant === 'haymaker'
+          ? 0
+          : handSign * punchArc * 0.52;
+      targetSquash += punchArc * 0.09;
+    } else if (isUltActive) {
+      // Energetic Ultimate surge per species
+      if (snapshot.animal === 'husky' || snapshot.animal === 'dino') {
+        const vib = Math.sin(time * 40) * 0.04;
+        targetY = 0.08 + Math.abs(Math.sin(time * 11)) * 0.05;
+        targetRotX = -0.22 + vib;
+        targetSquash = 0.1;
+      } else {
+        const rush = Math.sin(time * 22);
+        targetY = 0.06 + Math.abs(rush) * 0.12;
+        targetZ = 0.12;
+        targetRotX = 0.22;
+        targetRotZ = rush * 0.14;
+        targetSquash = Math.abs(rush) * 0.12;
+      }
+    } else if (
+      snapshot.action === 'celebrate' ||
+      (snapshot.emote && snapshot.emoteTimer > 0)
+    ) {
+      // Joyful elastic celebrate / emote hop & wiggle
+      const hop = Math.abs(Math.sin(time * 8.2));
+      targetY = 0.05 + hop * 0.16;
+      targetRotY = Math.sin(time * 5.5) * 0.26;
+      targetRotZ = Math.cos(time * 8.2) * 0.12;
+      targetSquash += hop * 0.14 - 0.04;
+    } else if (!snapshot.grounded) {
+      // Expressive mid-air jump stretch / descent tuck
+      const airStretch = THREE.MathUtils.clamp(snapshot.vy * 0.022, -0.14, 0.18);
+      targetY = 0.07;
+      targetRotX = THREE.MathUtils.clamp(-snapshot.vy * 0.02, -0.18, 0.22);
+      targetSquash += airStretch;
+    } else if (isMoving || snapshot.action === 'run') {
+      // Cheerful Party-Animals bouncy run waddle tilt & stride hip-twist!
+      const sprintBoost = horizSpeed > 6.5 ? 1.25 : 1.0;
+      const bounce = Math.abs(waddle);
+      targetY = 0.05 + bounce * 0.085 * sprintBoost;
+      targetRotX = 0.11 * sprintBoost;
+      targetRotZ = waddle * 0.135 * sprintBoost;
+      targetRotY = stride * 0.21 * sprintBoost;
+      targetSquash += (bounce - 0.4) * 0.11;
+    } else {
+      // Cozy bouncy idle breathing & curious micro-sway
+      const breathe = Math.sin(time * 3.2);
+      targetY = 0.05 + breathe * 0.02;
+      targetRotY = Math.sin(time * 1.4) * 0.06;
+      targetRotZ = Math.cos(time * 1.9) * 0.028;
+      targetSquash += breathe * 0.025;
+    }
+
+    const blend = snapshot.action === 'punch' || snapshot.action === 'dropkick' ? 24 : 16;
+    rig.curCustomY = dampVal(rig.curCustomY, targetY, blend, dt);
+    rig.curCustomZ = dampVal(rig.curCustomZ, targetZ, blend, dt);
+    rig.curCustomRotX = dampVal(rig.curCustomRotX, targetRotX, blend, dt);
+    rig.curCustomRotY = dampVal(rig.curCustomRotY, targetRotY, blend, dt);
+    rig.curCustomRotZ = dampVal(rig.curCustomRotZ, targetRotZ, blend, dt);
+    const squashBlend = rig.hitFlashTimer > 0 || Math.abs(rig.squash) > 0.18 ? 26 : 18;
+    rig.curCustomSquash = dampVal(
+      rig.curCustomSquash,
+      THREE.MathUtils.clamp(targetSquash, -0.3, 0.32),
+      squashBlend,
+      dt
+    );
+
+    const csy = 1 + rig.curCustomSquash;
+    const csxz = 1 / Math.sqrt(Math.max(0.66, csy));
+    const groundedFootHold =
+      snapshot.grounded && !isKo && !isDowned && !isSwimming && !isFrozen
+        ? Math.min(0, rig.curCustomSquash) * 0.52
+        : 0;
+    rig.customModelContainer.position.set(0, rig.curCustomY + groundedFootHold, rig.curCustomZ);
+    rig.customModelContainer.rotation.set(
+      rig.curCustomRotX,
+      rig.curCustomRotY,
+      rig.curCustomRotZ
+    );
+    rig.customModelContainer.scale.set(csxz, csy, csxz);
   }
 
   private applyWingFlutter(rig: AnimalRig, targetFlap: number, dt: number): void {
@@ -4917,13 +5555,38 @@ export class AnimalMeshFactory {
     rig.wingRightPivot.rotation.set(0.06, 0.34 + flap, 0.12 - flap * 0.28);
   }
 
+  private applyFestiveHeadMotion(
+    rig: AnimalRig,
+    time: number,
+    energy: number,
+    verticalLag: number
+  ): void {
+    if (rig.accessoryNodes.santa_hat.visible) {
+      const swayZ = Math.sin(time * (4.2 + energy * 5.2)) * (0.08 + energy * 0.24) + verticalLag * 0.65;
+      const swayX = Math.cos(time * (3.6 + energy * 4.5)) * (0.05 + energy * 0.16) + verticalLag * 0.35;
+      rig.santaPomPivot.rotation.set(swayX, 0, swayZ);
+    }
+    if (rig.accessoryNodes.reindeer_antlers.visible) {
+      for (let i = 0; i < rig.antlerBellPivots.length; i++) {
+        const bell = rig.antlerBellPivots[i];
+        const side = i === 0 ? -1 : 1;
+        const jingle = Math.sin(time * (8.5 + energy * 9.5) + i * 1.4) * (0.09 + energy * 0.32);
+        const swingX = Math.cos(time * (7.0 + energy * 8.0) + i * 0.9) * (0.06 + energy * 0.2) + verticalLag * 0.4;
+        bell.rotation.set(swingX, 0, side * 0.08 + jingle);
+      }
+    }
+  }
+
   private updateEarTips(rig: AnimalRig, tipBounce: number, tipSway = 0): void {
-    for (const [idx, pivot] of [rig.earLeftPivot, rig.earRightPivot].entries()) {
-      const tip = pivot?.userData.earTip as THREE.Group | undefined;
-      if (!tip) continue;
-      const side = idx === 0 ? 1 : -1;
-      tip.rotation.x = (tip.userData.baseRotX as number) + tipBounce;
-      tip.rotation.z = (tip.userData.baseRotZ as number) + tipSway * side;
+    const leftTip = rig.earLeftPivot?.userData.earTip as THREE.Group | undefined;
+    if (leftTip) {
+      leftTip.rotation.x = (leftTip.userData.baseRotX as number) + tipBounce;
+      leftTip.rotation.z = (leftTip.userData.baseRotZ as number) + tipSway;
+    }
+    const rightTip = rig.earRightPivot?.userData.earTip as THREE.Group | undefined;
+    if (rightTip) {
+      rightTip.rotation.x = (rightTip.userData.baseRotX as number) + tipBounce;
+      rightTip.rotation.z = (rightTip.userData.baseRotZ as number) - tipSway;
     }
   }
 
@@ -5021,7 +5684,12 @@ export class AnimalMeshFactory {
     rig.bodyPivot.scale.set(sxz, sy, sxz);
     rig.bodyPivot.rotation.set(rig.curBodyRotX, rig.curBodyRotY, rig.curBodyRotZ);
     rig.headPivot.rotation.set(rig.curHeadRotX, rig.curHeadRotY, rig.curHeadRotZ);
-    rig.headPivot.scale.set(rig.curHeadScaleX, rig.curHeadScaleY, rig.curHeadScaleZ);
+    const baseHeadScale = rig.hasCustomModel && rig.customGlbFit ? rig.customGlbFit.headScale : 1;
+    rig.headPivot.scale.set(
+      rig.curHeadScaleX * baseHeadScale,
+      rig.curHeadScaleY * baseHeadScale,
+      rig.curHeadScaleZ * baseHeadScale
+    );
     rig.leftArmPivot.position.set(rig.curLArmPosX, rig.curLArmPosY, rig.curLArmPosZ);
     rig.rightArmPivot.position.set(rig.curRArmPosX, rig.curRArmPosY, rig.curRArmPosZ);
     rig.leftArmLimb.scale.set(1, rig.curLArmScaleY, 1);
@@ -5117,11 +5785,13 @@ export class AnimalMeshFactory {
     rig.rightEyelid.rotation.x = lidRot;
 
     const showGlints = effectiveClose < 0.62;
-    for (const lid of [rig.leftEyelid, rig.rightEyelid]) {
-      const glints = lid.userData.glints as THREE.Object3D[] | undefined;
-      if (glints) {
-        for (const g of glints) g.visible = showGlints;
-      }
+    const leftGlints = rig.leftEyelid.userData.glints as THREE.Object3D[] | undefined;
+    if (leftGlints) {
+      for (let i = 0; i < leftGlints.length; i++) leftGlints[i].visible = showGlints;
+    }
+    const rightGlints = rig.rightEyelid.userData.glints as THREE.Object3D[] | undefined;
+    if (rightGlints) {
+      for (let i = 0; i < rightGlints.length; i++) rightGlints[i].visible = showGlints;
     }
 
     // Sculpted 3D O-mouth / chattering grimace / panting mouth
@@ -5255,29 +5925,30 @@ export class AnimalMeshFactory {
     const irisBase = new THREE.Color(irisHex);
     const irisBright = irisBase.clone().lerp(new THREE.Color(0xffffff), 0.36);
 
-    const eyeAcrylic = acrylicMat(0x0b0a10, 0.02);
+    const eyeAcrylic = acrylicMat(0x09080f, 0.016);
     const irisRingMat = new THREE.MeshPhysicalMaterial({
       color: irisBase,
       emissive: irisBase,
-      emissiveIntensity: 0.32,
-      roughness: 0.03,
+      emissiveIntensity: 0.36,
+      roughness: 0.025,
       metalness: 0.02,
-      ior: 1.52,
-      reflectivity: 0.94,
-      envMapIntensity: 1.4,
+      ior: 1.54,
+      reflectivity: 0.96,
+      envMapIntensity: 1.5,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.025,
+      clearcoatRoughness: 0.018,
     });
     const irisCrescentMat = new THREE.MeshBasicMaterial({
       color: irisBright,
       transparent: true,
-      opacity: 0.84,
+      opacity: 0.88,
     });
     const socketRimMat = plushMat(
       new THREE.Color(ANIMALS[animal].primaryColor).multiplyScalar(0.68).getHex(),
       0.92
     );
     const eyeSpec = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const eyeSecondarySpec = new THREE.MeshBasicMaterial({ color: 0xf0f9ff });
     const lashMat = plushMat(0x1b1722, 0.85);
     lashMat.userData.noSkin = true;
     const koMat = new THREE.MeshBasicMaterial({ color: 0x1f2430 });
@@ -5365,19 +6036,19 @@ export class AnimalMeshFactory {
       eyeSocket.add(irisCrescent);
 
       // 3-point Pixar catchlights (conformed tightly to eyeball curvature so eyelids cover 100%)
-      const glintMain = new THREE.Mesh(new THREE.SphereGeometry(0.019, 10, 10), eyeSpec);
-      glintMain.scale.set(1.16, 0.9, 0.24);
+      const glintMain = new THREE.Mesh(new THREE.SphereGeometry(0.0205, 10, 10), eyeSpec);
+      glintMain.scale.set(1.18, 0.92, 0.24);
       glintMain.rotation.z = 0.35;
-      glintMain.position.set(0.017, 0.021, 0.0495);
+      glintMain.position.set(0.0175, 0.0215, 0.0498);
       eyeSocket.add(glintMain);
 
-      const glintMid = new THREE.Mesh(new THREE.SphereGeometry(0.0086, 8, 8), eyeSpec);
+      const glintMid = new THREE.Mesh(new THREE.SphereGeometry(0.009, 8, 8), eyeSpec);
       glintMid.scale.set(1, 1, 0.38);
       glintMid.position.set(-0.018, 0.022, 0.0498);
       eyeSocket.add(glintMid);
 
-      const glintLower = new THREE.Mesh(new THREE.SphereGeometry(0.007, 8, 8), eyeSpec);
-      glintLower.scale.set(1, 1, 0.38);
+      const glintLower = new THREE.Mesh(new THREE.SphereGeometry(0.0076, 8, 8), eyeSecondarySpec);
+      glintLower.scale.set(1.06, 0.96, 0.38);
       glintLower.position.set(-0.014, -0.021, 0.05);
       eyeSocket.add(glintLower);
 
@@ -7104,6 +7775,237 @@ export class AnimalMeshFactory {
         tailPivot.add(tailSpike2);
         break;
       }
+
+      case 'golden': {
+        // Chó Vàng Golden: warm honey-gold retriever plush, cream muzzle & cheek fluff,
+        // articulated floppy folded drop-ears, sky-blue collar with gold charm & feathered plume tail!
+        for (const side of [-1, 1]) {
+          const goldenCheekGeo = makeHeadConformPatchGeometry(
+            side * 0.41,
+            -0.23,
+            0.25,
+            0.18,
+            side * 0.14,
+            0.0062,
+            false
+          );
+          headPivot.add(new THREE.Mesh(goldenCheekGeo, secondary));
+        }
+
+        const goldenChinGeo = makeHeadConformPatchGeometry(0, -0.27, 0.26, 0.15, 0, 0.006, false);
+        headPivot.add(new THREE.Mesh(goldenChinGeo, secondary));
+
+        this.addPlushMuzzle(headPivot, secondary, noseAcrylic, {
+          y: -0.088,
+          z: 0.324,
+          scale: 1.08,
+        });
+
+        // Friendly rosy retriever tongue peek below smile
+        const tongueMat = plushMat('#ff758f', 0.72);
+        tongueMat.userData.noSkin = true;
+        const tongue = new THREE.Mesh(new THREE.SphereGeometry(0.036, 10, 8), tongueMat);
+        tongue.scale.set(1.05, 0.55, 0.95);
+        tongue.position.set(0, -0.148, 0.382);
+        tongue.rotation.x = 0.25;
+        headPivot.add(tongue);
+
+        // Sky-blue collar with brushed-gold medallion dog tag (hidden under scarf)
+        const goldenCollar = new THREE.Group();
+        const collarBand = new THREE.Mesh(new THREE.TorusGeometry(0.284, 0.042, 10, 24), accent);
+        collarBand.rotation.x = Math.PI / 2 + 0.13;
+        collarBand.position.set(0, 0.254, 0.022);
+        collarBand.castShadow = true;
+        goldenCollar.add(collarBand);
+
+        const goldCharmMat = makePbrMaterial('brushedGoldMetal', {
+          color: 0xffd54f,
+          roughness: 0.2,
+          metalness: 0.88,
+        });
+        const tagDisc = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.044, 0.044, 0.018, 16),
+          goldCharmMat
+        );
+        tagDisc.rotation.x = Math.PI / 2 + 0.15;
+        tagDisc.position.set(0, 0.195, 0.312);
+        goldenCollar.add(tagDisc);
+
+        bodyPivot.add(goldenCollar);
+        builtInCollar = goldenCollar;
+
+        // Articulated floppy folded Golden Retriever drop-ears with bouncy earTips!
+        earLeftPivot = new THREE.Group();
+        earRightPivot = new THREE.Group();
+        earLeftPivot.position.set(-0.315, 0.175, 0.015);
+        earRightPivot.position.set(0.315, 0.175, 0.015);
+        headPivot.add(earLeftPivot, earRightPivot);
+        baseEarRotX = 0.06;
+        baseEarRotZ = 0.18;
+        earLeftPivot.rotation.set(baseEarRotX, 0, baseEarRotZ);
+        earRightPivot.rotation.set(baseEarRotX, 0, -baseEarRotZ);
+
+        const darkGoldEarMat = plushMat('#cf963c', 0.86);
+        for (const [idx, pivot] of [earLeftPivot, earRightPivot].entries()) {
+          const side = idx === 0 ? -1 : 1;
+          const foldTop = new THREE.Mesh(new THREE.SphereGeometry(0.088, 12, 10), darkGoldEarMat);
+          foldTop.scale.set(0.75, 0.82, 1.12);
+          foldTop.position.set(side * 0.025, 0.01, 0);
+          foldTop.castShadow = true;
+          pivot.add(foldTop);
+
+          const earTip = new THREE.Group();
+          const tipBaseRotX = 0.08;
+          const tipBaseRotZ = side * -0.14;
+          earTip.position.set(side * 0.042, -0.025, 0.012);
+          earTip.rotation.set(tipBaseRotX, 0, tipBaseRotZ);
+          earTip.userData = { baseRotX: tipBaseRotX, baseRotZ: tipBaseRotZ };
+
+          const dropLobe = makeCapsule(0.078, 0.145, darkGoldEarMat);
+          dropLobe.scale.set(0.54, 1.0, 1.16);
+          dropLobe.position.set(side * 0.018, -0.115, 0.01);
+          dropLobe.castShadow = true;
+          earTip.add(dropLobe);
+
+          pivot.add(earTip);
+          pivot.userData.earTip = earTip;
+        }
+
+        // Feathered Golden Retriever plume tail with creamy fringe tufts
+        const goldenTailCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(0, 0.01, 0.03),
+          new THREE.Vector3(0, 0.04, -0.18),
+          new THREE.Vector3(0, 0.13, -0.36),
+          new THREE.Vector3(0, 0.23, -0.46),
+        ]);
+        const goldenTailGeo = new THREE.TubeGeometry(goldenTailCurve, 18, 0.082, 12, false);
+        const gtPos = goldenTailGeo.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < gtPos.count; i++) {
+          const ringU = Math.floor(i / 13) / 18;
+          const taper = 1 - 0.45 * Math.pow(ringU, 1.3);
+          gtPos.setX(i, gtPos.getX(i) * taper);
+        }
+        goldenTailGeo.computeVertexNormals();
+        const goldenTailMesh = new THREE.Mesh(goldenTailGeo, primary);
+        goldenTailMesh.castShadow = true;
+        tailPivot.add(goldenTailMesh);
+
+        for (const [fy, fz, fLen] of [
+          [-0.01, -0.17, 0.09],
+          [0.05, -0.29, 0.105],
+          [0.14, -0.39, 0.085],
+        ]) {
+          const featherTuft = makeCapsule(0.036, fLen, secondary);
+          featherTuft.scale.set(0.55, 1, 1.05);
+          featherTuft.position.set(0, fy, fz);
+          featherTuft.rotation.x = 0.55;
+          tailPivot.add(featherTuft);
+        }
+        break;
+      }
+
+      case 'husky': {
+        // Chó Husky Ngáo: slate-grey coat + iconic snow-white Siberian facial mask & forehead clover blaze,
+        // erect snow-lined Husky ears, sky-blue arctic collar & brushy white-tipped sickle tail!
+        for (const side of [-1, 1]) {
+          const huskyMaskCheekGeo = makeHeadConformPatchGeometry(
+            side * 0.42,
+            -0.16,
+            0.29,
+            0.24,
+            side * 0.12,
+            0.0064,
+            false
+          );
+          headPivot.add(new THREE.Mesh(huskyMaskCheekGeo, secondary));
+
+          const huskyBrowMaskGeo = makeHeadConformPatchGeometry(
+            side * 0.25,
+            0.26,
+            0.145,
+            0.115,
+            side * -0.16,
+            0.0068,
+            false
+          );
+          headPivot.add(new THREE.Mesh(huskyBrowMaskGeo, secondary));
+        }
+
+        // Central snow-white Siberian forehead blaze stripe
+        const blazeGeo = makeHeadConformPatchGeometry(0, 0.14, 0.095, 0.24, 0, 0.007, false);
+        headPivot.add(new THREE.Mesh(blazeGeo, secondary));
+
+        const huskyChinGeo = makeHeadConformPatchGeometry(0, -0.27, 0.28, 0.16, 0, 0.0062, false);
+        headPivot.add(new THREE.Mesh(huskyChinGeo, secondary));
+
+        this.addPlushMuzzle(headPivot, secondary, acrylicMat(0x161922, 0.05), {
+          y: -0.09,
+          z: 0.322,
+          scale: 1.04,
+        });
+
+        // Arctic sky-blue expedition collar with silver crystal tag (hidden under scarf)
+        const huskyCollar = new THREE.Group();
+        const arcticBand = new THREE.Mesh(new THREE.TorusGeometry(0.284, 0.042, 10, 24), accent);
+        arcticBand.rotation.x = Math.PI / 2 + 0.13;
+        arcticBand.position.set(0, 0.254, 0.022);
+        arcticBand.castShadow = true;
+        huskyCollar.add(arcticBand);
+
+        const crystalTagMat = makePbrMaterial('brushedGoldMetal', {
+          color: 0xe6f2ff,
+          roughness: 0.16,
+          metalness: 0.9,
+        });
+        const crystalTag = new THREE.Mesh(new THREE.OctahedronGeometry(0.042, 0), crystalTagMat);
+        crystalTag.scale.set(1, 1.15, 0.52);
+        crystalTag.position.set(0, 0.194, 0.314);
+        huskyCollar.add(crystalTag);
+
+        bodyPivot.add(huskyCollar);
+        builtInCollar = huskyCollar;
+
+        // Erect triangular Siberian Husky ears with snow-white inner fluff
+        earLeftPivot = new THREE.Group();
+        earRightPivot = new THREE.Group();
+        earLeftPivot.position.set(-0.205, 0.248, -0.005);
+        earRightPivot.position.set(0.205, 0.248, -0.005);
+        headPivot.add(earLeftPivot, earRightPivot);
+        baseEarRotX = 0.09;
+        baseEarRotZ = 0.19;
+        earLeftPivot.rotation.set(baseEarRotX, 0, 0.08);
+        earRightPivot.rotation.set(baseEarRotX, 0, -0.08);
+
+        for (const pivot of [earLeftPivot, earRightPivot]) {
+          const huskyEar = makeRoundedCuppedEar(0.145, 0.285, 0.074, 0.044, primary, secondary);
+          pivot.add(huskyEar);
+        }
+
+        // Thick brushy sickle-curled Siberian Husky tail with snow-white tip
+        const huskyTailCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(0, 0.01, 0.03),
+          new THREE.Vector3(0, 0.09, -0.17),
+          new THREE.Vector3(0, 0.24, -0.26),
+          new THREE.Vector3(0, 0.36, -0.18),
+        ]);
+        const huskyTailGeo = new THREE.TubeGeometry(huskyTailCurve, 20, 0.092, 12, false);
+        const htPos = huskyTailGeo.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < htPos.count; i++) {
+          const ringU = Math.floor(i / 13) / 20;
+          const swell = 1 + Math.sin(ringU * Math.PI) * 0.22 - ringU * 0.28;
+          htPos.setX(i, htPos.getX(i) * swell);
+        }
+        huskyTailGeo.computeVertexNormals();
+        const huskyTailMesh = new THREE.Mesh(huskyTailGeo, primary);
+        huskyTailMesh.castShadow = true;
+        tailPivot.add(huskyTailMesh);
+
+        const huskyTailTip = new THREE.Mesh(new THREE.SphereGeometry(0.076, 12, 10), secondary);
+        huskyTailTip.scale.set(0.95, 1.18, 0.95);
+        huskyTailTip.position.set(0, 0.37, -0.17);
+        tailPivot.add(huskyTailTip);
+        break;
+      }
     }
 
     return {
@@ -7126,6 +8028,8 @@ export class AnimalMeshFactory {
     capePivot: THREE.Group;
     wingLeftPivot: THREE.Group;
     wingRightPivot: THREE.Group;
+    santaPomPivot: THREE.Group;
+    antlerBellPivots: THREE.Group[];
   } {
     const leatherMat = makePbrMaterial('stitchedLeather', {
       color: 0x6b3e23,
@@ -7772,8 +8676,363 @@ export class AnimalMeshFactory {
     angelWings.visible = false;
     bodyPivot.add(angelWings);
 
+    // 8. Cozy Red-Velvet Santa Hat with Bumpy Fluffy Snow-Fur Cuff & Bouncy Drooping Pom-Pom
+    const santaHat = new THREE.Group();
+    santaHat.position.set(0, 0.218, -0.02);
+    santaHat.rotation.x = -0.13;
+
+    const redVelvetMat = makePbrMaterial('redVelvetPlush', {
+      color: 0xd91e36,
+      repeatX: 3,
+      repeatY: 3,
+      roughness: 0.78,
+      metalness: 0.02,
+      sheen: 1.0,
+      sheenRoughness: 0.28,
+      sheenColor: new THREE.Color(0xffb8c6),
+    });
+    const snowFurTrimMat = makePbrMaterial('snowDriftFrost', {
+      color: 0xfffcf5,
+      repeatX: 4,
+      repeatY: 2,
+      roughness: 0.88,
+      metalness: 0.0,
+      sheen: 1.0,
+      sheenRoughness: 0.36,
+      sheenColor: new THREE.Color(0xffffff),
+    });
+
+    // Bumpy fluffy white snow-fur brow cuff
+    const santaCuff = new THREE.Mesh(
+      new THREE.TorusGeometry(0.298, 0.062, 14, 28),
+      snowFurTrimMat
+    );
+    santaCuff.rotation.x = Math.PI / 2;
+    santaCuff.scale.set(1.04, 1.0, 1.0);
+    santaCuff.position.y = 0.012;
+    santaCuff.castShadow = true;
+    santaHat.add(santaCuff);
+
+    for (let f = 0; f < 14; f++) {
+      const a = (f / 14) * Math.PI * 2;
+      const puff = new THREE.Mesh(
+        new THREE.SphereGeometry(0.056 + (f % 2) * 0.008, 10, 8),
+        snowFurTrimMat
+      );
+      puff.position.set(
+        Math.cos(a) * 0.306,
+        0.014 + (f % 3 - 1) * 0.008,
+        Math.sin(a) * 0.296
+      );
+      puff.castShadow = true;
+      santaHat.add(puff);
+    }
+
+    // Inner velvet crown base cap + brushed-gold piping seam + sculpted curved drooping velvet cone
+    const santaGoldPiping = new THREE.Mesh(
+      new THREE.TorusGeometry(0.296, 0.011, 8, 28),
+      royalGoldMat
+    );
+    santaGoldPiping.rotation.x = Math.PI / 2;
+    santaGoldPiping.scale.set(1.03, 1.0, 1.0);
+    santaGoldPiping.position.y = 0.046;
+    santaHat.add(santaGoldPiping);
+
+    const santaBaseDome = new THREE.Mesh(
+      new THREE.SphereGeometry(0.292, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.48),
+      redVelvetMat
+    );
+    santaBaseDome.scale.set(1.03, 0.72, 0.99);
+    santaBaseDome.position.y = 0.018;
+    santaBaseDome.castShadow = true;
+    santaHat.add(santaBaseDome);
+
+    const coneCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0.03, 0),
+      new THREE.Vector3(0.03, 0.165, -0.01),
+      new THREE.Vector3(0.135, 0.285, -0.03),
+      new THREE.Vector3(0.275, 0.295, -0.055),
+      new THREE.Vector3(0.378, 0.185, -0.075),
+    ]);
+    const coneSegs = 24;
+    const coneRadSegs = 16;
+    const santaConeGeo = new THREE.TubeGeometry(coneCurve, coneSegs, 0.29, coneRadSegs, false);
+    const scPos = santaConeGeo.attributes.position as THREE.BufferAttribute;
+    const centerPt = new THREE.Vector3();
+    for (let i = 0; i < scPos.count; i++) {
+      const ringIdx = Math.min(coneSegs, Math.floor(i / (coneRadSegs + 1)));
+      const u = ringIdx / coneSegs;
+      coneCurve.getPointAt(u, centerPt);
+      const taper = THREE.MathUtils.lerp(1.0, 0.13, Math.pow(u, 0.86));
+      const dx = (scPos.getX(i) - centerPt.x) * taper;
+      const dy = (scPos.getY(i) - centerPt.y) * taper;
+      const dz = (scPos.getZ(i) - centerPt.z) * taper;
+      // Add subtle natural cloth crease fold near the bend
+      const fold = Math.sin(u * Math.PI * 3) * 0.012 * (1 - u * 0.5);
+      scPos.setXYZ(i, centerPt.x + dx, centerPt.y + dy + fold, centerPt.z + dz);
+    }
+    santaConeGeo.computeVertexNormals();
+    const santaConeMesh = new THREE.Mesh(santaConeGeo, redVelvetMat);
+    santaConeMesh.castShadow = true;
+    santaConeMesh.receiveShadow = true;
+    santaHat.add(santaConeMesh);
+
+    const santaPomPivot = new THREE.Group();
+    santaPomPivot.position.set(0.378, 0.185, -0.075);
+    santaHat.add(santaPomPivot);
+
+    const pomCore = new THREE.Mesh(new THREE.SphereGeometry(0.086, 14, 12), snowFurTrimMat);
+    pomCore.position.set(0.026, -0.032, 0);
+    pomCore.castShadow = true;
+    santaPomPivot.add(pomCore);
+    for (let p = 0; p < 9; p++) {
+      const a = (p / 9) * Math.PI * 2;
+      const tuft = new THREE.Mesh(new THREE.SphereGeometry(0.05, 10, 8), snowFurTrimMat);
+      tuft.position.set(
+        0.026 + Math.cos(a) * 0.048,
+        -0.032 + Math.sin(a * 2) * 0.028,
+        Math.sin(a) * 0.048
+      );
+      santaPomPivot.add(tuft);
+    }
+
+    santaHat.visible = false;
+    headPivot.add(santaHat);
+
+    // 9. Cozy Reindeer Antlers Headband with Forked Espresso-Wood Antlers, Holly Berries & Jingle Bells
+    const reindeerAntlers = new THREE.Group();
+    reindeerAntlers.position.set(0, 0.242, 0.0);
+    reindeerAntlers.rotation.x = -0.06;
+
+    const antlerWoodMat = makePbrMaterial('agedOakPlanks', {
+      color: 0x7a4d2e,
+      repeatX: 1,
+      repeatY: 3,
+      roughness: 0.62,
+      metalness: 0.05,
+      clearcoat: 0.18,
+      clearcoatRoughness: 0.38,
+      sheen: 0.85,
+      sheenRoughness: 0.36,
+      sheenColor: new THREE.Color(0xe6c29a),
+    });
+    const antlerTipMat = plushMat('#efd8bc', 0.8);
+    const hollyLeafMat = makePbrMaterial('pineNeedles', {
+      color: 0x1b7a43,
+      repeatX: 2,
+      repeatY: 2,
+      roughness: 0.52,
+      clearcoat: 0.36,
+    });
+    const bellSlitMat = acrylicMat('#1b1410', 0.12);
+
+    // Crimson velvet & brushed-gold headband arch over the head dome
+    const headband = new THREE.Mesh(
+      new THREE.TorusGeometry(0.276, 0.028, 10, 26, Math.PI * 1.12),
+      redVelvetMat
+    );
+    headband.rotation.z = -Math.PI * 0.06;
+    headband.position.set(0, -0.14, 0.01);
+    headband.castShadow = true;
+    reindeerAntlers.add(headband);
+
+    const headbandGoldTrim = new THREE.Mesh(
+      new THREE.TorusGeometry(0.292, 0.009, 8, 26, Math.PI * 1.06),
+      royalGoldMat
+    );
+    headbandGoldTrim.rotation.z = -Math.PI * 0.03;
+    headbandGoldTrim.position.set(0, -0.14, 0.014);
+    reindeerAntlers.add(headbandGoldTrim);
+
+    // Center festive holly leaves & glossy ruby berries
+    const hollyCluster = new THREE.Group();
+    hollyCluster.position.set(0, 0.132, 0.155);
+    hollyCluster.rotation.x = 0.35;
+    for (const [lx, rotZ, scaleL] of [
+      [-0.048, 0.58, 1.0],
+      [0.048, -0.58, 1.0],
+      [0, 0, 0.88],
+    ] as const) {
+      const leaf = new THREE.Mesh(new THREE.OctahedronGeometry(0.046 * scaleL, 1), hollyLeafMat);
+      leaf.scale.set(0.68, 1.38, 0.28);
+      leaf.position.set(lx, lx === 0 ? 0.025 : 0.006, lx === 0 ? -0.006 : 0);
+      leaf.rotation.z = rotZ;
+      hollyCluster.add(leaf);
+    }
+    for (const [bx, by, bz] of [
+      [0, 0.004, 0.018],
+      [-0.02, -0.01, 0.014],
+      [0.02, -0.01, 0.014],
+    ] as const) {
+      const berry = new THREE.Mesh(new THREE.SphereGeometry(0.018, 10, 8), rubyGemMat);
+      berry.position.set(bx, by, bz);
+      hollyCluster.add(berry);
+    }
+    for (const side of [-1, 1] as const) {
+      const bowLoop = new THREE.Mesh(
+        new THREE.TorusGeometry(0.028, 0.01, 8, 14),
+        redVelvetMat
+      );
+      bowLoop.scale.set(1.25, 0.82, 0.65);
+      bowLoop.position.set(side * 0.032, -0.018, -0.008);
+      bowLoop.rotation.z = side * -0.28;
+      hollyCluster.add(bowLoop);
+    }
+    const bowKnot = new THREE.Mesh(new THREE.SphereGeometry(0.014, 8, 8), royalGoldMat);
+    bowKnot.position.set(0, -0.016, -0.002);
+    hollyCluster.add(bowKnot);
+    reindeerAntlers.add(hollyCluster);
+
+    const makeTaperedBranch = (
+      pts: THREE.Vector3[],
+      rBase: number,
+      rTip: number
+    ): THREE.Group => {
+      const grp = new THREE.Group();
+      const curve = new THREE.CatmullRomCurve3(pts);
+      const segs = 14;
+      const radSegs = 10;
+      const geo = new THREE.TubeGeometry(curve, segs, rBase, radSegs, false);
+      const gPos = geo.attributes.position as THREE.BufferAttribute;
+      const cpt = new THREE.Vector3();
+      for (let i = 0; i < gPos.count; i++) {
+        const ringIdx = Math.min(segs, Math.floor(i / (radSegs + 1)));
+        const u = ringIdx / segs;
+        curve.getPointAt(u, cpt);
+        const s = THREE.MathUtils.lerp(1, rTip / rBase, u);
+        gPos.setXYZ(
+          i,
+          cpt.x + (gPos.getX(i) - cpt.x) * s,
+          cpt.y + (gPos.getY(i) - cpt.y) * s,
+          cpt.z + (gPos.getZ(i) - cpt.z) * s
+        );
+      }
+      geo.computeVertexNormals();
+      const mesh = new THREE.Mesh(geo, antlerWoodMat);
+      mesh.castShadow = true;
+      grp.add(mesh);
+
+      const endPt = pts[pts.length - 1];
+      const tipCap = new THREE.Mesh(new THREE.SphereGeometry(rTip * 1.12, 10, 8), antlerTipMat);
+      tipCap.position.copy(endPt);
+      tipCap.castShadow = true;
+      grp.add(tipCap);
+      return grp;
+    };
+
+    const antlerBellPivots: THREE.Group[] = [];
+    for (const side of [-1, 1] as const) {
+      // Fluffy snow-white fleece base rosette where each antler meets the headband
+      const basePuff = new THREE.Mesh(new THREE.SphereGeometry(0.052, 10, 8), snowFurTrimMat);
+      basePuff.scale.set(1.1, 0.78, 1.1);
+      basePuff.position.set(side * 0.175, 0.085, 0.01);
+      reindeerAntlers.add(basePuff);
+
+      // Sweeping curved main antler beam
+      reindeerAntlers.add(
+        makeTaperedBranch(
+          [
+            new THREE.Vector3(side * 0.175, 0.085, 0.01),
+            new THREE.Vector3(side * 0.265, 0.195, 0.0),
+            new THREE.Vector3(side * 0.345, 0.305, -0.02),
+            new THREE.Vector3(side * 0.375, 0.415, 0.01),
+          ],
+          0.036,
+          0.022
+        )
+      );
+
+      // Forward brow tine
+      reindeerAntlers.add(
+        makeTaperedBranch(
+          [
+            new THREE.Vector3(side * 0.235, 0.165, 0.005),
+            new THREE.Vector3(side * 0.255, 0.235, 0.065),
+            new THREE.Vector3(side * 0.245, 0.295, 0.105),
+          ],
+          0.025,
+          0.018
+        )
+      );
+
+      // Inner royal crown tine
+      reindeerAntlers.add(
+        makeTaperedBranch(
+          [
+            new THREE.Vector3(side * 0.315, 0.265, -0.012),
+            new THREE.Vector3(side * 0.285, 0.355, -0.01),
+            new THREE.Vector3(side * 0.255, 0.425, 0.01),
+          ],
+          0.024,
+          0.017
+        )
+      );
+
+      // Outer side tine
+      reindeerAntlers.add(
+        makeTaperedBranch(
+          [
+            new THREE.Vector3(side * 0.34, 0.29, -0.018),
+            new THREE.Vector3(side * 0.415, 0.33, -0.01),
+            new THREE.Vector3(side * 0.455, 0.38, 0.015),
+          ],
+          0.022,
+          0.016
+        )
+      );
+
+      // Pivoted Golden Jingle Bell hanging under the main antler arch
+      const bellPivot = new THREE.Group();
+      bellPivot.position.set(side * 0.255, 0.18, 0.008);
+      reindeerAntlers.add(bellPivot);
+
+      const ribbonLoop = new THREE.Mesh(
+        new THREE.TorusGeometry(0.022, 0.007, 8, 14),
+        redVelvetMat
+      );
+      ribbonLoop.position.y = -0.012;
+      bellPivot.add(ribbonLoop);
+
+      const bellSphere = new THREE.Mesh(
+        new THREE.SphereGeometry(0.044, 14, 12),
+        royalGoldMat
+      );
+      bellSphere.position.y = -0.056;
+      bellSphere.castShadow = true;
+      bellPivot.add(bellSphere);
+
+      const bellRim = new THREE.Mesh(
+        new THREE.TorusGeometry(0.043, 0.006, 8, 16),
+        royalGoldMat
+      );
+      bellRim.rotation.x = Math.PI / 2;
+      bellRim.position.y = -0.054;
+      bellPivot.add(bellRim);
+
+      const slitSlot = new THREE.Mesh(
+        new THREE.BoxGeometry(0.052, 0.012, 0.09),
+        bellSlitMat
+      );
+      slitSlot.position.y = -0.088;
+      bellPivot.add(slitSlot);
+
+      const clapper = new THREE.Mesh(
+        new THREE.SphereGeometry(0.014, 8, 8),
+        brassMat
+      );
+      clapper.position.y = -0.096;
+      bellPivot.add(clapper);
+
+      antlerBellPivots.push(bellPivot);
+    }
+
+    reindeerAntlers.visible = false;
+    headPivot.add(reindeerAntlers);
+
     return {
       accessoryNodes: {
+        santa_hat: santaHat,
+        reindeer_antlers: reindeerAntlers,
         goggles,
         sunglasses,
         beanie,
@@ -7786,6 +9045,8 @@ export class AnimalMeshFactory {
       capePivot,
       wingLeftPivot,
       wingRightPivot,
+      santaPomPivot,
+      antlerBellPivots,
     };
   }
 
@@ -8242,13 +9503,23 @@ export class AnimalMeshFactory {
       ctx.fillText(badgeText, w * 0.5, badgeY + badgeH * 0.5 + 1, badgeW - 14);
     }
 
-    const pillX = 18;
-    const pillY = 36;
-    const pillW = w - 36;
-    const pillH = 60;
+    const pillX = 20;
+    const pillY = 40;
+    const pillW = w - 40;
+    const pillH = 62;
 
-    ctx.fillStyle = 'rgba(18, 22, 34, 0.8)';
-    this.roundRect(ctx, pillX, pillY, pillW, pillH, 23);
+    // Soft floating drop shadow so nameplates pop crisply over bright snow & colorful 10P scrums
+    ctx.fillStyle = 'rgba(8, 12, 22, 0.38)';
+    this.roundRect(ctx, pillX + 1, pillY + 4, pillW, pillH, 24);
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(15, 20, 32, 0.86)';
+    this.roundRect(ctx, pillX, pillY, pillW, pillH, 24);
+    ctx.fill();
+
+    // Subtle frosted top glass rim inside pill
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.07)';
+    this.roundRect(ctx, pillX + 3, pillY + 2, pillW - 6, pillH * 0.44, 20);
     ctx.fill();
 
     const teamHex = team === 'red' ? '#ff4757' : team === 'blue' ? '#2e86ff' : null;
@@ -8262,20 +9533,20 @@ export class AnimalMeshFactory {
       ? '#72efdd'
       : onFireStreak
       ? '#ff9f1c'
-      : teamHex ?? 'rgba(255, 255, 255, 0.25)';
-    ctx.lineWidth = teamHex || isKo || isFrozen || onFireStreak || isDowned ? 3.5 : 3;
-    this.roundRect(ctx, pillX, pillY, pillW, pillH, 23);
+      : teamHex ?? 'rgba(255, 255, 255, 0.32)';
+    ctx.lineWidth = teamHex || isKo || isFrozen || onFireStreak || isDowned ? 3.6 : 3;
+    this.roundRect(ctx, pillX, pillY, pillW, pillH, 24);
     ctx.stroke();
 
     ctx.fillStyle = teamHex ?? color;
     ctx.beginPath();
-    ctx.arc(pillX + 24, pillY + 23, 9, 0, Math.PI * 2);
+    ctx.arc(pillX + 24, pillY + 23, 9.5, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2.2;
     ctx.stroke();
 
-    ctx.font = "700 20.5px 'Be Vietnam Pro', 'Baloo 2', system-ui, sans-serif";
+    ctx.font = "800 21px 'Be Vietnam Pro', 'Baloo 2', system-ui, sans-serif";
     ctx.fillStyle = isDowned
       ? isBeingRevived
         ? '#6ee7b7'
@@ -8299,14 +9570,14 @@ export class AnimalMeshFactory {
       ? '🔥 '
       : '';
     const label = `${prefix}${name}`;
-    ctx.fillText(label, pillX + 41, pillY + 24, pillW - 60);
+    ctx.fillText(label, pillX + 42, pillY + 24, pillW - 58);
 
-    const barX = pillX + 16;
-    const barY = pillY + 43;
-    const barW = pillW - 32;
-    const barH = 8;
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
-    this.roundRect(ctx, barX, barY, barW, barH, 4);
+    const barX = pillX + 17;
+    const barY = pillY + 44;
+    const barW = pillW - 34;
+    const barH = 8.5;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
+    this.roundRect(ctx, barX, barY, barW, barH, 4.25);
     ctx.fill();
 
     const fillW = Math.max(0, barW * barRatio);
@@ -8317,8 +9588,8 @@ export class AnimalMeshFactory {
           : '#fb7185'
         : isKo
         ? '#ffbe0b'
-        : '#4cc9f0';
-      this.roundRect(ctx, barX, barY, fillW, barH, 4);
+        : '#38bdf8';
+      this.roundRect(ctx, barX, barY, fillW, barH, 4.25);
       ctx.fill();
     }
 

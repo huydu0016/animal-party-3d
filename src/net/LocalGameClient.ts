@@ -111,16 +111,14 @@ export class LocalGameClient implements IGameSession {
   triggerPlazaInteract(): boolean {
     if (this.disposed) return false;
     const simWithPlaza = this.sim as GameSimulation & {
-      triggerPlazaInteract?: (playerId: string) => void;
-      plazaInteract?: (playerId: string) => void;
+      triggerPlazaInteract?: (playerId: string) => boolean | void;
+      plazaInteract?: (playerId: string) => boolean | void;
     };
     if (simWithPlaza.triggerPlazaInteract) {
-      simWithPlaza.triggerPlazaInteract(this.localPlayerId);
-      return true;
+      return simWithPlaza.triggerPlazaInteract(this.localPlayerId) !== false;
     }
     if (simWithPlaza.plazaInteract) {
-      simWithPlaza.plazaInteract(this.localPlayerId);
-      return true;
+      return simWithPlaza.plazaInteract(this.localPlayerId) !== false;
     }
     return false;
   }

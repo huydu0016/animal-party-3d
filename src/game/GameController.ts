@@ -12,6 +12,7 @@ import {
   loadoutPrimaryAccessory,
   MAPS,
   normalizeLoadout,
+  PHYSICS,
   PLAYER_COLORS,
   SKIN_IDS,
   SKINS,
@@ -26,6 +27,7 @@ import type {
   AnimalId,
   BossId,
   BotDifficulty,
+  ControlPresetId,
   CustomMapDefinition,
   CustomMatchRules,
   DestructibleTileSnapshot,
@@ -52,7 +54,7 @@ import type {
   WeaponType,
 } from '../../shared/types';
 import { GameSimulation } from '../../shared/simulation/GameSimulation';
-import { SoundManager } from '../audio/SoundManager';
+import { SoundManager, type BgmTheme } from '../audio/SoundManager';
 import { LocalGameClient, type IGameSession } from '../net/LocalGameClient';
 import { NetworkClient } from '../net/NetworkClient';
 import {
@@ -72,16 +74,22 @@ import {
   STARTER_CUSTOM_MAPS,
 } from '../utils/customMaps';
 import {
+  applyControlPreset,
   CAPSULE_COST,
+  claimDailyQuest,
   equipTitle,
   equipTrail,
+  getRankInfo,
+  loadControlPreset,
   loadKeybinds,
   loadProgression,
+  openGiftBoxReward,
   recordMatchProgression,
   resetKeybinds,
   rollPrizeCapsule,
   saveKeybinds,
   type CapsuleRollResult,
+  type GiftBoxRewardResult,
   type KeybindConfig,
   type ProgressionState,
 } from '../utils/progression';
@@ -89,6 +97,21 @@ import { InputManager, type ActionKey } from './InputManager';
 import { SceneManager } from './SceneManager';
 
 const PROFILE_STORAGE_KEY = 'ap_profile_v1';
+
+const NEUTRAL_INPUT = Object.freeze({
+  moveX: 0,
+  moveZ: 0,
+  sprint: false,
+  jump: false,
+  punch: false,
+  grab: false,
+  dropkick: false,
+  headbutt: false,
+  dodge: false,
+  guard: false,
+  ult: false,
+  emote: null,
+});
 
 interface StoredProfile {
   name: string;
@@ -142,6 +165,7 @@ export class GameController {
   );
   private progression: ProgressionState;
   private keybinds: KeybindConfig;
+  private controlPreset: ControlPresetId = loadControlPreset();
   private soloWinStreak = 0;
   private profileWins = 0;
   private profileKos = 0;
@@ -150,6 +174,12 @@ export class GameController {
   private matchLocalKos = 0;
   private polaroidDataUrl: string | null = null;
   private graphicsQuality: GraphicsQuality = this.loadGraphicsQuality();
+  private snowfallEnabled = this.loadSnowfallPref();
+  private photoModeActive = false;
+  private pausedByPhotoMode = false;
+  private suppressPhotoKeyExitThisTurn = false;
+  private suppressPhotoKeyExitTimer: number | null = null;
+  private activeBgmTheme: BgmTheme = 'christmas';
   private playerName = 'Người Chơi';
   private pointerDownPos: { x: number; y: number } | null = null;
   private pointerDragged = false;
@@ -184,6 +214,7 @@ export class GameController {
   private readonly feedRateLimitMs = new Map<string, number>();
   private mapVoteWinnerHandled: MapId | null = null;
   private mapVoteTransitionTimer: number | null = null;
+  private podiumFireworkTimer: number | null = null;
 
   private replayBuffer: GameSnapshot[] = [];
   private replayFrames: GameSnapshot[] = [];
@@ -199,6 +230,7 @@ export class GameController {
 
   private rafId = 0;
   private lastFrameMs = 0;
+  private wasModalOpen = false;
   private disposed = false;
 
   private readonly handleResize = (): void => {
@@ -223,8 +255,19 @@ export class GameController {
       return;
     }
 
+    if ((e.code === 'Escape' || e.code === 'KeyP') && this.photoModeActive) {
+      // Ignore the same KeyP keydown event that InputManager just used to enter Photo Mode.
+      if (e.code === 'KeyP' && this.suppressPhotoKeyExitThisTurn) {
+        this.clearPhotoKeySuppression();
+        return;
+      }
+      e.preventDefault();
+      this.setPhotoMode(false);
+      return;
+    }
+
     if (
-      (e.code === 'Escape' || e.code === 'KeyP') &&
+      e.code === 'Escape' &&
       this.screen === 'match' &&
       this.localClient &&
       this.latestSnapshot?.phase === 'playing'
@@ -298,11 +341,35 @@ export class GameController {
 
     this.scene = new SceneManager(canvasHost);
     this.scene.setGraphicsQuality(this.graphicsQuality);
+    this.scene.setSnowfallEnabled(this.snowfallEnabled);
     this.sound = new SoundManager();
+    this.syncBgmTheme(null);
     this.input = new InputManager(this.scene.getCanvas());
     this.input.setKeybinds(this.keybinds);
     this.input.setOnSpectatorItemChange((item) => {
       this.ui.syncSpectatorItem(item);
+    });
+    this.input.setOnGamepadChange((connected, padName) => {
+      const cleanName = padName.split('(')[0]?.trim() || 'Gamepad';
+      this.ui.showInfoToast(
+        connected ? `🎮 Đã kết nối tay cầm: ${cleanName}` : '🎮 Tay cầm đã ngắt kết nối'
+      );
+    });
+    this.input.setOnPhotoToggle(() => {
+      const wasActive = this.photoModeActive;
+      this.togglePhotoMode();
+      if (!wasActive && this.photoModeActive) {
+        this.suppressPhotoKeyExitThisTurn = true;
+        if (this.suppressPhotoKeyExitTimer !== null) {
+          window.clearTimeout(this.suppressPhotoKeyExitTimer);
+        }
+        // Fallback macrotask reset in case handleWindowKeyDown does not see the entering KeyP event;
+        // queueMicrotask would fire between native window listeners before handleWindowKeyDown runs.
+        this.suppressPhotoKeyExitTimer = window.setTimeout(() => {
+          this.suppressPhotoKeyExitTimer = null;
+          this.suppressPhotoKeyExitThisTurn = false;
+        }, 0);
+      }
     });
 
     this.ui = new UIManager(uiHost, {
@@ -335,7 +402,10 @@ export class GameController {
       onLobbyStartGame: () => {
         this.sound.unlock();
         this.sound.playUiClick();
-        this.netClient?.startGame();
+        const activeHumans = this.currentLobby
+          ? this.currentLobby.players.filter((p) => !p.isSpectatorQueue).length
+          : 0;
+        this.netClient?.startGame(activeHumans >= 7 ? 'server' : undefined);
       },
       onLobbyLeave: () => this.leaveToMenu(),
       onToggleMute: () => this.toggleMute(),
@@ -349,10 +419,17 @@ export class GameController {
       onDojoSpawnWeapon: (weapon) => this.handleDojoSpawnWeapon(weapon),
       onSkipReplay: () => this.finishReplayAndEnterPodium(),
       onRollCapsule: () => this.handleRollCapsule(),
+      onClaimDailyQuest: (questId) => this.handleClaimDailyQuest(questId),
+      onOpenGiftBox: (costCoins) => this.handleOpenGiftBox(costCoins),
       onEquipTrail: (trail) => this.handleEquipTrail(trail),
       onEquipTitle: (title) => this.handleEquipTitle(title),
+      onTogglePhotoMode: () => this.togglePhotoMode(),
+      onSnapPhoto: () => this.snapPhotoModePolaroid(),
+      onAdjustPhotoZoom: (delta) => this.adjustPhotoModeZoom(delta),
+      onToggleSnowfall: () => this.toggleSnowfall(),
       onSaveKeybinds: (cfg) => this.handleSaveKeybinds(cfg),
       onResetKeybinds: () => this.handleResetKeybinds(),
+      onSelectControlPreset: (preset) => this.handleSelectControlPreset(preset),
       onChangeCustomRules: (rules) => this.handleChangeCustomRules(rules),
       onFetchPublicRooms: () => NetworkClient.fetchPublicRooms(),
       onTouchMove: (x, z, sprint) => this.input.setTouchMove(x, z, sprint),
@@ -396,11 +473,13 @@ export class GameController {
       customRules: this.customRules,
       progression: this.progression,
       keybinds: this.keybinds,
+      controlPreset: this.controlPreset,
       hasCustomModel: this.scene.hasCustomAnimalGlb(this.selectedAnimal),
       prefilledRoomCode: prefilledRoom,
       muted: this.sound.isMuted(),
       bgmEnabled: this.sound.isBgmEnabled(),
       quality: this.graphicsQuality,
+      snowfallEnabled: this.snowfallEnabled,
     });
 
     void this.prefetchLanInfo();
@@ -431,6 +510,7 @@ export class GameController {
     this.scene.getCanvas().removeEventListener('pointerdown', this.handleCanvasPointerDown);
     this.scene.getCanvas().removeEventListener('click', this.handleCanvasClick);
     this.cleanupSession();
+    this.clearPhotoKeySuppression();
     this.input.dispose();
     this.ui.dispose();
     this.sound.dispose();
@@ -455,28 +535,21 @@ export class GameController {
       }
     }
 
-    const isPaused = Boolean(this.localClient?.isPaused());
+    const modalOpen = this.ui.isModalOpen();
+    if (modalOpen && !this.wasModalOpen) {
+      this.input.clearHeldState();
+    }
+    this.wasModalOpen = modalOpen;
+
+    const photoFrozen =
+      this.photoModeActive &&
+      (this.screen === 'match' || (this.screen === 'lobby' && this.lobbyPlazaWalkActive));
+    const isPaused = Boolean(this.localClient?.isPaused()) || photoFrozen;
 
     if (this.screen === 'match' && this.replayActive) {
       this.advanceReplay(dt);
-    } else if (this.screen === 'lobby' && this.lobbyPlazaWalkActive) {
-      const modalOpen = this.ui.isModalOpen();
-      const playerInput = modalOpen
-        ? {
-            moveX: 0,
-            moveZ: 0,
-            sprint: false,
-            jump: false,
-            punch: false,
-            grab: false,
-            dropkick: false,
-            headbutt: false,
-            dodge: false,
-            guard: false,
-            ult: false,
-            emote: null,
-          }
-        : this.input.getInput();
+    } else if (this.screen === 'lobby' && this.lobbyPlazaWalkActive && !photoFrozen) {
+      const playerInput = modalOpen ? { ...NEUTRAL_INPUT } : this.input.getInput();
       if (!modalOpen) {
         this.netClient?.sendInput(playerInput);
         this.maybeTriggerPlazaInteract(this.latestPlazaSnapshot, playerInput);
@@ -490,13 +563,14 @@ export class GameController {
         );
       }
     } else if (this.screen === 'match' && !isPaused) {
-      const playerInput = this.input.getInput();
+      const playerInput = modalOpen ? { ...NEUTRAL_INPUT } : this.input.getInput();
+      const p2Input = modalOpen ? { ...NEUTRAL_INPUT } : this.localCoop ? this.input.getP2Input() : null;
       if (this.transportMode === 'p2p-host' && this.p2pHostSim) {
         if (this.localPlayerId) {
           this.p2pHostSim.setInput(this.localPlayerId, playerInput);
         }
-        if (this.localCoop) {
-          this.p2pHostSim.setInput('local-2', this.input.getP2Input());
+        if (this.localCoop && p2Input) {
+          this.p2pHostSim.setInput('local-2', p2Input);
         }
         this.stepP2PHost(dt, now);
       } else {
@@ -504,25 +578,25 @@ export class GameController {
           this.session.sendInput(playerInput);
         }
         if (this.localClient) {
-          if (this.localCoop) {
-            this.localClient.sendP2Input(this.input.getP2Input());
+          if (this.localCoop && p2Input) {
+            this.localClient.sendP2Input(p2Input);
           }
           this.localClient.tick(dt);
         }
       }
       if (this.latestSnapshot && this.latestSnapshot.phase !== 'match_end') {
-        if (this.latestSnapshot.map === 'plaza' || this.latestSnapshot.isPlaza) {
+        if (!modalOpen && (this.latestSnapshot.map === 'plaza' || this.latestSnapshot.isPlaza)) {
           this.maybeTriggerPlazaInteract(this.latestSnapshot, playerInput);
         }
         const predInput =
-          this.transportMode === 'p2p-guest' || this.transportMode === 'server'
+          !modalOpen && (this.transportMode === 'p2p-guest' || this.transportMode === 'server')
             ? playerInput
             : null;
         this.scene.updateMatch(this.latestSnapshot, dt, this.localPlayerId, predInput);
       }
     }
 
-    this.scene.render(isPaused ? 0 : dt);
+    this.scene.render(photoFrozen ? dt : isPaused ? 0 : dt);
     this.rafId = window.requestAnimationFrame(this.frameLoop);
   };
 
@@ -781,13 +855,14 @@ export class GameController {
         ? (opts.customMap ?? this.soloCustomMap ?? STARTER_CUSTOM_MAPS[0])
         : null;
     const localId = this.localCoop ? 'local-1' : 'local-player';
+    const clampedBots = Math.min(PHYSICS.MAX_FIGHTERS - 1, Math.max(0, opts.botCount));
     const roster = this.buildSoloRoster(
       opts.name,
       opts.animal,
       this.selectedLoadout,
       this.selectedSkin,
       opts.soloMode,
-      opts.botCount,
+      clampedBots,
       this.localCoop
     );
     const targetScore =
@@ -835,6 +910,7 @@ export class GameController {
       muted: this.sound.isMuted(),
       bgmEnabled: this.sound.isBgmEnabled(),
       quality: this.graphicsQuality,
+      snowfallEnabled: this.snowfallEnabled,
       isMultiplayer: false,
       botDifficulty: this.botDifficulty,
     });
@@ -915,7 +991,15 @@ export class GameController {
       return roster;
     }
 
-    const effectiveBots = soloMode === 'dojo' ? 2 : localCoop ? Math.max(2, botCount - 1) : botCount;
+    const maxHumanlessBots = Math.max(0, PHYSICS.MAX_FIGHTERS - (localCoop ? 2 : 1));
+    const effectiveBots =
+      soloMode === 'dojo'
+        ? 2
+        : localCoop
+          ? Math.max(2, Math.min(maxHumanlessBots, botCount - 1))
+          : Math.min(maxHumanlessBots, Math.max(0, botCount));
+    let redTeamCount = isTeamMode ? (localCoop ? 2 : 1) : 0;
+    let blueTeamCount = 0;
     for (let i = 0; i < effectiveBots; i += 1) {
       const animal =
         i < otherAnimals.length
@@ -928,7 +1012,13 @@ export class GameController {
       if (isCoopRaid) {
         team = 'blue';
       } else if (isTeamMode) {
-        team = localCoop ? (i % 3 === 2 ? 'red' : 'blue') : i % 2 === 0 ? 'blue' : 'red';
+        if (blueTeamCount < redTeamCount) {
+          team = 'blue';
+          blueTeamCount += 1;
+        } else {
+          team = 'red';
+          redTeamCount += 1;
+        }
       }
       roster.push({
         id: `bot-${i + 1}`,
@@ -1037,6 +1127,7 @@ export class GameController {
         this.input.setInMatch(false);
         this.sound.setAmbientMap(null);
         this.sound.setUrgentBgm(false);
+        this.syncBgmTheme(null);
         this.ui.showLobby(lobby, playerId, this.lanInfo, this.lobbyChatMessages, false);
         void this.prefetchLanInfo();
       },
@@ -1057,6 +1148,7 @@ export class GameController {
           }
         }
         if (this.screen === 'match' && lobby.phase === 'lobby') {
+          this.setPhotoMode(false);
           this.disposeP2PHostSim();
           this.transportMode = 'server';
           this.screen = 'lobby';
@@ -1065,6 +1157,7 @@ export class GameController {
           this.input.setInMatch(false);
           this.sound.setAmbientMap(null);
           this.sound.setUrgentBgm(false);
+          this.syncBgmTheme(null);
           this.activeMap = null;
           this.lastPhase = null;
           this.latestSnapshot = null;
@@ -1142,6 +1235,7 @@ export class GameController {
             muted: this.sound.isMuted(),
             bgmEnabled: this.sound.isBgmEnabled(),
             quality: this.graphicsQuality,
+            snowfallEnabled: this.snowfallEnabled,
             isMultiplayer: true,
           });
           this.ui.syncSpectatorItem(this.input.getSpectatorItem());
@@ -1198,11 +1292,15 @@ export class GameController {
     }
 
     if (mapChanged || exitedPodium) {
+      if (this.photoModeActive) {
+        this.setPhotoMode(false);
+      }
       const sceneMatch = this.scene as SceneManager & {
         setModeMatch: (map: MapId, customMap?: CustomMapDefinition | null) => void;
       };
       sceneMatch.setModeMatch(snapshot.map, snapshot.customMap ?? null);
       this.sound.setAmbientMap(snapshot.map);
+      this.syncBgmTheme(snapshot.map, snapshot.gameMode, false);
       this.activeMap = snapshot.map;
     }
 
@@ -1220,6 +1318,18 @@ export class GameController {
 
     const isUrgent = snapshot.phase === 'playing' && snapshot.roundTimer <= 15;
     this.sound.setUrgentBgm(isUrgent);
+    this.syncBgmTheme(snapshot.map, snapshot.gameMode, isUrgent);
+    if (
+      snapshot.phase === 'playing' &&
+      !snapshot.isReplay &&
+      !this.photoModeActive &&
+      localFighterSnap?.alive &&
+      localFighterSnap.grounded &&
+      localFighterSnap.action === 'run' &&
+      Math.hypot(localFighterSnap.vx, localFighterSnap.vz) > 1.8
+    ) {
+      this.sound.playFootstep(snapshot.map);
+    }
     this.handleCinemaEffects(snapshot);
 
     if (snapshot.events.length > 0) {
@@ -1312,15 +1422,36 @@ export class GameController {
     }
 
     if (localFighter && !localFighter.isDummy) {
+      const prevRankLevel = getRankInfo(this.progression.xp).level;
       const playerStats = this.localPlayerId ? snapshot.matchStats?.[this.localPlayerId] : undefined;
+      const wearsFestiveHat =
+        this.selectedLoadout.head === 'santa_hat' ||
+        this.selectedLoadout.head === 'reindeer_antlers';
+      const bossDefeated =
+        snapshot.gameMode === 'boss_raid' &&
+        Boolean(snapshot.boss) &&
+        (snapshot.boss!.hp <= 0 || snapshot.boss!.action === 'defeated');
       const result = recordMatchProgression({
         won: wonMatch,
         stats: playerStats,
         winStreak: this.soloWinStreak,
         isDojo,
+        animal: localFighter.animal,
+        map: snapshot.map,
+        wearsFestiveHat,
+        cratesBroken: playerStats?.cratesBroken,
+        bossesDefeated: bossDefeated ? 1 : 0,
+        maxCombo: playerStats?.maxCombo,
       });
-      this.progression = result.state;
+      this.progression = this.unlockAllCosmetics ? loadProgression(true) : result.state;
       this.ui.syncProgression(this.progression);
+      const nextRank = getRankInfo(this.progression.xp);
+      if (nextRank.level > prevRankLevel) {
+        this.sound.playAchievement();
+        this.ui.showInfoToast(
+          `🎖️ Lên Cấp ${nextRank.level}! ${nextRank.tierEmoji} ${nextRank.tierName}`
+        );
+      }
       if (result.newlyUnlocked.length > 0) {
         this.sound.playAchievement();
         for (const achId of result.newlyUnlocked) {
@@ -1337,12 +1468,17 @@ export class GameController {
   }
 
   private enterPodiumPhase(snapshot: GameSnapshot): void {
+    this.setPhotoMode(false);
     this.sound.setSlowMoAudio(false);
     this.scene.setModePodium(snapshot);
     this.sound.setAmbientMap(null);
     this.sound.setUrgentBgm(false);
     this.sound.playFirework();
-    window.setTimeout(() => {
+    if (this.podiumFireworkTimer !== null) {
+      window.clearTimeout(this.podiumFireworkTimer);
+    }
+    this.podiumFireworkTimer = window.setTimeout(() => {
+      this.podiumFireworkTimer = null;
       if (!this.disposed && this.screen === 'match' && this.latestSnapshot?.phase === 'match_end') {
         this.sound.playFirework();
       }
@@ -1384,42 +1520,96 @@ export class GameController {
 
     const aliveCount = snapshot.fighters.filter((f) => f.alive).length;
     for (const ev of snapshot.events) {
+      const isLocalEvent =
+        !this.localPlayerId || ev.actorId === this.localPlayerId || ev.targetId === this.localPlayerId;
       switch (ev.type) {
         case 'matchEnd':
           this.sound.playTrailerBoom();
+          this.sound.playCrowdCheer(1.2);
           this.triggerSceneCelebration(this.resolveEventColor(snapshot, ev.actorId, 0xffd426));
           break;
         case 'roundEnd':
+          this.sound.playCrowdCheer(1.0);
           this.triggerSceneCelebration(this.resolveEventColor(snapshot, ev.actorId, 0x38bdf8));
           break;
         case 'bossDefeat':
           this.sound.playFirework();
+          this.sound.playCrowdCheer(1.3);
+          this.input.rumbleGamepad(0.85, 0.75, 220, 0);
           this.triggerSceneCelebration(0xffd426);
           break;
         case 'raceFinish':
           this.sound.playFirework();
+          this.sound.playCrowdCheer(1.15);
+          if (isLocalEvent) {
+            this.input.rumbleGamepad(0.65, 0.85, 170, 0);
+          }
           this.triggerSceneCelebration(this.resolveEventColor(snapshot, ev.actorId, 0x38bdf8));
           break;
         case 'goal':
           this.sound.playFirework();
+          this.sound.playCrowdCheer(1.25);
+          this.input.rumbleGamepad(0.65, 0.8, 170, 0);
           this.triggerSceneCelebration(this.resolveEventColor(snapshot, ev.actorId, 0x38bdf8));
           break;
         case 'candyScore':
           this.sound.playFirework();
+          this.sound.playCrowdCheer(1.1);
+          if (isLocalEvent) {
+            this.input.rumbleGamepad(0.5, 0.75, 140, 0);
+          }
           this.triggerSceneCelebration(this.resolveEventColor(snapshot, ev.actorId, 0xf472b6));
           break;
         case 'explosion':
           this.sound.playTrailerBoom();
+          this.input.rumbleGamepad(0.8, 0.55, 180, 0);
+          break;
+        case 'hit':
+          if (isLocalEvent) {
+            this.input.rumbleGamepad(0.32, 0.52, 85, 0);
+          }
+          break;
+        case 'chargeHit':
+          if (isLocalEvent) {
+            this.input.rumbleGamepad(0.85, 0.65, 160, 0);
+            this.sound.playCrowdCheer(0.9);
+          }
           break;
         case 'ko':
           if ((snapshot.slowMoTimer ?? 0) > 0.05 || aliveCount <= 1) {
             this.sound.playTrailerBoom();
           }
+          if (isLocalEvent) {
+            this.input.rumbleGamepad(0.95, 0.75, 220, 0);
+            this.sound.playCrowdCheer(1.05);
+          }
           break;
         case 'shock':
+          this.sound.playLightningCrack();
+          if (isLocalEvent) {
+            this.input.rumbleGamepad(0.55, 0.75, 130, 0);
+          }
+          break;
         case 'parry':
+          this.sound.playLightningCrack();
+          if (isLocalEvent) {
+            this.input.rumbleGamepad(0.7, 0.9, 140, 0);
+            this.sound.playCrowdCheer(1.0);
+          }
+          break;
         case 'clash':
           this.sound.playLightningCrack();
+          this.input.rumbleGamepad(0.6, 0.8, 120, 0);
+          break;
+        case 'sleighDrop':
+          this.sound.playCrowdCheer(0.9);
+          this.input.rumbleGamepad(0.35, 0.55, 110, 0);
+          break;
+        case 'ultimate':
+          if (ev.actorId === this.localPlayerId) {
+            this.input.rumbleGamepad(0.9, 0.8, 220, 0);
+            this.sound.playCrowdCheer(1.0);
+          }
           break;
         default:
           break;
@@ -1492,6 +1682,7 @@ export class GameController {
   }
 
   private startInstantReplay(endSnapshot: GameSnapshot): void {
+    this.setPhotoMode(false);
     this.replayPlayedForMatch = true;
     this.replayFrames = [...this.replayBuffer];
     this.replayActive = true;
@@ -1959,6 +2150,13 @@ export class GameController {
           tone: 'power',
         };
       }
+      case 'sleighDrop': {
+        return {
+          text: '🛷 Ông Già Noel vừa thả Quà Giáng Sinh xuống Làng Bắc Cực!',
+          tone: 'power',
+        };
+      }
+      case 'hearthWarm':
       case 'bossHit':
       case 'gust':
       case 'scream':
@@ -2010,6 +2208,7 @@ export class GameController {
 
   private restartSolo(): void {
     if (!this.localClient) return;
+    this.setPhotoMode(false);
     this.sound.unlock();
     this.sound.playUiClick();
     this.matchOutcomeRecorded = false;
@@ -2025,6 +2224,7 @@ export class GameController {
   }
 
   private handlePlayAgain(): void {
+    this.setPhotoMode(false);
     this.sound.unlock();
     this.sound.playUiClick();
     this.matchOutcomeRecorded = false;
@@ -2065,7 +2265,7 @@ export class GameController {
   private handleRollCapsule(): CapsuleRollResult {
     this.sound.unlock();
     const res = rollPrizeCapsule();
-    this.progression = res.state;
+    this.progression = this.unlockAllCosmetics ? loadProgression(true) : res.state;
     this.ui.syncProgression(this.progression);
     if (res.ok) {
       this.sound.playCapsuleOpen();
@@ -2073,7 +2273,7 @@ export class GameController {
       this.sound.playUiClick();
       this.ui.showErrorToast(`Cần ${CAPSULE_COST} ⭐ Xu Sao để quay quà!`);
     }
-    return res;
+    return { ...res, state: this.progression };
   }
 
   private handleEquipTrail(trail: TrailId): void {
@@ -2110,10 +2310,25 @@ export class GameController {
   private handleResetKeybinds(): KeybindConfig {
     this.sound.unlock();
     this.sound.playUiClick();
+    this.controlPreset = 'office';
     this.keybinds = resetKeybinds();
     this.input.setKeybinds(this.keybinds);
-    this.ui.showInfoToast('⌨️ Đã khôi phục phím mặc định!');
+    this.ui.showInfoToast('⌨️ Đã khôi phục phím mặc định (Dân Văn Phòng)!');
     return this.keybinds;
+  }
+
+  private handleSelectControlPreset(preset: ControlPresetId): KeybindConfig {
+    this.sound.unlock();
+    this.sound.playUiClick();
+    this.controlPreset = preset;
+    this.keybinds = applyControlPreset(preset);
+    this.input.setKeybinds(this.keybinds);
+    this.ui.showInfoToast(
+      preset === 'office'
+        ? '🖱️ Đã bật bộ phím Dân Văn Phòng (WASD + Chuột — Dễ nhất)!'
+        : '⌨️ Đã bật bộ phím Cổ Điển (2 Tay — WASD + J/K/L)!'
+    );
+    return { ...this.keybinds };
   }
 
   private handleChangeCustomRules(rules: CustomMatchRules): void {
@@ -2192,6 +2407,7 @@ export class GameController {
     this.sound.setAmbientMap(null);
     this.sound.setUrgentBgm(false);
     this.sound.setSlowMoAudio(false);
+    this.syncBgmTheme(null);
     this.activeMap = null;
     this.lastPhase = null;
     this.lastCinemaRoundKey = null;
@@ -2228,10 +2444,12 @@ export class GameController {
       customRules: this.customRules,
       progression: this.progression,
       keybinds: this.keybinds,
+      controlPreset: this.controlPreset,
       hasCustomModel: this.scene.hasCustomAnimalGlb(this.selectedAnimal),
       muted: this.sound.isMuted(),
       bgmEnabled: this.sound.isBgmEnabled(),
       quality: this.graphicsQuality,
+      snowfallEnabled: this.snowfallEnabled,
     });
   }
 
@@ -2246,6 +2464,7 @@ export class GameController {
       };
       sceneMatch.setModeMatch(snapshot.map, snapshot.customMap ?? null);
       this.sound.setAmbientMap(snapshot.map);
+      this.syncBgmTheme(snapshot.map, snapshot.gameMode, false);
       this.activeMap = snapshot.map;
     }
     if (snapshot.events.length > 0) {
@@ -2311,6 +2530,7 @@ export class GameController {
         this.activeMap = 'plaza';
       }
     } else {
+      this.setPhotoMode(false);
       this.input.setInMatch(false);
       this.sound.setAmbientMap(null);
       this.activeMap = null;
@@ -2328,6 +2548,7 @@ export class GameController {
   }
 
   private enterEditor(initialMap?: CustomMapDefinition | null): void {
+    this.setPhotoMode(false);
     this.sound.unlock();
     this.sound.playUiClick();
     this.editorReturnTo = this.screen === 'lobby' ? 'lobby' : 'menu';
@@ -2336,6 +2557,7 @@ export class GameController {
     this.sound.setAmbientMap(null);
     this.sound.setUrgentBgm(false);
     this.sound.setSlowMoAudio(false);
+    this.syncBgmTheme(null);
     this.activeMap = null;
     this.screen = 'editor';
 
@@ -2451,9 +2673,15 @@ export class GameController {
   }
 
   private cleanupSession(): void {
+    this.setPhotoMode(false);
+    if (this.podiumFireworkTimer !== null) {
+      window.clearTimeout(this.podiumFireworkTimer);
+      this.podiumFireworkTimer = null;
+    }
     this.sound.setAmbientMap(null);
     this.sound.setUrgentBgm(false);
     this.sound.setSlowMoAudio(false);
+    this.syncBgmTheme(null);
     this.lobbyPlazaWalkActive = false;
     this.latestPlazaSnapshot = null;
     this.lastCinemaRoundKey = null;
@@ -2531,6 +2759,7 @@ export class GameController {
         muted: this.sound.isMuted(),
         bgmEnabled: this.sound.isBgmEnabled(),
         quality: this.graphicsQuality,
+        snowfallEnabled: this.snowfallEnabled,
         isMultiplayer: true,
       });
       this.ui.syncSpectatorItem(this.input.getSpectatorItem());
@@ -2558,6 +2787,7 @@ export class GameController {
       muted: this.sound.isMuted(),
       bgmEnabled: this.sound.isBgmEnabled(),
       quality: this.graphicsQuality,
+      snowfallEnabled: this.snowfallEnabled,
       isMultiplayer: true,
     });
     this.ui.syncSpectatorItem(this.input.getSpectatorItem());
@@ -2714,13 +2944,22 @@ export class GameController {
                                         ...snap.hazard,
                                         time: r2(snap.hazard.time),
                                       }
-                                    : {
-                                        ...snap.hazard,
-                                        windX: r2(snap.hazard.windX),
-                                        windZ: r2(snap.hazard.windZ),
-                                        windStrength: r2(snap.hazard.windStrength),
-                                        planeTiltZ: r2(snap.hazard.planeTiltZ),
-                                      };
+                                    : snap.hazard.map === 'north_pole'
+                                      ? {
+                                          ...snap.hazard,
+                                          time: r2(snap.hazard.time),
+                                          beltOffset: r2(snap.hazard.beltOffset),
+                                          sleighX: r2(snap.hazard.sleighX),
+                                          sleighZ: r2(snap.hazard.sleighZ),
+                                          hearthRadius: r2(snap.hazard.hearthRadius),
+                                        }
+                                      : {
+                                          ...snap.hazard,
+                                          windX: r2(snap.hazard.windX),
+                                          windZ: r2(snap.hazard.windZ),
+                                          windStrength: r2(snap.hazard.windStrength),
+                                          planeTiltZ: r2(snap.hazard.planeTiltZ),
+                                        };
 
     return {
       ...snap,
@@ -3017,6 +3256,193 @@ export class GameController {
     } else {
       void document.exitFullscreen?.().catch(() => {});
     }
+  }
+
+  private syncBgmTheme(map: MapId | null, gameMode?: GameMode, isUrgent = false): void {
+    let next: BgmTheme;
+    if (isUrgent || gameMode === 'boss_raid') {
+      next = 'boss';
+    } else if (
+      !map ||
+      map === 'plaza' ||
+      map === 'north_pole' ||
+      map === 'iceberg' ||
+      map === 'ice_rink'
+    ) {
+      next = 'christmas';
+    } else if (map === 'pirate' || map === 'submarine') {
+      next = 'pirate';
+    } else if (map === 'blackhole' || map === 'sky_tower' || map === 'gauntlet') {
+      next = 'space';
+    } else {
+      next = 'party';
+    }
+    if (next !== this.activeBgmTheme) {
+      this.activeBgmTheme = next;
+      this.sound.setBgmTheme(next);
+    }
+  }
+
+  private loadSnowfallPref(): boolean {
+    try {
+      return window.localStorage?.getItem('ap_snow_enabled') !== '0';
+    } catch {
+      return true;
+    }
+  }
+
+  private toggleSnowfall(): void {
+    this.sound.unlock();
+    this.sound.playUiClick();
+    this.snowfallEnabled = !this.snowfallEnabled;
+    try {
+      window.localStorage?.setItem('ap_snow_enabled', this.snowfallEnabled ? '1' : '0');
+    } catch {
+      // ignore storage failure
+    }
+    this.scene.setSnowfallEnabled(this.snowfallEnabled);
+    this.ui.syncSnowfallButton(this.snowfallEnabled);
+    this.ui.showInfoToast(
+      this.snowfallEnabled ? '❄️ Hiệu ứng tuyết rơi: BẬT' : '❄️ Hiệu ứng tuyết rơi: TẮT'
+    );
+  }
+
+  private clearPhotoKeySuppression(): void {
+    this.suppressPhotoKeyExitThisTurn = false;
+    if (this.suppressPhotoKeyExitTimer !== null) {
+      window.clearTimeout(this.suppressPhotoKeyExitTimer);
+      this.suppressPhotoKeyExitTimer = null;
+    }
+  }
+
+  private togglePhotoMode(): void {
+    this.setPhotoMode(!this.photoModeActive);
+  }
+
+  private setPhotoMode(enabled: boolean): void {
+    const canEnter =
+      !this.ui.isModalOpen() &&
+      !this.localClient?.isPaused() &&
+      ((this.screen === 'match' &&
+        !this.replayActive &&
+        this.latestSnapshot?.phase !== 'match_end') ||
+        (this.screen === 'lobby' && this.lobbyPlazaWalkActive));
+
+    const next = Boolean(enabled && (this.photoModeActive || canEnter));
+    if (next === this.photoModeActive) {
+      if (!next) {
+        this.scene.setPhotoMode(false);
+        this.ui.showPhotoModeBar(false);
+      }
+      return;
+    }
+
+    this.photoModeActive = next;
+    this.sound.unlock();
+    this.sound.playUiClick();
+
+    if (next) {
+      if (this.localClient && !this.localClient.isPaused()) {
+        this.localClient.pause();
+        this.pausedByPhotoMode = true;
+      } else {
+        this.pausedByPhotoMode = false;
+      }
+      this.input.setInMatch(false);
+      this.scene.setPhotoMode(true);
+      this.ui.showPhotoModeBar(true);
+      return;
+    }
+
+    this.clearPhotoKeySuppression();
+    this.scene.setPhotoMode(false);
+    this.ui.showPhotoModeBar(false);
+    if (
+      this.pausedByPhotoMode &&
+      this.localClient &&
+      this.screen === 'match' &&
+      this.latestSnapshot?.phase === 'playing'
+    ) {
+      this.localClient.resume();
+    }
+    this.pausedByPhotoMode = false;
+    const canControl =
+      ((this.screen === 'match' && this.latestSnapshot?.phase === 'playing') ||
+        (this.screen === 'lobby' && this.lobbyPlazaWalkActive)) &&
+      !this.ui.isModalOpen() &&
+      !this.localClient?.isPaused();
+    this.input.setInMatch(canControl);
+  }
+
+  private adjustPhotoModeZoom(delta: number): void {
+    if (!this.photoModeActive) return;
+    this.sound.unlock();
+    this.sound.playUiClick();
+    this.scene.adjustPhotoZoom(delta);
+  }
+
+  private snapPhotoModePolaroid(): void {
+    this.sound.unlock();
+    const mapId = this.latestSnapshot?.map ?? this.activeMap ?? 'north_pole';
+    const winnerLabel = this.playerName || 'Khoảnh Khắc Giáng Sinh';
+    const subtitle = `${MAPS[mapId]?.name ?? 'Đấu Trường'} · Chế Độ Chụp Ảnh`;
+    const dataUrl = this.scene.capturePolaroidDataUrl(winnerLabel, subtitle);
+    if (!dataUrl) {
+      this.sound.playUiClick();
+      this.ui.showErrorToast('Không thể chụp ảnh lúc này!');
+      return;
+    }
+    this.sound.playFirework();
+    this.polaroidDataUrl = dataUrl;
+    void savePolaroidToAlbum({
+      dataUrl,
+      winnerName: winnerLabel,
+      mapName: MAPS[mapId]?.name ?? mapId,
+      subtitle,
+    });
+    this.ui.showInfoToast('📸 Đã lưu ảnh vào Album Polaroid!');
+  }
+
+  private handleClaimDailyQuest(questId: string): {
+    ok: boolean;
+    state: ProgressionState;
+    rewardCoins: number;
+    rewardXp: number;
+  } {
+    this.sound.unlock();
+    const res = claimDailyQuest(questId, this.unlockAllCosmetics);
+    this.progression = res.state;
+    this.ui.syncProgression(this.progression);
+    if (res.ok) {
+      this.sound.playAchievement();
+      this.sound.playFestiveChime();
+      this.ui.showInfoToast(
+        `✅ Nhận thưởng nhiệm vụ: +${res.rewardCoins} ⭐ · +${res.rewardXp} XP!`
+      );
+    } else {
+      this.sound.playUiClick();
+    }
+    return res;
+  }
+
+  private handleOpenGiftBox(costCoins: number): GiftBoxRewardResult {
+    this.sound.unlock();
+    const res = openGiftBoxReward(costCoins, this.unlockAllCosmetics);
+    this.progression = res.state;
+    this.ui.syncProgression(this.progression);
+    if (res.ok) {
+      this.sound.playCapsuleOpen();
+      this.sound.playFestiveChime();
+      const burstColor =
+        res.kind === 'trail' ? 0xf472b6 : res.kind === 'title' ? 0xa78bfa : 0xffd23f;
+      if (this.screen === 'menu') {
+        this.scene.triggerMenuGiftBurst(burstColor);
+      }
+    } else {
+      this.sound.playUiClick();
+      this.ui.showErrorToast(`Cần ${costCoins} ⭐ Xu Sao để mở Hộp Quà Noel!`);
+    }
+    return res;
   }
 
   private triggerEmote(emote: EmoteType): void {

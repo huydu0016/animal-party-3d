@@ -444,6 +444,11 @@ export class NetworkClient implements IGameSession {
     this.stopPingLoop();
     this.p2p.closeAll();
     this.queue.length = 0;
+    this.localPlayerId = null;
+    this.currentLobby = null;
+    this.lastSentInput = null;
+    this.inputSeq = 0;
+    this.transportMode = 'server';
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       try {
         this.ws.send(JSON.stringify({ type: 'leave_room' } satisfies ClientMessage));

@@ -13,7 +13,12 @@ export type PbrMaterialKey =
   | 'frostedCandyTile'
   | 'knitWoolFabric'
   | 'brushedGoldMetal'
-  | 'stitchedLeather';
+  | 'stitchedLeather'
+  | 'redVelvetPlush'
+  | 'pineNeedles'
+  | 'gingerbreadCookie'
+  | 'snowDriftFrost'
+  | 'wrappingPaperFoil';
 
 export interface PbrTextureSet {
   map: THREE.Texture;
@@ -29,7 +34,7 @@ const TEX_SIZE = 512;
 const baseTextureCache = new Map<PbrMaterialKey, PbrTextureSet>();
 const repeatTextureCache = new Map<string, PbrTextureSet>();
 
-function tagSharedPbr<T extends THREE.Texture>(tex: T): T {
+export function tagSharedPbr<T extends THREE.Texture>(tex: T): T {
   tex.userData = { ...(tex.userData ?? {}), sharedPbr: true };
   return tex;
 }
@@ -135,6 +140,41 @@ const MATERIAL_DEFAULTS: Record<PbrMaterialKey, MaterialDefaults> = {
     clearcoatRoughness: 0.35,
     normalStrength: 0.82,
   },
+  redVelvetPlush: {
+    roughness: 0.88,
+    metalness: 0.0,
+    sheen: 0.96,
+    sheenRoughness: 0.42,
+    normalStrength: 0.78,
+  },
+  pineNeedles: {
+    roughness: 0.76,
+    metalness: 0.02,
+    sheen: 0.24,
+    sheenRoughness: 0.62,
+    normalStrength: 0.96,
+  },
+  gingerbreadCookie: {
+    roughness: 0.84,
+    metalness: 0.01,
+    normalStrength: 0.88,
+  },
+  snowDriftFrost: {
+    roughness: 0.54,
+    metalness: 0.02,
+    clearcoat: 0.24,
+    clearcoatRoughness: 0.32,
+    sheen: 0.42,
+    sheenRoughness: 0.48,
+    normalStrength: 0.72,
+  },
+  wrappingPaperFoil: {
+    roughness: 0.28,
+    metalness: 0.44,
+    clearcoat: 0.62,
+    clearcoatRoughness: 0.18,
+    normalStrength: 0.7,
+  },
 };
 
 const FALLBACK_COLORS: Record<PbrMaterialKey, [number, number, number]> = {
@@ -151,6 +191,11 @@ const FALLBACK_COLORS: Record<PbrMaterialKey, [number, number, number]> = {
   knitWoolFabric: [236, 232, 226],
   brushedGoldMetal: [236, 190, 74],
   stitchedLeather: [122, 72, 42],
+  redVelvetPlush: [184, 24, 38],
+  pineNeedles: [38, 92, 50],
+  gingerbreadCookie: [176, 110, 58],
+  snowDriftFrost: [242, 248, 255],
+  wrappingPaperFoil: [240, 242, 248],
 };
 
 function createFallbackTextureSet(key: PbrMaterialKey, rx: number, ry: number): PbrTextureSet {
@@ -358,6 +403,21 @@ function paintAgedOakPlanks(
       hCtx.stroke();
     }
 
+    // Plank micro-pores & weathered patina streaks for tactile wood grain
+    for (let p = 0; p < 55; p++) {
+      const px = rand() * TEX_SIZE;
+      const py = y0 + 6 + rand() * (rowH - 12);
+      const pw = 8 + rand() * 18;
+      drawToroidal((ox) => {
+        aCtx.fillStyle = p % 3 === 0 ? 'rgba(42, 20, 8, 0.2)' : 'rgba(232, 182, 124, 0.14)';
+        aCtx.fillRect(px + ox, py, pw, 1.4);
+        hCtx.fillStyle = p % 3 === 0 ? 'rgba(82, 82, 82, 0.45)' : 'rgba(188, 188, 188, 0.35)';
+        hCtx.fillRect(px + ox, py, pw, 1.4);
+        rCtx.fillStyle = p % 3 === 0 ? 'rgba(142, 142, 142, 0.4)' : 'rgba(92, 92, 92, 0.35)';
+        rCtx.fillRect(px + ox, py, pw, 1.4);
+      });
+    }
+
     // Wood knot
     if (row % 2 === 1) {
       const kx = (jointX + 180) % TEX_SIZE;
@@ -477,6 +537,14 @@ function paintRivetedNavalSteel(
       rCtx.strokeStyle = '#cbcbcb';
       rCtx.lineWidth = 4;
       rCtx.strokeRect(px, py, plate, plate);
+
+      // Subtle sea-salt patina around plate corners & micro weld sheen
+      aCtx.strokeStyle = 'rgba(220, 240, 255, 0.08)';
+      aCtx.lineWidth = 2;
+      aCtx.strokeRect(px + 6, py + 6, plate - 12, plate - 12);
+      rCtx.strokeStyle = '#686868';
+      rCtx.lineWidth = 2;
+      rCtx.strokeRect(px + 6, py + 6, plate - 12, plate - 12);
 
       // Corner & border rivets
       for (let off = 14; off <= plate - 14; off += 25) {
@@ -633,6 +701,29 @@ function paintGlacialIceCrystal(
       hCtx.lineTo(x2 + ox, y2 + oy);
       hCtx.stroke();
     });
+    drawToroidal((ox, oy) => {
+      rCtx.strokeStyle = '#1f1f1f';
+      rCtx.lineWidth = 2.2;
+      rCtx.beginPath();
+      rCtx.moveTo(x1 + ox, y1 + oy);
+      rCtx.lineTo(x2 + ox, y2 + oy);
+      rCtx.stroke();
+    });
+  }
+
+  // Deep glacial crystal glint flecks & micro-facets
+  for (let i = 0; i < 160; i++) {
+    const gx = rand() * TEX_SIZE;
+    const gy = rand() * TEX_SIZE;
+    const gr = 1.5 + rand() * 3.5;
+    drawToroidal((ox, oy) => {
+      aCtx.fillStyle = i % 3 === 0 ? 'rgba(255, 255, 255, 0.65)' : 'rgba(92, 198, 242, 0.28)';
+      aCtx.beginPath();
+      aCtx.arc(gx + ox, gy + oy, gr, 0, Math.PI * 2);
+      aCtx.fill();
+      rCtx.fillStyle = '#1c1c1c';
+      rCtx.fillRect(gx + ox - 1, gy + oy - 1, 2.5, 2.5);
+    });
   }
 }
 
@@ -690,6 +781,25 @@ function paintCobblestonePark(
         rCtx.ellipse(cx + ox, cy + oy, rx * 0.9, ry * 0.9, 0, 0, Math.PI * 2);
         rCtx.fill();
       });
+
+      // Mineral stone speckles & weathered micro-pitting
+      for (let s = 0; s < 14; s++) {
+        const ang = rand() * Math.PI * 2;
+        const dist = rand() * 0.65;
+        const sx = cx + Math.cos(ang) * rx * dist;
+        const sy = cy + Math.sin(ang) * ry * dist;
+        const sr = 1.2 + rand() * 2.4;
+        drawToroidal((ox, oy) => {
+          aCtx.fillStyle = s % 2 === 0 ? 'rgba(42, 42, 40, 0.22)' : 'rgba(235, 230, 220, 0.2)';
+          aCtx.beginPath();
+          aCtx.arc(sx + ox, sy + oy, sr, 0, Math.PI * 2);
+          aCtx.fill();
+          hCtx.fillStyle = s % 2 === 0 ? '#787878' : '#f4f4f4';
+          hCtx.beginPath();
+          hCtx.arc(sx + ox, sy + oy, sr, 0, Math.PI * 2);
+          hCtx.fill();
+        });
+      }
     }
   }
 }
@@ -1034,6 +1144,285 @@ function paintStitchedLeather(
   }
 }
 
+function paintRedVelvetPlush(
+  aCtx: CanvasRenderingContext2D,
+  hCtx: CanvasRenderingContext2D,
+  rCtx: CanvasRenderingContext2D
+): void {
+  const rand = makeSeededRng(1414);
+  aCtx.fillStyle = '#ad1524';
+  aCtx.fillRect(0, 0, TEX_SIZE, TEX_SIZE);
+  hCtx.fillStyle = '#808080';
+  hCtx.fillRect(0, 0, TEX_SIZE, TEX_SIZE);
+  rCtx.fillStyle = '#dfdfdf';
+  rCtx.fillRect(0, 0, TEX_SIZE, TEX_SIZE);
+
+  // Subtle woven backing ribs
+  for (let i = 0; i < TEX_SIZE; i += 8) {
+    aCtx.fillStyle = i % 16 === 0 ? 'rgba(255, 110, 128, 0.08)' : 'rgba(62, 4, 12, 0.1)';
+    aCtx.fillRect(0, i, TEX_SIZE, 2);
+    hCtx.fillStyle = i % 16 === 0 ? 'rgba(164, 164, 164, 0.32)' : 'rgba(96, 96, 96, 0.32)';
+    hCtx.fillRect(0, i, TEX_SIZE, 2);
+  }
+
+  // Soft velvet microfiber nap tufts wrapping toroidally
+  for (let i = 0; i < 2400; i++) {
+    const x = rand() * TEX_SIZE;
+    const y = rand() * TEX_SIZE;
+    const ang = rand() * Math.PI * 2;
+    const len = 4 + rand() * 7;
+    const x2 = x + Math.cos(ang) * len;
+    const y2 = y + Math.sin(ang) * len;
+    const bright = rand() > 0.45;
+    drawToroidal((ox, oy) => {
+      aCtx.strokeStyle = bright ? 'rgba(232, 62, 82, 0.24)' : 'rgba(92, 8, 18, 0.26)';
+      aCtx.lineWidth = 2.2;
+      aCtx.lineCap = 'round';
+      aCtx.beginPath();
+      aCtx.moveTo(x + ox, y + oy);
+      aCtx.lineTo(x2 + ox, y2 + oy);
+      aCtx.stroke();
+
+      hCtx.strokeStyle = bright ? 'rgba(196, 196, 196, 0.38)' : 'rgba(78, 78, 78, 0.38)';
+      hCtx.lineWidth = 2.4;
+      hCtx.lineCap = 'round';
+      hCtx.beginPath();
+      hCtx.moveTo(x + ox, y + oy);
+      hCtx.lineTo(x2 + ox, y2 + oy);
+      hCtx.stroke();
+
+      rCtx.fillStyle = bright ? 'rgba(202, 202, 202, 0.3)' : 'rgba(242, 242, 242, 0.3)';
+      rCtx.fillRect(x + ox, y + oy, 3, 3);
+    });
+  }
+}
+
+function paintPineNeedles(
+  aCtx: CanvasRenderingContext2D,
+  hCtx: CanvasRenderingContext2D,
+  rCtx: CanvasRenderingContext2D
+): void {
+  const rand = makeSeededRng(1515);
+  aCtx.fillStyle = '#1b4a28';
+  aCtx.fillRect(0, 0, TEX_SIZE, TEX_SIZE);
+  hCtx.fillStyle = '#484848';
+  hCtx.fillRect(0, 0, TEX_SIZE, TEX_SIZE);
+  rCtx.fillStyle = '#c8c8c8';
+  rCtx.fillRect(0, 0, TEX_SIZE, TEX_SIZE);
+
+  const needlePalette = ['#235d33', '#2e743f', '#1c4f2b', '#3e8a4c', '#4ca15a'];
+  // Layered evergreen spruce needle clusters
+  for (let c = 0; c < 180; c++) {
+    const cx = rand() * TEX_SIZE;
+    const cy = rand() * TEX_SIZE;
+    const baseAngle = rand() * Math.PI * 2;
+    const twigShade = needlePalette[c % needlePalette.length];
+
+    for (let n = 0; n < 9; n++) {
+      const ang = baseAngle + (n - 4) * 0.22 + (rand() - 0.5) * 0.1;
+      const len = 14 + rand() * 16;
+      const ex = cx + Math.cos(ang) * len;
+      const ey = cy + Math.sin(ang) * len;
+      const frosted = n % 4 === 0 && c % 5 === 0;
+
+      drawToroidal((ox, oy) => {
+        aCtx.strokeStyle = frosted ? '#b6dfc4' : twigShade;
+        aCtx.lineWidth = 2.6;
+        aCtx.lineCap = 'round';
+        aCtx.beginPath();
+        aCtx.moveTo(cx + ox, cy + oy);
+        aCtx.lineTo(ex + ox, ey + oy);
+        aCtx.stroke();
+
+        hCtx.strokeStyle = n % 2 === 0 ? '#dfdfdf' : '#a8a8a8';
+        hCtx.lineWidth = 2.6;
+        hCtx.lineCap = 'round';
+        hCtx.beginPath();
+        hCtx.moveTo(cx + ox, cy + oy);
+        hCtx.lineTo(ex + ox, ey + oy);
+        hCtx.stroke();
+
+        rCtx.strokeStyle = frosted ? '#8a8a8a' : '#b8b8b8';
+        rCtx.lineWidth = 2.6;
+        rCtx.beginPath();
+        rCtx.moveTo(cx + ox, cy + oy);
+        rCtx.lineTo(ex + ox, ey + oy);
+        rCtx.stroke();
+      });
+    }
+  }
+}
+
+function paintGingerbreadCookie(
+  aCtx: CanvasRenderingContext2D,
+  hCtx: CanvasRenderingContext2D,
+  rCtx: CanvasRenderingContext2D
+): void {
+  const rand = makeSeededRng(1616);
+  aCtx.fillStyle = '#b46c38';
+  aCtx.fillRect(0, 0, TEX_SIZE, TEX_SIZE);
+  hCtx.fillStyle = '#929292';
+  hCtx.fillRect(0, 0, TEX_SIZE, TEX_SIZE);
+  rCtx.fillStyle = '#d6d6d6';
+  rCtx.fillRect(0, 0, TEX_SIZE, TEX_SIZE);
+
+  // Subtle baked dough shading clouds
+  for (let i = 0; i < 60; i++) {
+    const x = rand() * TEX_SIZE;
+    const y = rand() * TEX_SIZE;
+    const rad = 18 + rand() * 34;
+    const warm = rand() > 0.45;
+    drawToroidal((ox, oy) => {
+      aCtx.fillStyle = warm ? 'rgba(202, 128, 70, 0.16)' : 'rgba(126, 66, 26, 0.16)';
+      aCtx.beginPath();
+      aCtx.arc(x + ox, y + oy, rad, 0, Math.PI * 2);
+      aCtx.fill();
+      hCtx.fillStyle = warm ? 'rgba(168, 168, 168, 0.25)' : 'rgba(110, 110, 110, 0.25)';
+      hCtx.beginPath();
+      hCtx.arc(x + ox, y + oy, rad, 0, Math.PI * 2);
+      hCtx.fill();
+    });
+  }
+
+  // Baked crumb pores & dark nutmeg/cinnamon spice specks
+  for (let i = 0; i < 1600; i++) {
+    const x = rand() * TEX_SIZE;
+    const y = rand() * TEX_SIZE;
+    const rad = 0.9 + rand() * 2.4;
+    const isSugar = i % 11 === 0;
+    const isSpice = !isSugar && i % 5 === 0;
+    drawToroidal((ox, oy) => {
+      if (isSugar) {
+        aCtx.fillStyle = 'rgba(255, 246, 232, 0.72)';
+        hCtx.fillStyle = '#f0f0f0';
+        rCtx.fillStyle = '#363636';
+      } else if (isSpice) {
+        aCtx.fillStyle = 'rgba(72, 34, 12, 0.55)';
+        hCtx.fillStyle = '#5c5c5c';
+        rCtx.fillStyle = '#e0e0e0';
+      } else {
+        aCtx.fillStyle = 'rgba(94, 48, 18, 0.24)';
+        hCtx.fillStyle = '#686868';
+        rCtx.fillStyle = '#e6e6e6';
+      }
+      aCtx.fillRect(x + ox, y + oy, rad, rad);
+      hCtx.fillRect(x + ox, y + oy, rad, rad);
+      rCtx.fillRect(x + ox, y + oy, rad + 0.5, rad + 0.5);
+    });
+  }
+}
+
+function paintSnowDriftFrost(
+  aCtx: CanvasRenderingContext2D,
+  hCtx: CanvasRenderingContext2D,
+  rCtx: CanvasRenderingContext2D
+): void {
+  const rand = makeSeededRng(1717);
+  aCtx.fillStyle = '#f0f7ff';
+  aCtx.fillRect(0, 0, TEX_SIZE, TEX_SIZE);
+  hCtx.fillStyle = '#8e8e8e';
+  hCtx.fillRect(0, 0, TEX_SIZE, TEX_SIZE);
+  rCtx.fillStyle = '#9a9a9a';
+  rCtx.fillRect(0, 0, TEX_SIZE, TEX_SIZE);
+
+  // Soft wind-rippled snow dunes wrapping toroidally
+  for (let i = 0; i < 12; i++) {
+    const yBase = (i / 12) * TEX_SIZE;
+    const isCrest = i % 2 === 0;
+    for (const ctx of [aCtx, hCtx, rCtx]) {
+      ctx.beginPath();
+      ctx.moveTo(0, yBase);
+      for (let x = 0; x <= TEX_SIZE; x += 16) {
+        const yy = yBase + Math.sin((x / TEX_SIZE) * Math.PI * 2 + i * 0.65) * 16;
+        ctx.lineTo(x, yy);
+      }
+      if (ctx === aCtx) {
+        ctx.strokeStyle = isCrest ? 'rgba(255, 255, 255, 0.72)' : 'rgba(206, 230, 252, 0.42)';
+        ctx.lineWidth = 18;
+      } else if (ctx === hCtx) {
+        ctx.strokeStyle = isCrest ? 'rgba(182, 182, 182, 0.48)' : 'rgba(110, 110, 110, 0.42)';
+        ctx.lineWidth = 16;
+      } else {
+        ctx.strokeStyle = isCrest ? 'rgba(128, 128, 128, 0.45)' : 'rgba(170, 170, 170, 0.45)';
+        ctx.lineWidth = 16;
+      }
+      ctx.stroke();
+    }
+  }
+
+  // Sparkling powder crystal glints in roughness map + fluffy snow grains
+  for (let i = 0; i < 550; i++) {
+    const x = rand() * TEX_SIZE;
+    const y = rand() * TEX_SIZE;
+    const glint = i % 4 === 0;
+    const rad = glint ? 1.6 : 2 + rand() * 3;
+    drawToroidal((ox, oy) => {
+      aCtx.fillStyle = glint ? 'rgba(255, 255, 255, 0.9)' : 'rgba(220, 238, 255, 0.32)';
+      aCtx.fillRect(x + ox, y + oy, rad, rad);
+      hCtx.fillStyle = glint ? '#efefef' : '#bdbdbd';
+      hCtx.fillRect(x + ox, y + oy, rad, rad);
+      if (glint) {
+        rCtx.fillStyle = '#242424';
+        rCtx.fillRect(x + ox, y + oy, 2.2, 2.2);
+      }
+    });
+  }
+}
+
+function paintWrappingPaperFoil(
+  aCtx: CanvasRenderingContext2D,
+  hCtx: CanvasRenderingContext2D,
+  rCtx: CanvasRenderingContext2D
+): void {
+  const rand = makeSeededRng(1818);
+  // Neutral champagne-white base so any gift box material.color tints cleanly
+  aCtx.fillStyle = '#f2f2f6';
+  aCtx.fillRect(0, 0, TEX_SIZE, TEX_SIZE);
+  hCtx.fillStyle = '#848484';
+  hCtx.fillRect(0, 0, TEX_SIZE, TEX_SIZE);
+  rCtx.fillStyle = '#565656';
+  rCtx.fillRect(0, 0, TEX_SIZE, TEX_SIZE);
+
+  // Diagonal toroidal metallic foil bands (periodic over TEX_SIZE)
+  const bands = 8;
+  const bandStep = TEX_SIZE / bands;
+  for (let b = -bands; b < bands * 2; b++) {
+    const xStart = b * bandStep;
+    const foil = b % 2 === 0;
+    aCtx.strokeStyle = foil ? 'rgba(255, 255, 255, 0.55)' : 'rgba(218, 222, 232, 0.45)';
+    aCtx.lineWidth = foil ? 14 : 8;
+    aCtx.beginPath();
+    aCtx.moveTo(xStart, 0);
+    aCtx.lineTo(xStart + TEX_SIZE, TEX_SIZE);
+    aCtx.stroke();
+
+    hCtx.strokeStyle = foil ? '#c8c8c8' : '#707070';
+    hCtx.lineWidth = foil ? 14 : 8;
+    hCtx.beginPath();
+    hCtx.moveTo(xStart, 0);
+    hCtx.lineTo(xStart + TEX_SIZE, TEX_SIZE);
+    hCtx.stroke();
+
+    rCtx.strokeStyle = foil ? '#2e2e2e' : '#7a7a7a';
+    rCtx.lineWidth = foil ? 14 : 8;
+    rCtx.beginPath();
+    rCtx.moveTo(xStart, 0);
+    rCtx.lineTo(xStart + TEX_SIZE, TEX_SIZE);
+    rCtx.stroke();
+  }
+
+  // Subtle foil crinkle micro-facets
+  for (let i = 0; i < 420; i++) {
+    const x = rand() * TEX_SIZE;
+    const y = rand() * TEX_SIZE;
+    const sz = 2 + rand() * 5;
+    drawToroidal((ox, oy) => {
+      hCtx.fillStyle = i % 2 === 0 ? 'rgba(210,210,210,0.22)' : 'rgba(85,85,85,0.22)';
+      hCtx.fillRect(x + ox, y + oy, sz, 1.5);
+    });
+  }
+}
+
 function buildBaseTextureSet(key: PbrMaterialKey): PbrTextureSet {
   const albedo = createCanvas2d(TEX_SIZE);
   const height = createCanvas2d(TEX_SIZE);
@@ -1089,6 +1478,21 @@ function buildBaseTextureSet(key: PbrMaterialKey): PbrTextureSet {
         break;
       case 'stitchedLeather':
         paintStitchedLeather(albedo.ctx, height.ctx, rough.ctx);
+        break;
+      case 'redVelvetPlush':
+        paintRedVelvetPlush(albedo.ctx, height.ctx, rough.ctx);
+        break;
+      case 'pineNeedles':
+        paintPineNeedles(albedo.ctx, height.ctx, rough.ctx);
+        break;
+      case 'gingerbreadCookie':
+        paintGingerbreadCookie(albedo.ctx, height.ctx, rough.ctx);
+        break;
+      case 'snowDriftFrost':
+        paintSnowDriftFrost(albedo.ctx, height.ctx, rough.ctx);
+        break;
+      case 'wrappingPaperFoil':
+        paintWrappingPaperFoil(albedo.ctx, height.ctx, rough.ctx);
         break;
     }
 
@@ -1189,7 +1593,7 @@ export function makePbrMaterial(
 // 12 HANDCRAFTED MULTI-PART REALISTIC 3D PROP BUILDERS
 // ============================================================================
 
-function enableShadows(root: THREE.Object3D, cast = true, receive = true): void {
+export function enableShadows(root: THREE.Object3D, cast = true, receive = true): void {
   root.traverse((obj) => {
     if (obj instanceof THREE.Mesh) {
       obj.castShadow = cast;
