@@ -124,6 +124,10 @@ export class NetworkClient implements IGameSession {
     return this.transportMode;
   }
 
+  getCachedP2PPingMs(): number | null {
+    return this.p2p.getLastPingMs();
+  }
+
   canStartP2P(lobby?: LobbyState | null): boolean {
     if (typeof RTCPeerConnection === 'undefined') return false;
     const target = lobby ?? this.currentLobby;
@@ -292,7 +296,12 @@ export class NetworkClient implements IGameSession {
       Math.abs(prev.moveX - quantized.moveX) > 0.01 ||
       Math.abs(prev.moveZ - quantized.moveZ) > 0.01;
 
-    if (!hasEmote && !buttonsChanged && !stoppedMoving && !moveChanged) {
+    const isMovingOrSprinting =
+      quantized.moveX !== 0 || quantized.moveZ !== 0 || quantized.sprint;
+    const heartbeatDue =
+      isMovingOrSprinting && performance.now() - this.lastSendTime >= 50;
+
+    if (!hasEmote && !buttonsChanged && !stoppedMoving && !moveChanged && !heartbeatDue) {
       input.seq = this.inputSeq;
       return;
     }
@@ -302,7 +311,7 @@ export class NetworkClient implements IGameSession {
     input.seq = seq;
     quantized.seq = seq;
 
-    if (hasEmote || buttonsChanged || stoppedMoving) {
+    if (hasEmote || buttonsChanged || stoppedMoving || heartbeatDue) {
       this.clearPendingInput();
       this.emitInput(quantized);
       return;
@@ -549,6 +558,13 @@ export class NetworkClient implements IGameSession {
           roster: msg.roster,
           settings: msg.settings,
         });
+        if (this.transportMode === 'p2p-guest') {
+          this.p2p.pingNow();
+          const cached = this.p2p.getLastPingMs();
+          if (cached !== null) {
+            this.callbacks.onPing?.(cached);
+          }
+        }
         break;
       case 'game_snapshot':
         if (this.transportMode !== 'server') {

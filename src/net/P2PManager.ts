@@ -44,6 +44,7 @@ const RTC_CONFIG: RTCConfiguration = {
       urls: [
         'stun:stun.l.google.com:19302',
         'stun:stun1.l.google.com:19302',
+        'stun:stun2.l.google.com:19302',
         'stun:stun.cloudflare.com:3478',
       ],
     },
@@ -51,6 +52,7 @@ const RTC_CONFIG: RTCConfiguration = {
 };
 
 const PING_INTERVAL_MS = 1000;
+const LOBBY_RETRY_MS = 4000;
 const UNRELIABLE_MAX_BUFFER = 65536;
 const INPUT_MAX_BUFFER = 32768;
 
@@ -58,6 +60,8 @@ export class P2PManager {
   private readonly callbacks: P2PManagerCallbacks;
   private readonly peers = new Map<string, PeerLink>();
   private readonly earlyIceByPeer = new Map<string, RTCIceCandidateInit[]>();
+  private readonly retriedGuests = new Set<string>();
+  private readonly retryTimers = new Map<string, number>();
 
   private localPlayerId: string | null = null;
   private hostId: string | null = null;
@@ -95,6 +99,9 @@ export class P2PManager {
       for (const [peerId, link] of this.peers.entries()) {
         if (!activeGuests.has(peerId) || link.role !== 'host-to-guest') {
           this.closePeer(peerId);
+          if (!activeGuests.has(peerId)) {
+            this.retriedGuests.delete(peerId);
+          }
         }
       }
 
@@ -279,6 +286,14 @@ export class P2PManager {
     }
   }
 
+  getLastPingMs(): number | null {
+    return this.smoothedRttMs !== null ? Math.round(this.smoothedRttMs) : null;
+  }
+
+  pingNow(): void {
+    this.sendGuestPing();
+  }
+
   isGuestReady(): boolean {
     if (this.isHost || !this.hostId) return false;
     const link = this.peers.get(this.hostId);
@@ -289,6 +304,11 @@ export class P2PManager {
 
   closeAll(): void {
     this.stopGuestPingLoop();
+    for (const timer of this.retryTimers.values()) {
+      window.clearTimeout(timer);
+    }
+    this.retryTimers.clear();
+    this.retriedGuests.clear();
     for (const peerId of [...this.peers.keys()]) {
       this.closePeer(peerId);
     }
@@ -333,6 +353,24 @@ export class P2PManager {
 
     this.wirePeerConnectionEvents(link);
     this.wireHostChannels(link, unreliable, reliable);
+
+    if (!this.retriedGuests.has(guestId)) {
+      const retryTimer = window.setTimeout(() => {
+        this.retryTimers.delete(guestId);
+        if (this.disposed || !this.isHost || this.retriedGuests.has(guestId)) return;
+        const current = this.peers.get(guestId);
+        if (!current || current.pc !== pc) return;
+        const anyOpen =
+          current.unreliable?.readyState === 'open' ||
+          current.reliable?.readyState === 'open';
+        if (!anyOpen) {
+          this.retriedGuests.add(guestId);
+          this.closePeer(guestId);
+          void this.initiateHostOffer(guestId);
+        }
+      }, LOBBY_RETRY_MS);
+      this.retryTimers.set(guestId, retryTimer);
+    }
 
     try {
       const offer = await pc.createOffer();
@@ -386,6 +424,15 @@ export class P2PManager {
     unreliable: RTCDataChannel,
     reliable: RTCDataChannel
   ): void {
+    const clearRetry = (): void => {
+      const t = this.retryTimers.get(link.peerId);
+      if (t !== undefined) {
+        window.clearTimeout(t);
+        this.retryTimers.delete(link.peerId);
+      }
+    };
+    unreliable.onopen = clearRetry;
+    reliable.onopen = clearRetry;
     unreliable.onmessage = (ev) => {
       if (this.disposed || this.peers.get(link.peerId)?.pc !== link.pc) return;
       try {
@@ -533,6 +580,11 @@ export class P2PManager {
   }
 
   private closePeer(peerId: string): void {
+    const retryTimer = this.retryTimers.get(peerId);
+    if (retryTimer !== undefined) {
+      window.clearTimeout(retryTimer);
+      this.retryTimers.delete(peerId);
+    }
     const link = this.peers.get(peerId);
     if (!link) return;
     this.peers.delete(peerId);

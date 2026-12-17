@@ -112,7 +112,13 @@ function getLanIps(): string[] {
 function sendFile(res: http.ServerResponse, filePath: string): void {
   const ext = path.extname(filePath).toLowerCase();
   const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
-  res.writeHead(200, { 'Content-Type': contentType });
+  const headers: Record<string, string> = { 'Content-Type': contentType };
+  if (ext === '.html') {
+    headers['Cache-Control'] = 'no-cache, no-store, must-revalidate';
+  } else if (/[\\/]assets[\\/]/.test(filePath)) {
+    headers['Cache-Control'] = 'public, max-age=31536000, immutable';
+  }
+  res.writeHead(200, headers);
   fs.createReadStream(filePath).pipe(res);
 }
 

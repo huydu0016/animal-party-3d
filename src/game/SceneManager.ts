@@ -681,9 +681,18 @@ export class SceneManager {
               recY = Math.max(f.y - 0.8, recY - 13 * lead * lead);
             }
 
-            for (let i = 0; i < this.pendingPredInputs.length; i++) {
+            let replayStart = this.pendingPredInputs.length;
+            let replayDtSum = 0;
+            while (replayStart > 0 && replayDtSum < 0.18) {
+              replayDtSum += this.pendingPredInputs[replayStart - 1].dt;
+              replayStart -= 1;
+            }
+            const firstTrim = replayDtSum > 0.18 ? replayDtSum - 0.18 : 0;
+
+            for (let i = replayStart; i < this.pendingPredInputs.length; i++) {
               const entry = this.pendingPredInputs[i];
-              const stepDt = entry.dt;
+              const stepDt = i === replayStart ? Math.max(0, entry.dt - firstTrim) : entry.dt;
+              if (stepDt <= 0) continue;
               const entryHasMove = Math.hypot(entry.mx, entry.mz) >= 0.08;
               const isSprinting =
                 entry.sprint && entryHasMove && f.stamina > 1 && !isCarrying && !isGrabbing;
@@ -713,9 +722,7 @@ export class SceneManager {
               recX += recVx * stepDt;
               recZ += recVz * stepDt;
             }
-          }
-
-          if (this.pendingPredInputs.length > 0 || (isNewSnapshot ? false : this.snapshotAge <= 0.055)) {
+          } else if (!isNewSnapshot && this.snapshotAge <= 0.055) {
             interp.pos.x += recVx * dt;
             interp.pos.z += recVz * dt;
           }
@@ -727,7 +734,7 @@ export class SceneManager {
           if (errDist > 4.5) {
             interp.pos.set(recX, recY, recZ);
           } else {
-            const recAlpha = 1 - Math.exp(-18 * dt);
+            const recAlpha = 1 - Math.exp(-22 * dt);
             interp.pos.x += errX * recAlpha;
             interp.pos.y += errY * recAlpha;
             interp.pos.z += errZ * recAlpha;

@@ -944,7 +944,7 @@ export class GameController {
     }
 
     this.transportMode = 'p2p-guest';
-    this.currentPingMs = null;
+    this.currentPingMs = this.netClient?.getCachedP2PPingMs() ?? null;
     this.ui.showMatch({
       localPlayerId: this.localPlayerId,
       muted: this.sound.isMuted(),
@@ -976,7 +976,7 @@ export class GameController {
     }
 
     this.hostBroadcastAccum += dt;
-    if (snap.phase !== this.hostPrevPhase || this.hostBroadcastAccum >= 1 / 45) {
+    if (snap.phase !== this.hostPrevPhase || this.hostBroadcastAccum >= 0.015) {
       this.hostPrevPhase = snap.phase;
       this.hostBroadcastAccum = 0;
       this.netClient?.broadcastP2PSnapshot(this.compactP2PSnapshot(snap));
