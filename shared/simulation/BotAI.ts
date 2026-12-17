@@ -409,6 +409,38 @@ export class BotAI {
           jump = true;
         }
       }
+    } else if (snapshot.hazard.map === 'train') {
+      const h = snapshot.hazard;
+      if ((h.tunnelActive || h.warning !== null) && bot.y > 0.7) {
+        hazardUrgent = true;
+        const dx = 0 - bot.x;
+        const dz = (bot.z >= 0 ? 1.5 : -1.5) - bot.z;
+        const len = Math.hypot(dx, dz) || 1;
+        moveX = dx / len;
+        moveZ = dz / len;
+        sprint = bot.stamina > 15;
+        if (bot.grounded) {
+          jump = true;
+        }
+      }
+    } else if (snapshot.hazard.map === 'volcano') {
+      for (const g of snapshot.hazard.geysers) {
+        if (g.state === 'idle') continue;
+        const dx = bot.x - g.x;
+        const dz = bot.z - g.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < 3.2) {
+          hazardUrgent = true;
+          const d = dist || 1;
+          moveX = dx / d;
+          moveZ = dz / d;
+          sprint = bot.stamina > 15;
+          if (dist < 2.2 && bot.grounded) {
+            jump = true;
+          }
+          break;
+        }
+      }
     }
 
     // 5b. Ticking Bomb Evasion (flee unheld bombs about to explode!)
@@ -725,6 +757,18 @@ export class BotAI {
       }
       return best;
     }
+    if (snapshot.hazard.map === 'train') {
+      return { x: 0, z: 0 };
+    }
+    if (snapshot.hazard.map === 'volcano') {
+      const anyGeyserNearCenter = snapshot.hazard.geysers.some(
+        (g) => g.state !== 'idle' && Math.hypot(g.x, g.z) < 3.4,
+      );
+      if (!anyGeyserNearCenter) {
+        return { x: 0, z: 0 };
+      }
+      return { x: 0, z: 0 };
+    }
     return { x: -0.5, z: 0 };
   }
 
@@ -768,6 +812,7 @@ export class BotAI {
       if (w.type === 'bomb' && w.fuseTimer > 0 && w.fuseTimer < 1.8) continue;
       if (!arena.isOverSafeGround(w.x, w.z, 0.2)) continue;
       if (snapshot.hazard.map === 'submarine' && w.y < snapshot.hazard.waterLevel + 0.1) continue;
+      if (snapshot.hazard.map === 'volcano' && w.y < snapshot.hazard.lavaLevel + 0.25) continue;
       const d = this.distXZ(bot, w);
       if (d < bestDist && d <= maxDist) {
         bestDist = d;

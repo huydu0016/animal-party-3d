@@ -16,7 +16,20 @@ import type {
   WeaponType,
 } from './types';
 
-export const ANIMAL_IDS: AnimalId[] = ['corgi', 'cat', 'duck', 'panda', 'bunny', 'croc'];
+export const ANIMAL_IDS: AnimalId[] = [
+  'corgi',
+  'cat',
+  'duck',
+  'panda',
+  'bunny',
+  'croc',
+  'shiba',
+  'fox',
+  'penguin',
+  'pig',
+  'otter',
+  'dino',
+];
 
 export const ANIMALS: Record<AnimalId, AnimalMetadata> = {
   corgi: {
@@ -79,6 +92,66 @@ export const ANIMALS: Record<AnimalId, AnimalMetadata> = {
     accentColor: '#f9c74f',
     tagline: 'Da dày lì đòn, cầm chảo gang cực chắc tay!',
   },
+  shiba: {
+    id: 'shiba',
+    name: 'Shiba Láo',
+    subtitle: 'Chó Nhật Tinh Nghịch',
+    emoji: '🐕',
+    primaryColor: '#e07b39',
+    secondaryColor: '#fff6e5',
+    accentColor: '#d62828',
+    tagline: 'Mặt tỉnh bơ, đuôi cuộn tròn, né đòn cực gắt!',
+  },
+  fox: {
+    id: 'fox',
+    name: 'Cáo Cam',
+    subtitle: 'Thợ Săn Rừng Thu',
+    emoji: '🦊',
+    primaryColor: '#eb6b2c',
+    secondaryColor: '#fff8f0',
+    accentColor: '#2c2732',
+    tagline: 'Đuôi bông siêu bự, lướt nhanh như chớp!',
+  },
+  penguin: {
+    id: 'penguin',
+    name: 'Cánh Cụt',
+    subtitle: 'Hoàng Đế Nam Cực',
+    emoji: '🐧',
+    primaryColor: '#2c3a57',
+    secondaryColor: '#f8fbff',
+    accentColor: '#ff9f1c',
+    tagline: 'Trượt bụng trên băng, vỗ cánh cực lực!',
+  },
+  pig: {
+    id: 'pig',
+    name: 'Heo Hồng',
+    subtitle: 'Bé Mũm Mĩm',
+    emoji: '🐷',
+    primaryColor: '#f9a8c4',
+    secondaryColor: '#ffd6e5',
+    accentColor: '#ff6b9d',
+    tagline: 'Mũm mĩm nặng ký, húc đầu bay sạch đối thủ!',
+  },
+  otter: {
+    id: 'otter',
+    name: 'Rái Cá',
+    subtitle: 'Võ Sĩ Dòng Sông',
+    emoji: '🦦',
+    primaryColor: '#9c6644',
+    secondaryColor: '#f3e1cc',
+    accentColor: '#4ea8de',
+    tagline: 'Khéo léo ôm quăng, giữ vũ khí chắc như keo!',
+  },
+  dino: {
+    id: 'dino',
+    name: 'Khủng Long',
+    subtitle: 'T-Rex Bé Bỏng',
+    emoji: '🦖',
+    primaryColor: '#4cc98a',
+    secondaryColor: '#fff3b0',
+    accentColor: '#ff7b54',
+    tagline: 'Gai lưng mềm xốp, gầm vang cả sàn đấu!',
+  },
 };
 
 export const ACCESSORY_IDS: AccessoryId[] = [
@@ -129,7 +202,7 @@ export const ACCESSORIES: Record<AccessoryId, AccessoryMetadata> = {
   },
 };
 
-export const MAP_IDS: MapId[] = ['submarine', 'iceberg', 'skywing'];
+export const MAP_IDS: MapId[] = ['submarine', 'iceberg', 'skywing', 'train', 'volcano'];
 
 export const MAPS: Record<MapId, MapMetadata> = {
   submarine: {
@@ -181,6 +254,40 @@ export const MAPS: Record<MapId, MapMetadata> = {
       [-5.6, 1.4, 2.0],
       [0, 1.4, 4.6],
       [4.4, 1.4, 2.0],
+    ],
+  },
+  train: {
+    id: 'train',
+    name: 'Tàu Hỏa Tốc Hành',
+    description: 'Đấu trên 3 toa tàu lao vun vút qua hẻm núi — coi chừng cổng hầm phía trước!',
+    hazardLabel: 'Rung lắc & cổng hầm quét nóc',
+    friction: 0.58,
+    killY: -5.5,
+    roundDuration: 90,
+    spawnPoints: [
+      [-7.0, 1.2, -1.8],
+      [-2.2, 1.2, -2.0],
+      [2.2, 1.2, -2.0],
+      [-7.0, 1.2, 1.8],
+      [2.2, 1.2, 2.0],
+      [10.6, 1.2, 0],
+    ],
+  },
+  volcano: {
+    id: 'volcano',
+    name: 'Đấu Trường Dung Nham',
+    description: 'Ngôi đền cổ giữa miệng núi lửa với các mạch dung nham phun trào dữ dội!',
+    hazardLabel: 'Dung nham dâng & mạch phun lửa',
+    friction: 0.62,
+    killY: -6.0,
+    roundDuration: 90,
+    spawnPoints: [
+      [-5.4, 1.2, -2.4],
+      [5.4, 1.2, -2.4],
+      [0, 1.2, -5.8],
+      [-5.4, 1.2, 2.4],
+      [5.4, 1.2, 2.4],
+      [0, 1.2, 5.8],
     ],
   },
 };

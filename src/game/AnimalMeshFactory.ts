@@ -192,12 +192,13 @@ function getBlushTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Generates singleton tileable 256x256 painterly plush albedo, micro-fur bump, and roughness maps.
+ * Generates singleton tileable 512x512 directional velvet micro-fur pile albedo,
+ * subtle felt grain bump, and micro-fiber roughness maps.
  */
 function getPlushTextures(): PlushTextureSet {
   if (cachedPlushTextures) return cachedPlushTextures;
 
-  const size = 256;
+  const size = 512;
   const albedoCanvas = document.createElement('canvas');
   albedoCanvas.width = size;
   albedoCanvas.height = size;
@@ -213,11 +214,11 @@ function getPlushTextures(): PlushTextureSet {
   roughCanvas.height = size;
   const rCtx = roughCanvas.getContext('2d')!;
 
-  aCtx.fillStyle = '#faf7f2';
+  aCtx.fillStyle = '#fbf8f3';
   aCtx.fillRect(0, 0, size, size);
   bCtx.fillStyle = '#808080';
   bCtx.fillRect(0, 0, size, size);
-  rCtx.fillStyle = '#eaeaea';
+  rCtx.fillStyle = '#e6e6e6';
   rCtx.fillRect(0, 0, size, size);
 
   let seed = 1337;
@@ -226,20 +227,20 @@ function getPlushTextures(): PlushTextureSet {
     return seed / 4294967296;
   };
 
-  // Soft painterly mottled felt variation on albedo
-  for (let i = 0; i < 110; i++) {
+  // Soft painterly mottled velvet pile variation on albedo
+  for (let i = 0; i < 160; i++) {
     const cx = rand() * size;
     const cy = rand() * size;
-    const rad = 16 + rand() * 28;
-    const warm = rand() > 0.45;
+    const rad = 26 + rand() * 48;
+    const warm = rand() > 0.44;
     for (const ox of [-size, 0, size]) {
       for (const oy of [-size, 0, size]) {
         const px = cx + ox;
         const py = cy + oy;
         if (px < -rad || px > size + rad || py < -rad || py > size + rad) continue;
-        const g = aCtx.createRadialGradient(px, py, 1, px, py, rad);
-        g.addColorStop(0, warm ? 'rgba(255, 253, 249, 0.22)' : 'rgba(226, 216, 206, 0.18)');
-        g.addColorStop(1, 'rgba(250, 247, 242, 0.0)');
+        const g = aCtx.createRadialGradient(px, py, 2, px, py, rad);
+        g.addColorStop(0, warm ? 'rgba(255, 253, 249, 0.24)' : 'rgba(222, 212, 202, 0.19)');
+        g.addColorStop(1, 'rgba(251, 248, 243, 0.0)');
         aCtx.fillStyle = g;
         aCtx.beginPath();
         aCtx.arc(px, py, rad, 0, Math.PI * 2);
@@ -248,35 +249,48 @@ function getPlushTextures(): PlushTextureSet {
     }
   }
 
-  // Fine directional plush fiber pile strokes
-  for (let i = 0; i < 4800; i++) {
+  // Subtle felt-grain micro-stipple pore base on bump & roughness
+  for (let i = 0; i < 3600; i++) {
+    const gx = rand() * size;
+    const gy = rand() * size;
+    const gr = 0.7 + rand() * 1.1;
+    const gShade = Math.floor(110 + rand() * 38);
+    bCtx.fillStyle = `rgb(${gShade},${gShade},${gShade})`;
+    bCtx.beginPath();
+    bCtx.arc(gx, gy, gr, 0, Math.PI * 2);
+    bCtx.fill();
+  }
+
+  // Fine directional velvet micro-fur pile strokes (512x512 crispness)
+  for (let i = 0; i < 11500; i++) {
     const x = rand() * size;
     const y = rand() * size;
-    const len = 2.4 + rand() * 4.4;
-    const angle = Math.PI * 0.5 + (rand() - 0.5) * 0.85;
+    const len = 3.2 + rand() * 6.2;
+    const swirl = Math.sin((x / size) * Math.PI * 2) * 0.22;
+    const angle = Math.PI * 0.5 + swirl + (rand() - 0.5) * 0.68;
     const dx = Math.cos(angle) * len;
     const dy = Math.sin(angle) * len;
 
-    const isLight = rand() > 0.48;
-    aCtx.strokeStyle = isLight ? 'rgba(255, 255, 255, 0.25)' : 'rgba(204, 194, 184, 0.19)';
-    aCtx.lineWidth = 0.85 + rand() * 0.75;
+    const isLight = rand() > 0.47;
+    aCtx.strokeStyle = isLight ? 'rgba(255, 255, 255, 0.26)' : 'rgba(202, 191, 180, 0.19)';
+    aCtx.lineWidth = 0.9 + rand() * 0.85;
     aCtx.lineCap = 'round';
 
-    const shade = Math.floor(100 + rand() * 64);
+    const shade = Math.floor(96 + rand() * 72);
     bCtx.strokeStyle = `rgb(${shade},${shade},${shade})`;
-    bCtx.lineWidth = 0.8 + rand() * 0.8;
+    bCtx.lineWidth = 0.85 + rand() * 0.85;
     bCtx.lineCap = 'round';
 
-    const rShade = Math.floor(214 + rand() * 36);
+    const rShade = Math.floor(208 + rand() * 42);
     rCtx.strokeStyle = `rgb(${rShade},${rShade},${rShade})`;
-    rCtx.lineWidth = 1.0 + rand() * 0.7;
+    rCtx.lineWidth = 1.0 + rand() * 0.75;
     rCtx.lineCap = 'round';
 
     for (const ox of [-size, 0, size]) {
       for (const oy of [-size, 0, size]) {
         const px = x + ox;
         const py = y + oy;
-        if (px < -8 || px > size + 8 || py < -8 || py > size + 8) continue;
+        if (px < -12 || px > size + 12 || py < -12 || py > size + 12) continue;
         aCtx.beginPath();
         aCtx.moveTo(px, py);
         aCtx.lineTo(px + dx, py + dy);
@@ -299,17 +313,17 @@ function getPlushTextures(): PlushTextureSet {
   albedoMap.colorSpace = THREE.SRGBColorSpace;
   albedoMap.wrapS = THREE.RepeatWrapping;
   albedoMap.wrapT = THREE.RepeatWrapping;
-  albedoMap.repeat.set(3.2, 3.2);
+  albedoMap.repeat.set(3.0, 3.0);
 
   const bumpMap = new THREE.CanvasTexture(bumpCanvas);
   bumpMap.wrapS = THREE.RepeatWrapping;
   bumpMap.wrapT = THREE.RepeatWrapping;
-  bumpMap.repeat.set(3.5, 3.5);
+  bumpMap.repeat.set(3.4, 3.4);
 
   const roughnessMap = new THREE.CanvasTexture(roughCanvas);
   roughnessMap.wrapS = THREE.RepeatWrapping;
   roughnessMap.wrapT = THREE.RepeatWrapping;
-  roughnessMap.repeat.set(3.5, 3.5);
+  roughnessMap.repeat.set(3.4, 3.4);
 
   cachedPlushTextures = { albedoMap, bumpMap, roughnessMap };
   return cachedPlushTextures;
@@ -382,10 +396,14 @@ function getKnitTextures(): KnitTextureSet {
   return cachedKnitTextures;
 }
 
-function plushMat(color: string | number, roughness = 0.9): THREE.MeshPhysicalMaterial {
+function plushMat(
+  color: string | number,
+  roughness = 0.89,
+  vertexColors = false
+): THREE.MeshPhysicalMaterial {
   const { albedoMap, bumpMap, roughnessMap } = getPlushTextures();
   const base = new THREE.Color(color);
-  const sheenColor = base.clone().lerp(new THREE.Color(0xfff6ea), 0.62);
+  const sheenColor = base.clone().lerp(new THREE.Color(0xfff4e2), 0.68);
 
   return new THREE.MeshPhysicalMaterial({
     color: base,
@@ -393,11 +411,12 @@ function plushMat(color: string | number, roughness = 0.9): THREE.MeshPhysicalMa
     roughness,
     metalness: 0,
     sheen: 1.0,
-    sheenRoughness: 0.48,
+    sheenRoughness: 0.42,
     sheenColor,
     bumpMap,
     bumpScale: 0.022,
     roughnessMap,
+    vertexColors,
   });
 }
 
@@ -506,15 +525,42 @@ function evalHeadNormal(
   return out;
 }
 
-function makeSculptedHeadGeometry(isCroc: boolean): THREE.BufferGeometry {
+function makeSculptedHeadGeometry(isReptile: boolean): THREE.BufferGeometry {
   const geo = new THREE.SphereGeometry(1, 36, 28);
   const pos = geo.attributes.position as THREE.BufferAttribute;
+  const colors = new Float32Array(pos.count * 3);
   const tmp = new THREE.Vector3();
+
+  const exU = isReptile ? 0.43 : 0.375;
+  const eyU = isReptile ? 0.26 : 0.135;
+  const ezU = Math.sqrt(Math.max(0.05, 1 - exU * exU - eyU * eyU));
+
   for (let i = 0; i < pos.count; i++) {
     const v = tmp.set(pos.getX(i), pos.getY(i), pos.getZ(i)).normalize();
-    evalHeadPoint(v.x, v.y, v.z, isCroc, tmp);
+    const ux = v.x;
+    const uy = v.y;
+    const uz = v.z;
+
+    // Soft procedural vertex-color ambient occlusion:
+    // - gentle under-chin & neck-crease shadow
+    // - subtle eye-socket fur recess darkening
+    // - clean warm crown & upper-cheek illumination
+    const chinShade = THREE.MathUtils.smoothstep(-uy, 0.22, 0.95) * 0.17;
+    const backShade = Math.max(0, -uz) * 0.04;
+    const dL = (ux + exU) ** 2 + (uy - eyU) ** 2 + (uz - ezU) ** 2;
+    const dR = (ux - exU) ** 2 + (uy - eyU) ** 2 + (uz - ezU) ** 2;
+    const socketAo = 0.095 * (Math.exp(-dL / 0.028) + Math.exp(-dR / 0.028));
+    const ao = THREE.MathUtils.clamp(1 - chinShade - backShade - socketAo, 0.78, 1.0);
+
+    // Warm slightly rosy-plum bounce tint in shadowed creases so plush never looks muddy gray
+    colors[i * 3] = THREE.MathUtils.lerp(ao * 1.02, 1.0, Math.max(0, uy) * 0.25);
+    colors[i * 3 + 1] = ao * 0.99;
+    colors[i * 3 + 2] = ao * 1.01;
+
+    evalHeadPoint(ux, uy, uz, isReptile, tmp);
     pos.setXYZ(i, tmp.x, tmp.y, tmp.z);
   }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
   return geo;
 }
@@ -604,6 +650,17 @@ function evalTorsoProfile(t: number): { y: number; rx: number; rz: number } {
   };
 }
 
+function evalTorsoAo(y: number, z: number): [number, number, number] {
+  // y spans roughly [-0.37, +0.34]
+  const u = THREE.MathUtils.clamp((y + 0.37) / 0.71, 0, 1);
+  // Soft grounded AO under the chubby lower belly/hips + subtle chin-cast collar AO at top neck
+  const bottomAo = (1 - THREE.MathUtils.smoothstep(u, 0.04, 0.38)) * 0.17;
+  const neckCollarAo = THREE.MathUtils.smoothstep(u, 0.82, 1.0) * 0.13;
+  const backAo = Math.max(0, -z) * 0.08;
+  const ao = THREE.MathUtils.clamp(1 - bottomAo - neckCollarAo - backAo, 0.78, 1.0);
+  return [Math.min(1, ao * 1.015), ao * 0.99, Math.min(1, ao * 1.01)];
+}
+
 function makeSculptedTorsoGeometry(): THREE.BufferGeometry {
   const rings = 24;
   const radialSegs = 32;
@@ -614,12 +671,20 @@ function makeSculptedTorsoGeometry(): THREE.BufferGeometry {
     points.push(new THREE.Vector2(Math.max(0.0001, rx), y));
   }
   const geo = new THREE.LatheGeometry(points, radialSegs);
-  // Gently ovalize X vs Z to match evalTorsoProfile
+  // Gently ovalize X vs Z to match evalTorsoProfile + bake plush vertex-color AO
   const pos = geo.attributes.position as THREE.BufferAttribute;
+  const colors = new Float32Array(pos.count * 3);
   const ratioZ = 0.965 / 1.045;
   for (let i = 0; i < pos.count; i++) {
-    pos.setZ(i, pos.getZ(i) * ratioZ);
+    const py = pos.getY(i);
+    const pz = pos.getZ(i) * ratioZ;
+    pos.setZ(i, pz);
+    const [cr, cg, cb] = evalTorsoAo(py, pz);
+    colors[i * 3] = cr;
+    colors[i * 3 + 1] = cg;
+    colors[i * 3 + 2] = cb;
   }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
   return geo;
 }
@@ -627,11 +692,12 @@ function makeSculptedTorsoGeometry(): THREE.BufferGeometry {
 /**
  * Conforming oval belly patch sewn seamlessly onto the front (+Z) of the pear torso.
  */
-function makeConformingBellyGeometry(): THREE.BufferGeometry {
+function makeConformingBellyGeometry(azimuthSpan = 0.76): THREE.BufferGeometry {
   const segsU = 16;
   const segsV = 16;
   const geo = new THREE.PlaneGeometry(2, 2, segsU, segsV);
   const pos = geo.attributes.position as THREE.BufferAttribute;
+  const colors = new Float32Array(pos.count * 3);
 
   for (let i = 0; i < pos.count; i++) {
     const rawX = pos.getX(i);
@@ -643,7 +709,7 @@ function makeConformingBellyGeometry(): THREE.BufferGeometry {
     // Span t from 0.16 (lower tummy) to 0.77 (upper chest)
     const t = 0.465 + discY * 0.305;
     const { y, rx, rz } = evalTorsoProfile(t);
-    const phi = discX * 0.76;
+    const phi = discX * azimuthSpan;
 
     const edgeFeather = Math.max(0, 1 - Math.pow(rSq, 1.9));
     const lift = 0.0085 * (0.15 + 0.85 * edgeFeather);
@@ -651,8 +717,16 @@ function makeConformingBellyGeometry(): THREE.BufferGeometry {
     const sx = Math.sin(phi) * (rx + lift);
     const sz = Math.cos(phi) * (rz + lift);
     pos.setXYZ(i, sx, y, sz);
+
+    // Subtle plush seam & lower-tummy shading
+    const seamAo = (1 - edgeFeather) * 0.05;
+    const [cr, cg, cb] = evalTorsoAo(y, sz);
+    colors[i * 3] = cr * (1 - seamAo);
+    colors[i * 3 + 1] = cg * (1 - seamAo);
+    colors[i * 3 + 2] = cb * (1 - seamAo);
   }
 
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
   return geo;
 }
@@ -664,6 +738,7 @@ function makePandaBoleroGeometry(): THREE.BufferGeometry {
   const radial = 32;
   const heightSegs = 10;
   const positions: number[] = [];
+  const colors: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
 
@@ -682,6 +757,8 @@ function makePandaBoleroGeometry(): THREE.BufferGeometry {
       const x = Math.sin(phi) * (rx + lift);
       const z = Math.cos(phi) * (rz + lift);
       positions.push(x, y, z);
+      const [cr, cg, cb] = evalTorsoAo(y, z);
+      colors.push(cr, cg, cb);
       uvs.push(u * 2, v);
     }
   }
@@ -697,6 +774,7 @@ function makePandaBoleroGeometry(): THREE.BufferGeometry {
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
@@ -907,6 +985,182 @@ function makeBunnyFloppyEar(
   return { earGroup, tipGroup };
 }
 
+/**
+ * Builds a tall cupped Fox ear whose outer plush fur blends smoothly via vertex colors
+ * from warm fox-orange at the base to dark espresso-charcoal at the upper ear tip (zero seam!).
+ */
+function makeFoxTwoToneEar(
+  baseColorHex: string | number,
+  tipColorHex: string | number,
+  innerMat: THREE.Material
+): THREE.Group {
+  const group = new THREE.Group();
+  const baseCol = new THREE.Color(baseColorHex);
+  const tipCol = new THREE.Color(tipColorHex);
+  const tmpCol = new THREE.Color();
+
+  const buildLobe = (
+    w: number,
+    h: number,
+    d: number,
+    cup: number,
+    zShift: number,
+    withTipGradient: boolean
+  ): THREE.BufferGeometry => {
+    const geo = new THREE.SphereGeometry(1, 22, 18);
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    const colors = withTipGradient ? new Float32Array(pos.count * 3) : null;
+
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i);
+      const vy = pos.getY(i);
+      const vz = pos.getZ(i);
+      const u = (vy + 1) * 0.5;
+      const arch = Math.pow(Math.sin(Math.min(1, u * 0.88 + 0.08) * Math.PI), 0.58);
+      const tipSoftTaper = 1 - 0.38 * Math.pow(u, 1.32);
+      const sx = vx * w * arch * tipSoftTaper;
+      const sy = u * h;
+
+      let sz = vz * d * (1 - 0.26 * u);
+      if (vz > 0) {
+        const centerMask = Math.max(0, 1 - vx * vx) * Math.sin(u * Math.PI);
+        sz -= cup * centerMask;
+      } else {
+        sz -= cup * 0.28 * Math.sin(u * Math.PI);
+      }
+      pos.setXYZ(i, sx, sy, sz + zShift);
+
+      if (colors) {
+        const tipMix = THREE.MathUtils.smoothstep(u, 0.46, 0.68);
+        tmpCol.copy(baseCol).lerp(tipCol, tipMix);
+        colors[i * 3] = tmpCol.r;
+        colors[i * 3 + 1] = tmpCol.g;
+        colors[i * 3 + 2] = tmpCol.b;
+      }
+    }
+    if (colors) {
+      geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    }
+    geo.computeVertexNormals();
+    return geo;
+  };
+
+  const outerMat = plushMat(0xffffff, 0.89, true);
+  const outerMesh = new THREE.Mesh(buildLobe(0.15, 0.34, 0.07, 0.046, 0, true), outerMat);
+  outerMesh.castShadow = true;
+  outerMesh.receiveShadow = true;
+  group.add(outerMesh);
+
+  const innerMesh = new THREE.Mesh(buildLobe(0.094, 0.25, 0.029, 0.025, 0.027, false), innerMat);
+  innerMesh.position.y = 0.02;
+  group.add(innerMesh);
+
+  return group;
+}
+
+/**
+ * Builds an oversized extra-fluffy teardrop Fox brush tail whose plush fur blends seamlessly
+ * from vibrant autumn fox-orange into a snowy cream-white tail tip via vertex colors.
+ */
+function makeFoxBrushTailGeometry(
+  orangeHex: string | number,
+  creamHex: string | number
+): THREE.BufferGeometry {
+  const geo = new THREE.SphereGeometry(1, 24, 20);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const colors = new Float32Array(pos.count * 3);
+  const orangeCol = new THREE.Color(orangeHex);
+  const creamCol = new THREE.Color(creamHex);
+  const tmpCol = new THREE.Color();
+
+  for (let i = 0; i < pos.count; i++) {
+    const vx = pos.getX(i);
+    const vy = pos.getY(i);
+    const vz = pos.getZ(i);
+    // u in [0, 1] from tail root (0) to fluffy white brush tip (1)
+    const u = (vy + 1) * 0.5;
+    // Swells wide into a big plush brush around u = 0.48, tapering softly at root and tip
+    const brushProfile = 0.32 + 0.86 * Math.pow(Math.sin(u * Math.PI), 0.72);
+    const radius = 0.156 * brushProfile;
+
+    // Sweeps backward (-Z) and curls gracefully upward (+Y)
+    const spineZ = 0.03 - u * 0.48;
+    const spineY = 0.01 + Math.pow(u, 1.45) * 0.27;
+
+    const sx = vx * radius * 1.06;
+    const sy = spineY + vz * radius * 0.96;
+    const sz = spineZ - (vy * 0.02);
+    pos.setXYZ(i, sx, sy, sz);
+
+    // Jagged-zig-zag fur boundary around u ~ 0.62 for authentic fox tail tip markings!
+    const angle = Math.atan2(vx, vz);
+    const zigZag = Math.sin(angle * 5) * 0.045;
+    const whiteMix = THREE.MathUtils.smoothstep(u + zigZag, 0.57, 0.69);
+    const underAo = 0.92 + 0.08 * Math.max(0, vz);
+    tmpCol.copy(orangeCol).lerp(creamCol, whiteMix).multiplyScalar(underAo);
+    colors[i * 3] = tmpCol.r;
+    colors[i * 3 + 1] = tmpCol.g;
+    colors[i * 3 + 2] = tmpCol.b;
+  }
+
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Soft rounded foam-plush dorsal spike for baby T-Rex Dino (zero sharp pyramid edges!).
+ */
+function makePlushDinoSpike(radius: number, height: number, mat: THREE.Material): THREE.Mesh {
+  const geo = new THREE.SphereGeometry(1, 14, 12);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const vx = pos.getX(i);
+    const vy = pos.getY(i);
+    const vz = pos.getZ(i);
+    const u = (vy + 1) * 0.5; // [0, 1] base -> rounded tip
+    const profile = (1 - 0.52 * Math.pow(u, 1.25)) * Math.pow(Math.sin(Math.min(1, u * 0.88 + 0.1) * Math.PI), 0.55);
+    pos.setXYZ(i, vx * radius * 0.72 * profile, u * height, vz * radius * profile);
+  }
+  geo.computeVertexNormals();
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
+/**
+ * Species-tailored inner iris color for Pixar 3-catchlight acrylic plush eyes.
+ */
+function getSpeciesIrisColor(animal: AnimalId): number {
+  switch (animal) {
+    case 'corgi':
+      return 0xb86b28; // warm honey-chestnut
+    case 'cat':
+      return 0x3ba868; // luminous emerald-jade
+    case 'duck':
+      return 0x2f7de1; // bright sky-cobalt
+    case 'panda':
+      return 0x7d4e2d; // warm espresso-hazel
+    case 'bunny':
+      return 0xc4497a; // sweet berry-rose
+    case 'croc':
+      return 0xd99b26; // vivid golden-amber
+    case 'shiba':
+      return 0xa85a24; // toasted amber-brown
+    case 'fox':
+      return 0xd97224; // fiery copper-gold
+    case 'penguin':
+      return 0x3895d3; // glacial sapphire
+    case 'pig':
+      return 0x8f4f6e; // warm plum-hazel
+    case 'otter':
+      return 0x2d8a8a; // deep river-teal
+    case 'dino':
+      return 0xc49a22; // sunny chartreuse-amber
+  }
+}
+
 export class AnimalMeshFactory {
   public createRig(
     id: string,
@@ -919,10 +1173,17 @@ export class AnimalMeshFactory {
   ): AnimalRig {
     const meta = ANIMALS[animal];
     const primary = plushMat(meta.primaryColor);
+    const primaryAo = plushMat(meta.primaryColor, 0.89, true);
     const secondary = plushMat(meta.secondaryColor);
     const accent = plushMat(meta.accentColor);
-    const pawPadMat = plushMat('#ff8fab', 0.84);
-    const isCroc = animal === 'croc';
+    const pawPadColor =
+      animal === 'croc' || animal === 'dino'
+        ? '#ffe8a8'
+        : animal === 'pig'
+        ? '#ff5d8f'
+        : '#ff8fab';
+    const pawPadMat = plushMat(pawPadColor, 0.84);
+    const isReptile = animal === 'croc' || animal === 'dino';
 
     const root = new THREE.Group();
     const bodyPivot = new THREE.Group();
@@ -931,8 +1192,8 @@ export class AnimalMeshFactory {
 
     const proceduralParts: THREE.Object3D[] = [];
 
-    // Seamless sculpted pear-teardrop plush torso
-    const torso = new THREE.Mesh(makeSculptedTorsoGeometry(), primary);
+    // Seamless sculpted pear-teardrop plush torso with vertex-color AO
+    const torso = new THREE.Mesh(makeSculptedTorsoGeometry(), primaryAo);
     torso.castShadow = true;
     torso.receiveShadow = true;
     bodyPivot.add(torso);
@@ -941,46 +1202,68 @@ export class AnimalMeshFactory {
     // Conforming plush belly patch + soft downy chest ruff
     const bellyColor = animal === 'panda' ? meta.primaryColor : meta.secondaryColor;
     const bellyMat = plushMat(bellyColor);
+    const bellyAoMat = plushMat(bellyColor, 0.89, true);
     if (animal !== 'panda') {
-      const belly = new THREE.Mesh(makeConformingBellyGeometry(), bellyMat);
+      const bellySpan = animal === 'penguin' ? 0.96 : 0.76;
+      const belly = new THREE.Mesh(makeConformingBellyGeometry(bellySpan), bellyAoMat);
       belly.receiveShadow = true;
       bodyPivot.add(belly);
       proceduralParts.push(belly);
     }
 
-    // Layered soft chest fur tuft
-    const chestRuff = new THREE.Group();
-    const mainTuft = new THREE.Mesh(new THREE.SphereGeometry(0.115, 14, 12), bellyMat);
-    mainTuft.scale.set(1.22, 0.86, 0.58);
-    mainTuft.position.set(0, 0.175, 0.31);
-    chestRuff.add(mainTuft);
-    for (const side of [-1, 1]) {
-      const subTuft = new THREE.Mesh(new THREE.SphereGeometry(0.082, 10, 10), bellyMat);
-      subTuft.scale.set(1.05, 0.78, 0.52);
-      subTuft.position.set(side * 0.088, 0.19, 0.295);
-      subTuft.rotation.z = side * -0.28;
-      chestRuff.add(subTuft);
+    // Layered soft chest fur tuft (omitted on ribbed/smooth bellies & otter's seashell charm)
+    if (animal !== 'croc' && animal !== 'dino' && animal !== 'pig' && animal !== 'otter') {
+      const chestRuff = new THREE.Group();
+      const extraFluffy = animal === 'corgi' || animal === 'fox';
+      const mainTuft = new THREE.Mesh(
+        new THREE.SphereGeometry(extraFluffy ? 0.128 : 0.115, 14, 12),
+        bellyMat
+      );
+      mainTuft.scale.set(extraFluffy ? 1.3 : 1.22, extraFluffy ? 0.95 : 0.86, 0.6);
+      mainTuft.position.set(0, 0.175, 0.312);
+      chestRuff.add(mainTuft);
+      for (const side of [-1, 1]) {
+        const subTuft = new THREE.Mesh(
+          new THREE.SphereGeometry(extraFluffy ? 0.092 : 0.082, 10, 10),
+          bellyMat
+        );
+        subTuft.scale.set(1.08, 0.8, 0.54);
+        subTuft.position.set(side * 0.092, 0.19, 0.296);
+        subTuft.rotation.z = side * -0.28;
+        chestRuff.add(subTuft);
+      }
+      if (extraFluffy) {
+        const lowerBib = new THREE.Mesh(new THREE.SphereGeometry(0.096, 12, 10), bellyMat);
+        lowerBib.scale.set(0.95, 1.15, 0.52);
+        lowerBib.position.set(0, 0.115, 0.335);
+        chestRuff.add(lowerBib);
+      }
+      bodyPivot.add(chestRuff);
+      proceduralParts.push(chestRuff);
     }
-    bodyPivot.add(chestRuff);
-    proceduralParts.push(chestRuff);
 
-    // Seamless Panda charcoal plush shoulder bolero
+    // Seamless Panda charcoal plush shoulder bolero with vertex-color AO
     if (animal === 'panda') {
-      const bolero = new THREE.Mesh(makePandaBoleroGeometry(), secondary);
+      const bolero = new THREE.Mesh(
+        makePandaBoleroGeometry(),
+        plushMat(meta.secondaryColor, 0.89, true)
+      );
       bolero.castShadow = true;
       bolero.receiveShadow = true;
       bodyPivot.add(bolero);
       proceduralParts.push(bolero);
     }
 
-    // Sculpted chubby baby-cheek plush head
+    // Sculpted chubby baby-cheek plush head with vertex-color AO
     const headPivot = new THREE.Group();
     headPivot.position.set(0, 0.44, 0.04);
     bodyPivot.add(headPivot);
     proceduralParts.push(headPivot);
 
     const headMat = animal === 'panda' ? plushMat(meta.primaryColor) : primary;
-    const head = new THREE.Mesh(makeSculptedHeadGeometry(isCroc), headMat);
+    const headAoMat =
+      animal === 'panda' ? plushMat(meta.primaryColor, 0.89, true) : primaryAo;
+    const head = new THREE.Mesh(makeSculptedHeadGeometry(isReptile), headAoMat);
     head.castShadow = true;
     head.receiveShadow = true;
     headPivot.add(head);
@@ -989,55 +1272,96 @@ export class AnimalMeshFactory {
     const blushDecalMat = new THREE.MeshBasicMaterial({
       map: getBlushTexture(),
       transparent: true,
-      opacity: 0.88,
+      opacity: animal === 'bunny' || animal === 'penguin' ? 0.94 : 0.88,
       depthWrite: false,
     });
     for (const side of [-1, 1]) {
       const blushGeo = makeHeadConformPatchGeometry(
-        side * (isCroc ? 0.58 : 0.56),
-        isCroc ? -0.05 : -0.17,
+        side * (isReptile ? 0.58 : 0.56),
+        isReptile ? -0.05 : -0.17,
         0.19,
         0.14,
         0,
-        0.005,
-        isCroc
+        0.0055,
+        isReptile
       );
       const blushMesh = new THREE.Mesh(blushGeo, blushDecalMat);
       blushMesh.renderOrder = 4;
       headPivot.add(blushMesh);
+
+      // Extra cute double-blush accent dots on Bunny
+      if (animal === 'bunny') {
+        const subBlushGeo = makeHeadConformPatchGeometry(
+          side * 0.62,
+          -0.23,
+          0.105,
+          0.075,
+          side * -0.18,
+          0.0065,
+          false
+        );
+        const subBlush = new THREE.Mesh(subBlushGeo, blushDecalMat);
+        subBlush.renderOrder = 5;
+        headPivot.add(subBlush);
+      }
     }
 
-    // Soulful Pixar / Party Animals acrylic eyes, 3-point catchlights, lashes, eyelids & brows
+    // Soulful Pixar / Party Animals acrylic eyes, colored irises, 3-point catchlights & brows
+    const shadedPrimaryBrow = `#${new THREE.Color(meta.primaryColor)
+      .multiplyScalar(0.76)
+      .getHexString()}`;
     const browColor =
       animal === 'panda'
         ? ANIMALS.panda.secondaryColor
-        : animal === 'corgi'
+        : animal === 'corgi' || animal === 'shiba'
         ? '#fff5e4'
+        : animal === 'fox'
+        ? '#fff8f0'
+        : animal === 'penguin'
+        ? '#ffe8a3'
+        : animal === 'otter'
+        ? '#f3e1cc'
         : animal === 'cat'
         ? '#c86d3b'
-        : meta.primaryColor;
-    const { awakeEyes, koEyes, leftEyelid, rightEyelid, leftBrow, rightBrow } = this.buildEyes(
+        : shadedPrimaryBrow;
+    const { awakeEyes, koEyes, leftEyelid, rightEyelid, leftBrow, rightBrow } = this.addPlushEyes(
       headPivot,
       animal,
       headMat,
       plushMat(browColor)
     );
 
-    // Plush arms & weapon mount
+    // Plush arms, chubby paws & weapon mount
     const armMat = animal === 'panda' ? secondary : primary;
-    const { leftArmPivot, rightArmPivot, leftArmLimb, rightArmLimb, weaponMount } = this.buildArms(
+    const pawTipMat =
+      animal === 'fox' || animal === 'pig'
+        ? accent
+        : animal === 'corgi' || animal === 'cat' || animal === 'bunny' || animal === 'shiba'
+        ? secondary
+        : armMat;
+    const { leftArmPivot, rightArmPivot, leftArmLimb, rightArmLimb, weaponMount } = this.addPaws(
       bodyPivot,
       animal,
       armMat,
-      secondary,
-      pawPadMat
+      pawTipMat,
+      pawPadMat,
+      secondary
     );
     proceduralParts.push(leftArmPivot, rightArmPivot);
 
-    // Plush legs & feet with sculpted toe-beans / scalloped webbed feet
-    const legMat = animal === 'panda' ? secondary : animal === 'duck' ? accent : primary;
+    // Plush legs & feet with sculpted toe-beans / trotter tips / scalloped webbed feet
+    const legMat =
+      animal === 'panda'
+        ? secondary
+        : animal === 'duck'
+        ? accent
+        : primary;
     const footMat =
-      animal === 'duck' ? accent : animal === 'corgi' || animal === 'cat' || animal === 'bunny' ? secondary : legMat;
+      animal === 'duck' || animal === 'penguin' || animal === 'fox' || animal === 'pig'
+        ? accent
+        : animal === 'corgi' || animal === 'cat' || animal === 'bunny' || animal === 'shiba'
+        ? secondary
+        : legMat;
     const { leftLegPivot, rightLegPivot } = this.buildLegs(
       bodyPivot,
       animal,
@@ -2595,9 +2919,17 @@ export class AnimalMeshFactory {
     if (cycle < 0.16) {
       blinkClose = Math.sin((cycle / 0.16) * Math.PI);
     }
-    const lidRot = THREE.MathUtils.lerp(-1.15, 0.56, blinkClose);
+    const openRot = (rig.leftEyelid.userData.openRotX as number | undefined) ?? -1.18;
+    const lidRot = THREE.MathUtils.lerp(openRot, 0.66, blinkClose);
     rig.leftEyelid.rotation.x = lidRot;
     rig.rightEyelid.rotation.x = lidRot;
+    const showGlints = blinkClose < 0.62;
+    for (const lid of [rig.leftEyelid, rig.rightEyelid]) {
+      const glints = lid.userData.glints as THREE.Object3D[] | undefined;
+      if (glints) {
+        for (const g of glints) g.visible = showGlints;
+      }
+    }
 
     // Brow CapsuleGeometry base rotation is Math.PI / 2 (horizontal)
     const fierce =
@@ -2661,7 +2993,7 @@ export class AnimalMeshFactory {
     cached.visible = true;
   }
 
-  private buildEyes(
+  private addPlushEyes(
     headPivot: THREE.Group,
     animal: AnimalId,
     lidMat: THREE.Material,
@@ -2680,13 +3012,30 @@ export class AnimalMeshFactory {
     headPivot.add(awakeEyes);
     headPivot.add(koEyes);
 
-    const isCroc = animal === 'croc';
-    const eyeAcrylic = acrylicMat(0x0f0d14, 0.04);
-    const irisGlowMat = new THREE.MeshBasicMaterial({
-      color: 0x382218,
-      transparent: true,
-      opacity: 0.65,
+    const isReptile = animal === 'croc' || animal === 'dino';
+    const irisHex = getSpeciesIrisColor(animal);
+    const irisBase = new THREE.Color(irisHex);
+    const irisBright = irisBase.clone().lerp(new THREE.Color(0xffffff), 0.36);
+
+    const eyeAcrylic = acrylicMat(0x0b0a10, 0.03);
+    const irisRingMat = new THREE.MeshPhysicalMaterial({
+      color: irisBase,
+      emissive: irisBase,
+      emissiveIntensity: 0.24,
+      roughness: 0.05,
+      metalness: 0.02,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.04,
     });
+    const irisCrescentMat = new THREE.MeshBasicMaterial({
+      color: irisBright,
+      transparent: true,
+      opacity: 0.72,
+    });
+    const socketRimMat = plushMat(
+      new THREE.Color(ANIMALS[animal].primaryColor).multiplyScalar(0.68).getHex(),
+      0.92
+    );
     const eyeSpec = new THREE.MeshBasicMaterial({ color: 0xffffff });
     const lashMat = plushMat(0x1b1722, 0.85);
     const koMat = new THREE.MeshBasicMaterial({ color: 0x1f2430 });
@@ -2698,8 +3047,8 @@ export class AnimalMeshFactory {
         const patchGeo = makeHeadConformPatchGeometry(
           side * 0.39,
           0.13,
-          0.25,
-          0.34,
+          0.255,
+          0.345,
           side * -0.34,
           0.008,
           false
@@ -2711,9 +3060,23 @@ export class AnimalMeshFactory {
       }
     }
 
-    const exU = isCroc ? 0.43 : 0.375;
-    const eyU = isCroc ? 0.255 : 0.135;
+    const exU = isReptile ? 0.43 : 0.375;
+    const eyU = isReptile ? 0.255 : 0.135;
     const ezU = Math.sqrt(Math.max(0.05, 1 - exU * exU - eyU * eyU));
+
+    const irisRingGeo = new THREE.SphereGeometry(0.0616, 22, 10, 0, Math.PI * 2, 0.33, 0.44);
+    irisRingGeo.rotateX(Math.PI / 2);
+
+    const irisCrescentGeo = new THREE.SphereGeometry(
+      0.062,
+      16,
+      6,
+      -Math.PI * 0.84,
+      Math.PI * 0.68,
+      0.38,
+      0.29
+    );
+    irisCrescentGeo.rotateX(Math.PI / 2);
 
     const eyelids: THREE.Mesh[] = [];
     const brows: THREE.Object3D[] = [];
@@ -2721,11 +3084,11 @@ export class AnimalMeshFactory {
     const surfNorm = new THREE.Vector3();
 
     for (const side of [-1, 1]) {
-      evalHeadPoint(side * exU, eyU, ezU, isCroc, surfPos);
-      evalHeadNormal(side * exU, eyU, ezU, isCroc, surfNorm);
+      evalHeadPoint(side * exU, eyU, ezU, isReptile, surfPos);
+      evalHeadNormal(side * exU, eyU, ezU, isReptile, surfNorm);
 
-      // Eye socket nested slightly inward along normal so eyeball never floats off
-      const eyeCenter = surfPos.clone().addScaledVector(surfNorm, -0.008);
+      // Eye socket nested slightly inward along normal so eyeball sits inside plush fur
+      const eyeCenter = surfPos.clone().addScaledVector(surfNorm, -0.009);
       const eyeYaw = Math.atan2(surfNorm.x, surfNorm.z) * 0.65;
 
       const eyeSocket = new THREE.Group();
@@ -2733,47 +3096,68 @@ export class AnimalMeshFactory {
       eyeSocket.rotation.y = eyeYaw;
       awakeEyes.add(eyeSocket);
 
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.061, 20, 18), eyeAcrylic);
+      // Soft recessed plush socket cushion ring around eyeball perimeter
+      if (animal !== 'panda' && animal !== 'penguin') {
+        const socketCushion = new THREE.Mesh(
+          new THREE.TorusGeometry(0.059, 0.0065, 6, 20),
+          socketRimMat
+        );
+        socketCushion.scale.set(0.96, 1.06, 0.7);
+        socketCushion.position.set(0, 0, 0.01);
+        eyeSocket.add(socketCushion);
+      }
+
+      // Glossy deep-obsidian acrylic eyeball core (central pupil + dark outer limbal ring)
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.061, 22, 18), eyeAcrylic);
       eye.scale.set(0.96, 1.06, 0.88);
       eyeSocket.add(eye);
 
-      // Subtle warm lower-iris crescent depth
-      const iris = new THREE.Mesh(new THREE.CircleGeometry(0.028, 14), irisGlowMat);
-      iris.scale.set(1.1, 0.65, 1);
-      iris.position.set(0, -0.02, 0.051);
-      eyeSocket.add(iris);
+      // Species-tailored colored inner iris ring conforming seamlessly to curved eyeball dome
+      const irisRing = new THREE.Mesh(irisRingGeo, irisRingMat);
+      irisRing.scale.set(0.96, 1.06, 0.88);
+      eyeSocket.add(irisRing);
 
-      // 3-point Pixar catchlights (large oval window glint + secondary sparkle + soft lower gleam)
+      // Luminous lower-iris bounce crescent highlight
+      const irisCrescent = new THREE.Mesh(irisCrescentGeo, irisCrescentMat);
+      irisCrescent.scale.set(0.96, 1.06, 0.88);
+      eyeSocket.add(irisCrescent);
+
+      // 3-point Pixar catchlights (conformed tightly to eyeball curvature so eyelids cover 100%)
       const glintMain = new THREE.Mesh(new THREE.SphereGeometry(0.019, 10, 10), eyeSpec);
-      glintMain.scale.set(1.16, 0.9, 0.45);
+      glintMain.scale.set(1.16, 0.9, 0.24);
       glintMain.rotation.z = 0.35;
-      glintMain.position.set(0.018, 0.022, 0.049);
+      glintMain.position.set(0.017, 0.021, 0.0495);
       eyeSocket.add(glintMain);
 
-      const glintMid = new THREE.Mesh(new THREE.SphereGeometry(0.0085, 8, 8), eyeSpec);
-      glintMid.position.set(-0.019, 0.024, 0.05);
+      const glintMid = new THREE.Mesh(new THREE.SphereGeometry(0.0086, 8, 8), eyeSpec);
+      glintMid.scale.set(1, 1, 0.38);
+      glintMid.position.set(-0.018, 0.022, 0.0498);
       eyeSocket.add(glintMid);
 
       const glintLower = new THREE.Mesh(new THREE.SphereGeometry(0.007, 8, 8), eyeSpec);
-      glintLower.position.set(-0.015, -0.022, 0.05);
+      glintLower.scale.set(1, 1, 0.38);
+      glintLower.position.set(-0.014, -0.021, 0.05);
       eyeSocket.add(glintLower);
 
       // Soft dark plush upper lash-arc hugging top of eye
       const lash = new THREE.Mesh(
-        new THREE.TorusGeometry(0.06, 0.007, 6, 16, Math.PI * 0.84),
+        new THREE.TorusGeometry(0.06, 0.0072, 6, 16, Math.PI * 0.84),
         lashMat
       );
       lash.rotation.z = Math.PI * 0.08;
       lash.position.set(0, 0.004, 0.016);
       eyeSocket.add(lash);
 
-      // Blinking upper eyelid
+      // Blinking upper eyelid sized generously outside eyeball + catchlights (subtle smug hood on Shiba)
+      const openRotX = animal === 'shiba' ? -0.96 : -1.18;
       const lid = new THREE.Mesh(
-        new THREE.SphereGeometry(0.065, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.54),
+        new THREE.SphereGeometry(0.071, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.56),
         lidMat
       );
-      lid.scale.set(0.98, 1.06, 0.92);
-      lid.rotation.x = -1.15;
+      lid.scale.set(1.02, 1.08, 1.04);
+      lid.rotation.x = openRotX;
+      lid.userData.openRotX = openRotX;
+      lid.userData.glints = [glintMain, glintMid, glintLower];
       eyeSocket.add(lid);
       eyelids.push(lid);
 
@@ -2781,11 +3165,15 @@ export class AnimalMeshFactory {
       const browUy = eyU + 0.24;
       const browUx = side * (exU * 0.96);
       const browUz = Math.sqrt(Math.max(0.05, 1 - browUx * browUx - browUy * browUy));
-      const bPos = evalHeadPoint(browUx, browUy, browUz, isCroc, new THREE.Vector3());
-      const bNorm = evalHeadNormal(browUx, browUy, browUz, isCroc, new THREE.Vector3());
-      bPos.addScaledVector(bNorm, 0.007);
+      const bPos = evalHeadPoint(browUx, browUy, browUz, isReptile, new THREE.Vector3());
+      const bNorm = evalHeadNormal(browUx, browUy, browUz, isReptile, new THREE.Vector3());
+      bPos.addScaledVector(bNorm, 0.0075);
 
-      const brow = new THREE.Mesh(new THREE.CapsuleGeometry(0.017, 0.052, 6, 10), browMat);
+      const isMaroBrow = animal === 'shiba';
+      const brow = new THREE.Mesh(
+        new THREE.CapsuleGeometry(isMaroBrow ? 0.023 : 0.0175, isMaroBrow ? 0.04 : 0.052, 6, 10),
+        browMat
+      );
       brow.scale.set(1, 1, 0.58);
       brow.rotation.y = Math.atan2(bNorm.x, bNorm.z) * 0.85;
       brow.rotation.x = -Math.asin(THREE.MathUtils.clamp(bNorm.y, -0.8, 0.8)) * 0.55;
@@ -2888,12 +3276,13 @@ export class AnimalMeshFactory {
     }
   }
 
-  private buildArms(
+  private addPaws(
     bodyPivot: THREE.Group,
     animal: AnimalId,
     armMat: THREE.Material,
-    pawMat: THREE.Material,
-    pawPadMat: THREE.Material
+    pawTipMat: THREE.Material,
+    pawPadMat: THREE.Material,
+    secondaryMat: THREE.Material
   ): {
     leftArmPivot: THREE.Group;
     rightArmPivot: THREE.Group;
@@ -2915,12 +3304,15 @@ export class AnimalMeshFactory {
     const rightArmLimb = new THREE.Group();
     rightArmPivot.add(rightArmLimb);
 
+    const stitchSeamMat = plushMat(0x2d242c, 0.9);
+    const clawMat = acrylicMat(0xfffdf5, 0.12);
+
     const buildSingleArm = (limbGroup: THREE.Group, side: -1 | 1): void => {
       if (animal === 'duck') {
         // Sculpted curved plush paddle wing with soft primary-feather scalloped tip
         const wingGroup = new THREE.Group();
-        const mainWing = new THREE.Mesh(new THREE.SphereGeometry(0.145, 16, 14), armMat);
-        mainWing.scale.set(0.52, 1.42, 0.92);
+        const mainWing = new THREE.Mesh(new THREE.SphereGeometry(0.148, 16, 14), armMat);
+        mainWing.scale.set(0.52, 1.44, 0.94);
         mainWing.position.set(side * 0.035, -0.13, 0.01);
         mainWing.rotation.z = side * 0.14;
         mainWing.castShadow = true;
@@ -2928,36 +3320,93 @@ export class AnimalMeshFactory {
         wingGroup.add(mainWing);
 
         for (let f = 0; f < 2; f++) {
-          const tip = new THREE.Mesh(new THREE.SphereGeometry(0.058, 10, 8), armMat);
-          tip.scale.set(0.48, 1.25, 0.75);
+          const tip = new THREE.Mesh(new THREE.SphereGeometry(0.06, 10, 8), armMat);
+          tip.scale.set(0.48, 1.26, 0.76);
           tip.position.set(side * 0.045, -0.26 - f * 0.03, -0.02 + f * 0.045);
           wingGroup.add(tip);
         }
         limbGroup.add(wingGroup);
-      } else {
-        const arm = makeCapsule(0.106, 0.155, armMat);
-        arm.position.set(side * 0.028, -0.115, 0);
+      } else if (animal === 'penguin') {
+        // Chubby tuxedo-navy paddle flipper arm with snow-white inner lining
+        const flipperGroup = new THREE.Group();
+        const outerFlipper = new THREE.Mesh(new THREE.SphereGeometry(0.15, 16, 14), armMat);
+        outerFlipper.scale.set(0.42, 1.56, 0.86);
+        outerFlipper.position.set(side * 0.042, -0.145, 0.015);
+        outerFlipper.rotation.z = side * 0.16;
+        outerFlipper.castShadow = true;
+        outerFlipper.receiveShadow = true;
+        flipperGroup.add(outerFlipper);
+
+        const innerLining = new THREE.Mesh(new THREE.SphereGeometry(0.125, 14, 12), secondaryMat);
+        innerLining.scale.set(0.32, 1.38, 0.72);
+        innerLining.position.set(side * 0.024, -0.145, 0.02);
+        innerLining.rotation.z = side * 0.16;
+        flipperGroup.add(innerLining);
+
+        limbGroup.add(flipperGroup);
+      } else if (animal === 'pig') {
+        // Plump pastel-pink piggy arm with darker strawberry-pink cloven trotter tip
+        const arm = makeCapsule(0.11, 0.148, armMat);
+        arm.position.set(side * 0.028, -0.112, 0);
         limbGroup.add(arm);
 
-        const tipMat =
-          animal === 'corgi' || animal === 'cat' || animal === 'bunny' ? pawMat : armMat;
-        const paw = new THREE.Mesh(new THREE.SphereGeometry(0.112, 14, 12), tipMat);
-        paw.scale.set(0.96, 1.02, 1.06);
-        paw.position.set(side * 0.028, -0.22, 0.02);
+        const trotter = new THREE.Mesh(new THREE.SphereGeometry(0.114, 14, 12), pawTipMat);
+        trotter.scale.set(0.95, 1.0, 1.06);
+        trotter.position.set(side * 0.028, -0.222, 0.02);
+        trotter.castShadow = true;
+        limbGroup.add(trotter);
+
+        // Cloven trotter center stitch notch
+        const cleft = makeCapsule(0.008, 0.048, stitchSeamMat);
+        cleft.position.set(side * 0.028, -0.242, 0.115);
+        limbGroup.add(cleft);
+      } else {
+        // Plumper chubby plush sleeve + mitten paw + pastel palm pad + 3 toe-beans + stitched toe creases
+        const arm = makeCapsule(0.11, 0.152, armMat);
+        arm.position.set(side * 0.028, -0.114, 0);
+        limbGroup.add(arm);
+
+        const paw = new THREE.Mesh(new THREE.SphereGeometry(0.118, 16, 14), pawTipMat);
+        paw.scale.set(1.0, 1.04, 1.1);
+        paw.position.set(side * 0.028, -0.222, 0.022);
         paw.castShadow = true;
+        paw.receiveShadow = true;
         limbGroup.add(paw);
 
-        // Heart-like central palm pad + 3 tiny toe-beans
-        const mainPad = new THREE.Mesh(new THREE.SphereGeometry(0.042, 10, 8), pawPadMat);
-        mainPad.scale.set(0.55, 0.88, 0.88);
-        mainPad.position.set(side * -0.024, -0.225, 0.062);
+        // Heart-oval pastel palm pad
+        const mainPad = new THREE.Mesh(new THREE.SphereGeometry(0.045, 10, 8), pawPadMat);
+        mainPad.scale.set(0.56, 0.92, 0.9);
+        mainPad.position.set(side * -0.028, -0.225, 0.068);
         limbGroup.add(mainPad);
 
-        for (const ty of [-0.195, -0.225, -0.255]) {
-          const bean = new THREE.Mesh(new THREE.SphereGeometry(0.017, 6, 6), pawPadMat);
-          bean.scale.set(0.55, 0.8, 0.8);
-          bean.position.set(side * -0.018, ty, 0.098);
+        // 3 plump pastel toe-beans
+        for (const [ty, tz] of [
+          [-0.192, 0.104],
+          [-0.224, 0.112],
+          [-0.256, 0.102],
+        ]) {
+          const bean = new THREE.Mesh(new THREE.SphereGeometry(0.019, 8, 6), pawPadMat);
+          bean.scale.set(0.6, 0.85, 0.85);
+          bean.position.set(side * -0.02, ty, tz);
           limbGroup.add(bean);
+        }
+
+        // 2 subtle stitched toe-tuft divider seams on front of mitten paw
+        for (const sxOff of [-0.028, 0.028]) {
+          const stitch = makeCapsule(0.0055, 0.032, stitchSeamMat);
+          stitch.position.set(side * 0.028 + sxOff, -0.245, 0.122);
+          stitch.rotation.x = 0.35;
+          limbGroup.add(stitch);
+        }
+
+        // Tiny soft rounded ivory claw nibs on Croc & Dino
+        if (animal === 'croc' || animal === 'dino') {
+          for (const cxOff of [-0.038, 0, 0.038]) {
+            const claw = makeCapsule(0.012, 0.018, clawMat);
+            claw.rotation.x = Math.PI * 0.35;
+            claw.position.set(side * 0.028 + cxOff, -0.255, 0.132);
+            limbGroup.add(claw);
+          }
         }
       }
     };
@@ -2987,50 +3436,93 @@ export class AnimalMeshFactory {
     rightLegPivot.position.set(0.185, -0.22, 0.02);
     bodyPivot.add(rightLegPivot);
 
+    const stitchSeamMat = plushMat(0x2d242c, 0.9);
+    const clawMat = acrylicMat(0xfffdf5, 0.12);
+
     for (const pivot of [leftLegPivot, rightLegPivot]) {
-      const leg = makeCapsule(0.118, 0.11, legMat);
+      const leg = makeCapsule(0.12, 0.11, legMat);
       leg.position.set(0, -0.12, 0);
       pivot.add(leg);
 
-      if (animal === 'duck') {
-        // Scalloped 3-toed webbed orange duck foot
-        const webBase = new THREE.Mesh(new THREE.SphereGeometry(0.125, 14, 12), footMat);
-        webBase.scale.set(1.26, 0.54, 1.45);
-        webBase.position.set(0, -0.225, 0.075);
+      if (animal === 'duck' || animal === 'penguin') {
+        // Scalloped 3-toed webbed bright orange duck / penguin foot
+        const webBase = new THREE.Mesh(new THREE.SphereGeometry(0.128, 14, 12), footMat);
+        webBase.scale.set(1.28, 0.54, 1.48);
+        webBase.position.set(0, -0.225, 0.078);
         webBase.castShadow = true;
         webBase.receiveShadow = true;
         pivot.add(webBase);
 
         for (const [tx, rotY] of [
-          [-0.08, -0.28],
+          [-0.082, -0.28],
           [0, 0],
-          [0.08, 0.28],
+          [0.082, 0.28],
         ]) {
-          const toeRidge = makeCapsule(0.036, 0.11, footMat);
+          const toeRidge = makeCapsule(0.037, 0.115, footMat);
           toeRidge.rotation.x = Math.PI / 2;
           toeRidge.rotation.z = rotY;
           toeRidge.scale.set(1, 1, 0.65);
-          toeRidge.position.set(tx, -0.23, 0.155);
+          toeRidge.position.set(tx, -0.23, 0.158);
           pivot.add(toeRidge);
         }
+      } else if (animal === 'pig') {
+        // Plump trotter foot with darker strawberry-pink cloven hoof tip
+        const trotterFoot = new THREE.Mesh(new THREE.SphereGeometry(0.13, 14, 12), footMat);
+        trotterFoot.scale.set(1.02, 0.64, 1.26);
+        trotterFoot.position.set(0, -0.22, 0.05);
+        trotterFoot.castShadow = true;
+        trotterFoot.receiveShadow = true;
+        pivot.add(trotterFoot);
+
+        const cleft = makeCapsule(0.0085, 0.052, stitchSeamMat);
+        cleft.rotation.x = Math.PI * 0.35;
+        cleft.position.set(0, -0.23, 0.195);
+        pivot.add(cleft);
+
+        const solePad = new THREE.Mesh(new THREE.SphereGeometry(0.052, 8, 8), pawPadMat);
+        solePad.scale.set(1.0, 0.35, 1.05);
+        solePad.position.set(0, -0.286, 0.04);
+        pivot.add(solePad);
       } else {
-        const foot = new THREE.Mesh(new THREE.SphereGeometry(0.128, 14, 12), footMat);
-        foot.scale.set(1.04, 0.62, 1.3);
-        foot.position.set(0, -0.22, 0.052);
+        // Plumper chubby plush foot with sole pad, 3 pastel toe-beans & stitched toe tufts
+        const foot = new THREE.Mesh(new THREE.SphereGeometry(0.134, 16, 14), footMat);
+        foot.scale.set(1.08, 0.65, 1.34);
+        foot.position.set(0, -0.22, 0.055);
         foot.castShadow = true;
         foot.receiveShadow = true;
         pivot.add(foot);
 
-        const solePad = new THREE.Mesh(new THREE.SphereGeometry(0.052, 8, 8), pawPadMat);
-        solePad.scale.set(1.0, 0.35, 1.05);
-        solePad.position.set(0, -0.285, 0.04);
+        const solePad = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 8), pawPadMat);
+        solePad.scale.set(1.04, 0.36, 1.08);
+        solePad.position.set(0, -0.288, 0.042);
         pivot.add(solePad);
 
-        for (const toeX of [-0.046, 0, 0.046]) {
-          const toe = new THREE.Mesh(new THREE.SphereGeometry(0.023, 6, 6), pawPadMat);
-          toe.scale.set(1, 0.4, 1);
-          toe.position.set(toeX, -0.285, 0.122);
+        for (const [toeX, toeZ] of [
+          [-0.05, 0.132],
+          [0, 0.142],
+          [0.05, 0.132],
+        ]) {
+          const toe = new THREE.Mesh(new THREE.SphereGeometry(0.025, 8, 6), pawPadMat);
+          toe.scale.set(1, 0.45, 1);
+          toe.position.set(toeX, -0.286, toeZ);
           pivot.add(toe);
+        }
+
+        // Stitched plush toe-tuft divider creases on top-front of foot
+        for (const sxOff of [-0.036, 0.036]) {
+          const stitch = makeCapsule(0.006, 0.042, stitchSeamMat);
+          stitch.rotation.x = Math.PI * 0.38;
+          stitch.position.set(sxOff, -0.212, 0.212);
+          pivot.add(stitch);
+        }
+
+        if (animal === 'croc' || animal === 'dino') {
+          for (const cxOff of [-0.055, 0, 0.055]) {
+            const claw = makeCapsule(0.014, 0.022, clawMat);
+            claw.rotation.x = Math.PI * 0.46;
+            claw.position.set(cxOff, -0.242, 0.225);
+            pivot.add(claw);
+          }
         }
       }
     }
@@ -3067,13 +3559,13 @@ export class AnimalMeshFactory {
 
     switch (animal) {
       case 'corgi': {
-        // Nemo-inspired snowy white facial blaze rising smoothly between the eyes
-        const blazeGeo = makeHeadConformPatchGeometry(0, 0.12, 0.145, 0.36, 0, 0.007, false, 0.55);
+        // Snowy white facial blaze rising smoothly between the eyes
+        const blazeGeo = makeHeadConformPatchGeometry(0, 0.12, 0.148, 0.365, 0, 0.007, false, 0.55);
         const blaze = new THREE.Mesh(blazeGeo, secondary);
         blaze.receiveShadow = true;
         headPivot.add(blaze);
 
-        this.addPlushMuzzle(headPivot, secondary, noseAcrylic, {
+        this.addPlushMuzzle(headPivot, secondary, acrylicMat(0x231715, 0.06), {
           y: -0.095,
           z: 0.312,
           scale: 1.04,
@@ -3088,7 +3580,6 @@ export class AnimalMeshFactory {
         bandana.castShadow = true;
         bandanaGroup.add(bandana);
 
-        // Rounded plush triangular kerchief bib in front
         const bib = new THREE.Mesh(new THREE.SphereGeometry(0.115, 12, 10), accent);
         bib.scale.set(1.12, 0.95, 0.36);
         bib.position.set(0, 0.185, 0.305);
@@ -3105,7 +3596,7 @@ export class AnimalMeshFactory {
         bodyPivot.add(bandanaGroup);
         builtInCollar = bandanaGroup;
 
-        // Soft rounded-tip cupped Corgi ears (zero pyramid cones!)
+        // Perky rounded-triangle cupped Corgi ears + soft cream ear-base fluff
         earLeftPivot = new THREE.Group();
         earRightPivot = new THREE.Group();
         earLeftPivot.position.set(-0.215, 0.235, -0.01);
@@ -3115,32 +3606,39 @@ export class AnimalMeshFactory {
         baseEarRotZ = 0.25;
 
         for (const pivot of [earLeftPivot, earRightPivot]) {
-          const ear = makeRoundedCuppedEar(0.155, 0.33, 0.072, 0.048, primary, peachInner);
+          const ear = makeRoundedCuppedEar(0.156, 0.335, 0.074, 0.048, primary, peachInner);
+          const baseFluff = new THREE.Mesh(new THREE.SphereGeometry(0.046, 8, 8), secondary);
+          baseFluff.scale.set(1.25, 0.72, 0.62);
+          baseFluff.position.set(0, 0.055, 0.04);
+          ear.add(baseFluff);
           pivot.add(ear);
         }
 
-        // Cute heart-like snowy Corgi rump patch + bouncy cream-tipped nub tail
-        const rumpPatch = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), secondary);
-        rumpPatch.scale.set(1.15, 0.82, 0.45);
-        rumpPatch.position.set(0, -0.17, -0.34);
-        bodyPivot.add(rumpPatch);
+        // Sculpted bouncy heart-shaped cream Corgi butt puff + cream-tipped nub tail!
+        for (const side of [-1, 1]) {
+          const heartLobe = new THREE.Mesh(new THREE.SphereGeometry(0.135, 12, 10), secondary);
+          heartLobe.scale.set(0.95, 1.16, 0.48);
+          heartLobe.position.set(side * 0.068, -0.165, -0.342);
+          heartLobe.rotation.z = side * 0.36;
+          bodyPivot.add(heartLobe);
+        }
 
         const nubBase = new THREE.Mesh(new THREE.SphereGeometry(0.095, 12, 10), primary);
         nubBase.position.set(0, 0.03, -0.02);
         tailPivot.add(nubBase);
 
-        const nubTip = new THREE.Mesh(new THREE.SphereGeometry(0.115, 12, 10), secondary);
-        nubTip.position.set(0, 0.055, -0.065);
+        const nubTip = new THREE.Mesh(new THREE.SphereGeometry(0.118, 12, 10), secondary);
+        nubTip.position.set(0, 0.058, -0.068);
         nubTip.castShadow = true;
         tailPivot.add(nubTip);
         break;
       }
 
       case 'cat': {
-        // Macchiato-inspired conforming calico patches & forehead tabby markings
-        const caramelMat = plushMat(0xc46835);
+        // Tricolor calico/ginger conform patches & forehead tabby markings
+        const caramelMat = plushMat(0xc4642f);
 
-        const calicoPatchGeo = makeHeadConformPatchGeometry(
+        const calicoDarkGeo = makeHeadConformPatchGeometry(
           0.46,
           0.44,
           0.32,
@@ -3149,8 +3647,18 @@ export class AnimalMeshFactory {
           0.006,
           false
         );
-        const calicoPatch = new THREE.Mesh(calicoPatchGeo, accent);
-        headPivot.add(calicoPatch);
+        headPivot.add(new THREE.Mesh(calicoDarkGeo, accent));
+
+        const calicoGingerGeo = makeHeadConformPatchGeometry(
+          -0.48,
+          0.34,
+          0.25,
+          0.23,
+          0.26,
+          0.0058,
+          false
+        );
+        headPivot.add(new THREE.Mesh(calicoGingerGeo, caramelMat));
 
         for (const [sx, hLen] of [
           [-0.18, 0.16],
@@ -3170,14 +3678,14 @@ export class AnimalMeshFactory {
           headPivot.add(new THREE.Mesh(stripeGeo, caramelMat));
         }
 
-        this.addPlushMuzzle(headPivot, secondary, acrylicMat(0xff7aa2, 0.08), {
+        this.addPlushMuzzle(headPivot, secondary, acrylicMat(0xff7aa2, 0.07), {
           y: -0.09,
           z: 0.312,
           scale: 0.96,
           triangleNose: true,
         });
 
-        // Curved cheek-hugging whiskers (angled backward along cheek contour!)
+        // Curved cheek-hugging whiskers
         const whiskerMat = plushMat(0x3a2e39, 0.7);
         for (const side of [-1, 1]) {
           for (const [wy, pitch] of [
@@ -3192,9 +3700,13 @@ export class AnimalMeshFactory {
           }
         }
 
-        // Plum collar + shiny gold bell + cute red bow loops
+        // Cozy crimson velvet collar + shiny gold bell + cute bow loops
         const collarGroup = new THREE.Group();
-        const collar = new THREE.Mesh(new THREE.TorusGeometry(0.275, 0.04, 10, 20), accent);
+        const crimsonCollarMat = plushMat('#d62839', 0.82);
+        const collar = new THREE.Mesh(
+          new THREE.TorusGeometry(0.275, 0.042, 10, 20),
+          crimsonCollarMat
+        );
         collar.rotation.x = Math.PI / 2 + 0.12;
         collar.position.set(0, 0.255, 0.02);
         collarGroup.add(collar);
@@ -3209,7 +3721,7 @@ export class AnimalMeshFactory {
         }
 
         const bell = new THREE.Mesh(
-          new THREE.SphereGeometry(0.062, 14, 12),
+          new THREE.SphereGeometry(0.064, 14, 12),
           new THREE.MeshStandardMaterial({ color: 0xffd166, roughness: 0.18, metalness: 0.85 })
         );
         bell.position.set(0, 0.195, 0.305);
@@ -3217,7 +3729,7 @@ export class AnimalMeshFactory {
         bodyPivot.add(collarGroup);
         builtInCollar = collarGroup;
 
-        // Soft rounded cupped kitty ears (one apricot, one cocoa calico) + cream ear fluff tufts
+        // Soft rounded cupped kitty ears (one apricot, one dark calico) + cream ear fluff tufts
         earLeftPivot = new THREE.Group();
         earRightPivot = new THREE.Group();
         earLeftPivot.position.set(-0.22, 0.235, -0.01);
@@ -3235,14 +3747,14 @@ export class AnimalMeshFactory {
             idx === 1 ? accent : primary,
             pinkInner
           );
-          const fluff = new THREE.Mesh(new THREE.SphereGeometry(0.042, 8, 8), secondary);
-          fluff.scale.set(1.2, 0.7, 0.6);
+          const fluff = new THREE.Mesh(new THREE.SphereGeometry(0.044, 8, 8), secondary);
+          fluff.scale.set(1.22, 0.72, 0.62);
           fluff.position.set(0, 0.05, 0.038);
           ear.add(fluff);
           pivot.add(ear);
         }
 
-        // Smooth curved S-shaped plush cat tail with cream tip
+        // Smooth curved S-shaped plush cat tail with calico accent band & cream tip
         const tailCurve = new THREE.CatmullRomCurve3([
           new THREE.Vector3(0, 0.0, 0.02),
           new THREE.Vector3(0, 0.08, -0.14),
@@ -3256,7 +3768,12 @@ export class AnimalMeshFactory {
         tailTube.castShadow = true;
         tailPivot.add(tailTube);
 
-        const tailTip = new THREE.Mesh(new THREE.SphereGeometry(0.068, 12, 10), secondary);
+        const calicoRing = new THREE.Mesh(new THREE.SphereGeometry(0.064, 10, 10), accent);
+        calicoRing.scale.set(1.02, 1.15, 1.02);
+        calicoRing.position.set(0, 0.29, -0.225);
+        tailPivot.add(calicoRing);
+
+        const tailTip = new THREE.Mesh(new THREE.SphereGeometry(0.069, 12, 10), secondary);
         tailTip.position.set(0, 0.38, -0.195);
         tailTip.castShadow = true;
         tailPivot.add(tailTip);
@@ -3264,15 +3781,15 @@ export class AnimalMeshFactory {
       }
 
       case 'duck': {
-        // Harry-inspired sculpted smiling satin-orange duck bill with nostrils
+        // Sculpted smiling satin-orange duck bill with culmen ridge & top nostrils
         const billMat = new THREE.MeshPhysicalMaterial({
           color: ANIMALS.duck.accentColor,
-          roughness: 0.36,
+          roughness: 0.34,
           metalness: 0.02,
           sheen: 0.55,
           sheenColor: new THREE.Color(0xffb566),
-          clearcoat: 0.35,
-          clearcoatRoughness: 0.28,
+          clearcoat: 0.38,
+          clearcoatRoughness: 0.26,
         });
 
         const upperGeo = new THREE.SphereGeometry(0.165, 22, 16);
@@ -3281,9 +3798,9 @@ export class AnimalMeshFactory {
           const x = uPos.getX(i);
           const y = uPos.getY(i);
           const z = uPos.getZ(i);
-          // Wide rounded bill with upturned smiling cheek corners
-          const smileLift = (x * x) * 0.85;
-          uPos.setXYZ(i, x * 1.36, y * 0.44 + smileLift, z * 1.12);
+          const smileLift = x * x * 0.85;
+          const culmenRidge = y > 0 ? Math.max(0, 1 - Math.abs(x) * 8) * 0.012 : 0;
+          uPos.setXYZ(i, x * 1.36, y * 0.44 + smileLift + culmenRidge, z * 1.13);
         }
         upperGeo.computeVertexNormals();
         const upperBill = new THREE.Mesh(upperGeo, billMat);
@@ -3300,42 +3817,46 @@ export class AnimalMeshFactory {
         for (const side of [-1, 1]) {
           const nostril = new THREE.Mesh(new THREE.SphereGeometry(0.014, 8, 6), nostrilMat);
           nostril.scale.set(0.8, 0.6, 1.3);
-          nostril.position.set(side * 0.055, -0.015, 0.465);
+          nostril.position.set(side * 0.055, -0.014, 0.468);
           headPivot.add(nostril);
         }
 
-        // Bouncy 3-feather curved top tuft (hidden cleanly under beanie)
+        // Fluffy 3-feather curled duckling head curl (hidden cleanly under beanie)
         headTuftGroup = new THREE.Group();
         for (const [tx, rz, h] of [
-          [-0.048, 0.34, 0.105],
-          [0, 0, 0.13],
-          [0.048, -0.34, 0.105],
+          [-0.052, 0.36, 0.11],
+          [0, 0, 0.138],
+          [0.052, -0.36, 0.11],
         ]) {
-          const feather = makeCapsule(0.036, h, primary);
+          const feather = makeCapsule(0.038, h, primary);
           feather.position.set(tx, 0.37, 0.02);
           feather.rotation.z = rz;
-          feather.rotation.x = -0.18;
+          feather.rotation.x = -0.22;
           headTuftGroup.add(feather);
         }
+        const curlTip = new THREE.Mesh(new THREE.SphereGeometry(0.044, 10, 8), secondary);
+        curlTip.position.set(0, 0.455, 0.005);
+        headTuftGroup.add(curlTip);
         headPivot.add(headTuftGroup);
 
-        // Rounded upturned downy duckling tail tuft
-        for (const [tx, ty, rz] of [
-          [0, 0.06, 0],
-          [-0.055, 0.03, 0.32],
-          [0.055, 0.03, -0.32],
-        ]) {
-          const plume = makeCapsule(0.052, 0.1, primary);
-          plume.rotation.x = -0.95;
+        // Rounded upturned downy duckling tail feathers
+        for (const [tx, ty, rz, mat] of [
+          [0, 0.068, 0, primary],
+          [-0.058, 0.034, 0.34, primary],
+          [0.058, 0.034, -0.34, primary],
+          [0, 0.095, 0, secondary],
+        ] as Array<[number, number, number, THREE.Material]>) {
+          const plume = makeCapsule(0.05, 0.105, mat);
+          plume.rotation.x = -0.98;
           plume.rotation.z = rz;
-          plume.position.set(tx, ty, -0.05);
+          plume.position.set(tx, ty, -0.052);
           tailPivot.add(plume);
         }
         break;
       }
 
       case 'panda': {
-        // Bob-inspired plump snow-white muzzle, fuzzy round pom-pom ears & 3-leaf bamboo sprout
+        // Plump snow-white muzzle, deep velvet charcoal ear muffs & 3-leaf bamboo sprout
         this.addPlushMuzzle(headPivot, primary, noseAcrylic, {
           y: -0.092,
           z: 0.312,
@@ -3351,8 +3872,8 @@ export class AnimalMeshFactory {
         baseEarRotZ = 0.2;
 
         for (const pivot of [earLeftPivot, earRightPivot]) {
-          const puff = new THREE.Mesh(new THREE.SphereGeometry(0.132, 16, 14), secondary);
-          puff.scale.set(1.04, 1.0, 0.68);
+          const puff = new THREE.Mesh(new THREE.SphereGeometry(0.136, 16, 14), secondary);
+          puff.scale.set(1.06, 1.02, 0.7);
           puff.position.set(0, 0.05, 0);
           puff.castShadow = true;
           pivot.add(puff);
@@ -3376,15 +3897,15 @@ export class AnimalMeshFactory {
         }
         headPivot.add(headTuftGroup);
 
-        const tail = new THREE.Mesh(new THREE.SphereGeometry(0.112, 12, 12), secondary);
-        tail.position.set(0, 0.02, -0.02);
+        const tail = new THREE.Mesh(new THREE.SphereGeometry(0.118, 14, 12), secondary);
+        tail.position.set(0, 0.025, -0.025);
         tail.castShadow = true;
         tailPivot.add(tail);
         break;
       }
 
       case 'bunny': {
-        // Carrot-inspired 2-segment gracefully bent floppy plush bunny ears
+        // Seamless continuous concentric floppy spoon ears + fluffier cream cotton pom-pom tail!
         this.addPlushMuzzle(headPivot, secondary, acrylicMat(ANIMALS.bunny.accentColor, 0.07), {
           y: -0.09,
           z: 0.312,
@@ -3423,25 +3944,27 @@ export class AnimalMeshFactory {
           pivot.add(earGroup);
         }
 
-        // Oversized cloud-like multi-puff cotton pom-pom tail
-        const mainCotton = new THREE.Mesh(new THREE.SphereGeometry(0.142, 14, 12), secondary);
-        mainCotton.position.set(0, 0.025, -0.045);
+        // Extra-fluffy multi-puff cloud cotton pom-pom tail
+        const mainCotton = new THREE.Mesh(new THREE.SphereGeometry(0.15, 16, 14), secondary);
+        mainCotton.position.set(0, 0.03, -0.05);
         mainCotton.castShadow = true;
         tailPivot.add(mainCotton);
-        for (const [cx, cy] of [
-          [-0.065, 0.04],
-          [0.065, 0.04],
-          [0, 0.085],
+        for (const [cx, cy, cz, r] of [
+          [-0.072, 0.042, -0.058, 0.084],
+          [0.072, 0.042, -0.058, 0.084],
+          [0, 0.095, -0.06, 0.082],
+          [-0.045, -0.025, -0.062, 0.072],
+          [0.045, -0.025, -0.062, 0.072],
         ]) {
-          const sub = new THREE.Mesh(new THREE.SphereGeometry(0.078, 10, 8), secondary);
-          sub.position.set(cx, cy, -0.055);
+          const sub = new THREE.Mesh(new THREE.SphereGeometry(r, 10, 8), secondary);
+          sub.position.set(cx, cy, cz);
           tailPivot.add(sub);
         }
         break;
       }
 
       case 'croc': {
-        // Underbite-inspired 100% organic rounded pillowy snout + chubby underbite lower jaw (NO BoxGeometry!)
+        // Rounded pillowy olive-emerald underbite snout + twin rounded ivory front teeth + dorsal scutes
         const upperSnoutGeo = new THREE.SphereGeometry(0.21, 22, 16);
         const sPos = upperSnoutGeo.attributes.position as THREE.BufferAttribute;
         for (let i = 0; i < sPos.count; i++) {
@@ -3458,7 +3981,6 @@ export class AnimalMeshFactory {
         upperSnout.receiveShadow = true;
         headPivot.add(upperSnout);
 
-        // Chubby cream-lined underbite lower jaw extending slightly wider & forward
         const lowerJaw = new THREE.Mesh(new THREE.SphereGeometry(0.195, 20, 14), secondary);
         lowerJaw.scale.set(1.12, 0.42, 1.18);
         lowerJaw.position.set(0, -0.125, 0.35);
@@ -3470,7 +3992,6 @@ export class AnimalMeshFactory {
         chinCap.position.set(0, -0.142, 0.34);
         headPivot.add(chinCap);
 
-        // Cute rounded nostril puffs on top of snout
         const darkGreenMat = plushMat(0x235935, 0.8);
         for (const side of [-1, 1]) {
           const bump = new THREE.Mesh(new THREE.SphereGeometry(0.042, 10, 8), primary);
@@ -3483,7 +4004,6 @@ export class AnimalMeshFactory {
           headPivot.add(hole);
         }
 
-        // 2 adorable smooth rounded ivory underbite baby teeth peeking UPWARD from lower jaw!
         const toothMat = acrylicMat(0xfffdf7, 0.1);
         for (const side of [-1, 1]) {
           const tooth = makeCapsule(0.026, 0.035, toothMat);
@@ -3493,7 +4013,6 @@ export class AnimalMeshFactory {
           headPivot.add(tooth);
         }
 
-        // Cute dark stitched croc smile crease along snout side
         const smileMat = plushMat(0x1f4d2e, 0.85);
         const grinArc = new THREE.Mesh(
           new THREE.TorusGeometry(0.205, 0.008, 6, 18, Math.PI * 0.82),
@@ -3504,18 +4023,22 @@ export class AnimalMeshFactory {
         grinArc.position.set(0, -0.095, 0.355);
         headPivot.add(grinArc);
 
-        // Soft rounded plush belly rib bands
-        for (let r = 0; r < 3; r++) {
-          const rib = makeCapsule(0.016, 0.24 - r * 0.035, accent);
+        // Scalloped cream/golden belly ridges conforming flush to the front pear belly
+        for (const [idx, tRib] of [0.6, 0.46, 0.32].entries()) {
+          const { y: ry, rz } = evalTorsoProfile(tRib);
+          const rib = makeCapsule(0.015, 0.21 - idx * 0.025, accent);
           rib.rotation.z = Math.PI / 2;
           rib.scale.set(1, 1, 0.55);
-          rib.position.set(0, 0.07 - r * 0.11, 0.375 - r * 0.008);
+          rib.position.set(0, ry, rz + 0.012);
           bodyPivot.add(rib);
         }
 
-        // Soft rounded gumdrop dorsal plush crests along spine (no sharp spikes!)
+        // Soft rounded dorsal back scutes along spine
         for (let i = 0; i < 3; i++) {
-          const gumdrop = new THREE.Mesh(new THREE.SphereGeometry(0.068 - i * 0.006, 12, 10), accent);
+          const gumdrop = new THREE.Mesh(
+            new THREE.SphereGeometry(0.07 - i * 0.006, 12, 10),
+            accent
+          );
           gumdrop.scale.set(0.68, 1.15, 0.92);
           gumdrop.rotation.x = -0.65 - i * 0.18;
           gumdrop.position.set(0, 0.17 - i * 0.135, -0.32 - i * 0.038);
@@ -3523,7 +4046,7 @@ export class AnimalMeshFactory {
           bodyPivot.add(gumdrop);
         }
 
-        // Plump curved swishing plush croc tail with gumdrop crests
+        // Plump curved swishing plush croc tail with dorsal scutes
         const crocTailCurve = new THREE.CatmullRomCurve3([
           new THREE.Vector3(0, 0.02, 0.04),
           new THREE.Vector3(0, -0.03, -0.18),
@@ -3549,11 +4072,617 @@ export class AnimalMeshFactory {
         tailPivot.add(tailTipBall);
 
         for (let i = 0; i < 2; i++) {
-          const tCrest = new THREE.Mesh(new THREE.SphereGeometry(0.048 - i * 0.008, 10, 8), accent);
+          const tCrest = new THREE.Mesh(
+            new THREE.SphereGeometry(0.048 - i * 0.008, 10, 8),
+            accent
+          );
           tCrest.scale.set(0.65, 1.1, 0.9);
           tCrest.position.set(0, 0.085 - i * 0.035, -0.16 - i * 0.18);
           tailPivot.add(tCrest);
         }
+        break;
+      }
+
+      case 'shiba': {
+        // Shiba Láo: crisp toasted sesame-orange & cream urajiro cheek/muzzle mask + bold maro brows!
+        for (const side of [-1, 1]) {
+          const urajiroCheekGeo = makeHeadConformPatchGeometry(
+            side * 0.43,
+            -0.22,
+            0.275,
+            0.195,
+            side * 0.16,
+            0.0065,
+            false
+          );
+          headPivot.add(new THREE.Mesh(urajiroCheekGeo, secondary));
+
+          // Iconic plump cream Shiba 'maro' eyebrow spots
+          const maroSpotGeo = makeHeadConformPatchGeometry(
+            side * 0.255,
+            0.355,
+            0.072,
+            0.052,
+            side * -0.18,
+            0.007,
+            false
+          );
+          headPivot.add(new THREE.Mesh(maroSpotGeo, secondary));
+        }
+
+        const chinUrajiroGeo = makeHeadConformPatchGeometry(0, -0.27, 0.26, 0.15, 0, 0.0062, false);
+        headPivot.add(new THREE.Mesh(chinUrajiroGeo, secondary));
+
+        this.addPlushMuzzle(headPivot, secondary, noseAcrylic, {
+          y: -0.092,
+          z: 0.315,
+          scale: 1.02,
+        });
+
+        // Traditional crimson Japanese rope collar with golden bell knot (hidden under scarf)
+        const shibaCollar = new THREE.Group();
+        const ropeBand = new THREE.Mesh(new THREE.TorusGeometry(0.282, 0.044, 10, 22), accent);
+        ropeBand.rotation.x = Math.PI / 2 + 0.13;
+        ropeBand.position.set(0, 0.255, 0.022);
+        ropeBand.castShadow = true;
+        shibaCollar.add(ropeBand);
+
+        const goldKnot = new THREE.Mesh(
+          new THREE.SphereGeometry(0.052, 12, 10),
+          new THREE.MeshStandardMaterial({ color: 0xffd166, roughness: 0.2, metalness: 0.85 })
+        );
+        goldKnot.position.set(0, 0.21, 0.308);
+        shibaCollar.add(goldKnot);
+
+        for (const side of [-1, 1]) {
+          const tassel = makeCapsule(0.018, 0.055, accent);
+          tassel.position.set(side * 0.042, 0.175, 0.305);
+          tassel.rotation.z = side * -0.35;
+          shibaCollar.add(tassel);
+        }
+        bodyPivot.add(shibaCollar);
+        builtInCollar = shibaCollar;
+
+        // Forward-perked triangular plush Shiba ears with fluffy cream insides
+        earLeftPivot = new THREE.Group();
+        earRightPivot = new THREE.Group();
+        earLeftPivot.position.set(-0.215, 0.242, 0.005);
+        earRightPivot.position.set(0.215, 0.242, 0.005);
+        headPivot.add(earLeftPivot, earRightPivot);
+        baseEarRotX = 0.13;
+        baseEarRotZ = 0.23;
+        earLeftPivot.rotation.set(baseEarRotX, 0, 0.1);
+        earRightPivot.rotation.set(baseEarRotX, 0, -0.1);
+
+        for (const pivot of [earLeftPivot, earRightPivot]) {
+          const ear = makeRoundedCuppedEar(0.142, 0.268, 0.074, 0.044, primary, secondary);
+          pivot.add(ear);
+        }
+
+        // Tight cinnamon-bun curled plush Shiba tail resting jauntily over the lower back!
+        const shibaCurlCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(0, 0.01, 0.02),
+          new THREE.Vector3(0.018, 0.11, -0.14),
+          new THREE.Vector3(0.032, 0.255, -0.175),
+          new THREE.Vector3(0.024, 0.305, -0.055),
+          new THREE.Vector3(-0.012, 0.215, -0.035),
+          new THREE.Vector3(-0.015, 0.195, -0.115),
+        ]);
+        const shibaTailGeo = new THREE.TubeGeometry(shibaCurlCurve, 26, 0.068, 12, false);
+        const stPos = shibaTailGeo.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < stPos.count; i++) {
+          // Slight plush taper toward curl tip
+          const ringIdx = Math.floor(i / 13) / 26;
+          const s = 1 - 0.24 * ringIdx;
+          stPos.setX(i, stPos.getX(i) * s);
+        }
+        shibaTailGeo.computeVertexNormals();
+        const shibaTailMesh = new THREE.Mesh(shibaTailGeo, primary);
+        shibaTailMesh.castShadow = true;
+        tailPivot.add(shibaTailMesh);
+
+        // Cream inner-curl fluff highlight & rounded tip cap
+        const curlCream = new THREE.Mesh(new THREE.SphereGeometry(0.062, 10, 10), secondary);
+        curlCream.position.set(0.005, 0.225, -0.105);
+        tailPivot.add(curlCream);
+
+        const curlTipCap = new THREE.Mesh(new THREE.SphereGeometry(0.052, 10, 8), secondary);
+        curlTipCap.position.set(-0.015, 0.195, -0.115);
+        tailPivot.add(curlTipCap);
+        break;
+      }
+
+      case 'fox': {
+        // Cáo Cam: sleek cream V-cheek mask & V-muzzle, dark espresso-tipped tall ears & giant white-tipped brush tail!
+        for (const side of [-1, 1]) {
+          const foxCheekGeo = makeHeadConformPatchGeometry(
+            side * 0.45,
+            -0.21,
+            0.285,
+            0.2,
+            side * 0.24,
+            0.0065,
+            false
+          );
+          headPivot.add(new THREE.Mesh(foxCheekGeo, secondary));
+        }
+
+        // Sleek tapered fox snout bridge extending slightly further forward
+        const snoutCone = new THREE.Mesh(new THREE.SphereGeometry(0.125, 16, 12), primary);
+        snoutCone.scale.set(0.96, 0.72, 1.18);
+        snoutCone.position.set(0, -0.062, 0.295);
+        snoutCone.castShadow = true;
+        headPivot.add(snoutCone);
+
+        this.addPlushMuzzle(headPivot, secondary, acrylicMat(0x1f1b24, 0.06), {
+          y: -0.09,
+          z: 0.326,
+          scale: 0.98,
+        });
+
+        // Tall pointed dark-espresso-tipped fox ears with creamy inner fluff
+        earLeftPivot = new THREE.Group();
+        earRightPivot = new THREE.Group();
+        earLeftPivot.position.set(-0.22, 0.242, -0.01);
+        earRightPivot.position.set(0.22, 0.242, -0.01);
+        headPivot.add(earLeftPivot, earRightPivot);
+        baseEarRotX = 0.05;
+        baseEarRotZ = 0.27;
+        earLeftPivot.rotation.set(baseEarRotX, 0, 0.14);
+        earRightPivot.rotation.set(baseEarRotX, 0, -0.14);
+
+        for (const pivot of [earLeftPivot, earRightPivot]) {
+          const foxEar = makeFoxTwoToneEar(
+            ANIMALS.fox.primaryColor,
+            ANIMALS.fox.accentColor,
+            secondary
+          );
+          const innerFluff = new THREE.Mesh(new THREE.SphereGeometry(0.048, 8, 8), secondary);
+          innerFluff.scale.set(1.24, 0.75, 0.65);
+          innerFluff.position.set(0, 0.055, 0.04);
+          foxEar.add(innerFluff);
+          pivot.add(foxEar);
+        }
+
+        // Oversized extra-fluffy white-tipped Fox brush tail!
+        const brushTailMat = plushMat(0xffffff, 0.89, true);
+        const brushTail = new THREE.Mesh(
+          makeFoxBrushTailGeometry(ANIMALS.fox.primaryColor, ANIMALS.fox.secondaryColor),
+          brushTailMat
+        );
+        brushTail.castShadow = true;
+        brushTail.receiveShadow = true;
+        tailPivot.add(brushTail);
+        break;
+      }
+
+      case 'penguin': {
+        // Cánh Cụt: Emperor penguin heart-shaped snow-white face mask + golden-amber curved beak!
+        for (const side of [-1, 1]) {
+          const cheekMaskGeo = makeHeadConformPatchGeometry(
+            side * 0.33,
+            -0.05,
+            0.255,
+            0.275,
+            side * -0.14,
+            0.006,
+            false
+          );
+          headPivot.add(new THREE.Mesh(cheekMaskGeo, secondary));
+        }
+
+        const lowerFaceGeo = makeHeadConformPatchGeometry(0, -0.24, 0.28, 0.16, 0, 0.0062, false);
+        headPivot.add(new THREE.Mesh(lowerFaceGeo, secondary));
+
+        // Warm Emperor penguin golden-apricot throat glow patch
+        const throatGoldMat = plushMat('#ffc45c');
+        const throatGeo = makeHeadConformPatchGeometry(0, -0.34, 0.22, 0.085, 0, 0.0068, false);
+        headPivot.add(new THREE.Mesh(throatGeo, throatGoldMat));
+
+        // Soft curved golden-amber satin penguin beak
+        const beakMat = new THREE.MeshPhysicalMaterial({
+          color: ANIMALS.penguin.accentColor,
+          roughness: 0.3,
+          metalness: 0.02,
+          sheen: 0.5,
+          sheenColor: new THREE.Color(0xffe0a3),
+          clearcoat: 0.45,
+          clearcoatRoughness: 0.22,
+        });
+
+        const upperBeakGeo = new THREE.SphereGeometry(0.122, 20, 14);
+        const ubPos = upperBeakGeo.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < ubPos.count; i++) {
+          const x = ubPos.getX(i);
+          const y = ubPos.getY(i);
+          const z = ubPos.getZ(i);
+          const forwardTaper = z > 0 ? 1 - 0.32 * (z / 0.122) : 1;
+          const smileCurve = x * x * 1.1;
+          const tipDip = z > 0.04 ? -(z - 0.04) * 0.22 : 0;
+          ubPos.setXYZ(
+            i,
+            x * 1.06 * forwardTaper,
+            y * 0.46 + smileCurve + tipDip,
+            z * 1.16
+          );
+        }
+        upperBeakGeo.computeVertexNormals();
+        const upperBeak = new THREE.Mesh(upperBeakGeo, beakMat);
+        upperBeak.position.set(0, -0.078, 0.338);
+        upperBeak.castShadow = true;
+        headPivot.add(upperBeak);
+
+        const lowerBeak = new THREE.Mesh(new THREE.SphereGeometry(0.095, 14, 10), beakMat);
+        lowerBeak.scale.set(0.95, 0.32, 0.92);
+        lowerBeak.position.set(0, -0.114, 0.32);
+        headPivot.add(lowerBeak);
+
+        // Cute tiny baby-penguin navy crown feathers (hidden under beanie)
+        headTuftGroup = new THREE.Group();
+        for (const [tx, rz, h] of [
+          [-0.032, 0.28, 0.085],
+          [0.024, -0.22, 0.105],
+        ]) {
+          const plume = makeCapsule(0.028, h, primary);
+          plume.position.set(tx, 0.365, 0.01);
+          plume.rotation.z = rz;
+          plume.rotation.x = -0.2;
+          headTuftGroup.add(plume);
+        }
+        headPivot.add(headTuftGroup);
+
+        // Jaunty upturned tuxedo-navy tail wedge
+        const tailWedge = new THREE.Mesh(new THREE.SphereGeometry(0.115, 14, 12), primary);
+        tailWedge.scale.set(0.95, 0.62, 1.35);
+        tailWedge.rotation.x = 0.32;
+        tailWedge.position.set(0, 0.02, -0.06);
+        tailWedge.castShadow = true;
+        tailPivot.add(tailWedge);
+        break;
+      }
+
+      case 'pig': {
+        // Heo Hồng: prominent soft oval pig snout with twin darker pink nostrils, folded-forward ears & corkscrew tail!
+        const snoutMat = plushMat('#ff85ad', 0.82);
+        const nostrilMat = plushMat('#a82452', 0.78);
+
+        const snoutGroup = new THREE.Group();
+        snoutGroup.position.set(0, -0.078, 0.338);
+        snoutGroup.rotation.x = 0.08;
+
+        const snoutDisc = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.118, 0.132, 0.086, 24),
+          snoutMat
+        );
+        snoutDisc.rotation.x = Math.PI / 2;
+        snoutDisc.scale.set(1.18, 1.0, 0.84);
+        snoutDisc.castShadow = true;
+        snoutGroup.add(snoutDisc);
+
+        // Pillowy rounded bevel rim around the flat front of the piggy snout
+        const snoutRim = new THREE.Mesh(
+          new THREE.TorusGeometry(0.105, 0.022, 12, 24),
+          snoutMat
+        );
+        snoutRim.scale.set(1.18, 0.84, 1.0);
+        snoutRim.position.z = 0.034;
+        snoutGroup.add(snoutRim);
+
+        // Twin cute oval dark-berry piggy nostrils
+        for (const side of [-1, 1]) {
+          const nostril = new THREE.Mesh(new THREE.SphereGeometry(0.024, 10, 8), nostrilMat);
+          nostril.scale.set(0.76, 1.15, 0.52);
+          nostril.position.set(side * 0.048, 0.002, 0.048);
+          snoutGroup.add(nostril);
+        }
+        headPivot.add(snoutGroup);
+
+        // Sweet stitched piggy smile tucked beneath the snout
+        const pigSmileMat = plushMat(0x6e2340, 0.85);
+        const pigSmile = new THREE.Mesh(
+          new THREE.TorusGeometry(0.056, 0.0075, 6, 16, Math.PI * 0.86),
+          pigSmileMat
+        );
+        pigSmile.rotation.z = Math.PI * 1.07;
+        pigSmile.rotation.x = 0.22;
+        pigSmile.position.set(0, -0.145, 0.342);
+        headPivot.add(pigSmile);
+
+        // Floppy folded-forward triangle piggy ears!
+        earLeftPivot = new THREE.Group();
+        earRightPivot = new THREE.Group();
+        earLeftPivot.position.set(-0.23, 0.228, 0.03);
+        earRightPivot.position.set(0.23, 0.228, 0.03);
+        headPivot.add(earLeftPivot, earRightPivot);
+        baseEarRotX = 0.54;
+        baseEarRotZ = 0.34;
+        earLeftPivot.rotation.set(baseEarRotX, 0, baseEarRotZ);
+        earRightPivot.rotation.set(baseEarRotX, 0, -baseEarRotZ);
+
+        for (const pivot of [earLeftPivot, earRightPivot]) {
+          const pigEar = makeRoundedCuppedEar(0.142, 0.225, 0.055, 0.036, primary, accent);
+          pivot.add(pigEar);
+        }
+
+        // Coiled curly 3D corkscrew pig tail!
+        const corkscrewPts: THREE.Vector3[] = [];
+        const steps = 22;
+        for (let i = 0; i <= steps; i++) {
+          const u = i / steps;
+          const angle = u * Math.PI * 2 * 1.65;
+          const rad = 0.048 * Math.sin(Math.min(1, u * 1.35) * Math.PI * 0.82) + 0.012;
+          corkscrewPts.push(
+            new THREE.Vector3(
+              Math.cos(angle) * rad,
+              0.02 + u * 0.115 + Math.sin(angle) * rad,
+              0.02 - u * 0.22
+            )
+          );
+        }
+        const corkscrewCurve = new THREE.CatmullRomCurve3(corkscrewPts);
+        const pigTail = new THREE.Mesh(
+          new THREE.TubeGeometry(corkscrewCurve, 30, 0.028, 10, false),
+          primary
+        );
+        pigTail.castShadow = true;
+        tailPivot.add(pigTail);
+
+        const lastPt = corkscrewPts[corkscrewPts.length - 1];
+        const pigTailTip = new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 8), accent);
+        pigTailTip.position.copy(lastPt);
+        tailPivot.add(pigTailTip);
+        break;
+      }
+
+      case 'otter': {
+        // Rái Cá: cream heart-shaped muzzle + tiny dark nose + crisp whiskers + seashell charm collar + swimming tail!
+        const otterBibGeo = makeHeadConformPatchGeometry(0, -0.18, 0.38, 0.22, 0, 0.006, false);
+        headPivot.add(new THREE.Mesh(otterBibGeo, secondary));
+
+        this.addPlushMuzzle(headPivot, secondary, acrylicMat(0x281a14, 0.06), {
+          y: -0.09,
+          z: 0.318,
+          scale: 1.06,
+          triangleNose: true,
+        });
+
+        // 6 crisp ivory-cream river-otter whiskers fanning backward along the cheeks
+        const otterWhiskerMat = plushMat('#fffdf7', 0.68);
+        for (const side of [-1, 1]) {
+          for (const [wy, pitch, len] of [
+            [-0.068, 0.11, 0.135],
+            [-0.096, -0.02, 0.145],
+            [-0.124, -0.14, 0.125],
+          ]) {
+            const w = makeCapsule(0.006, len, otterWhiskerMat);
+            w.rotation.z = Math.PI / 2 + side * pitch;
+            w.rotation.y = side * -0.5;
+            w.position.set(side * 0.275, wy, 0.252);
+            headPivot.add(w);
+          }
+        }
+
+        // Pale sky-blue ribbon collar with sculpted scalloped seashell charm (hidden under scarf)
+        const shellCollarGroup = new THREE.Group();
+        const blueStrap = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.04, 10, 22), accent);
+        blueStrap.rotation.x = Math.PI / 2 + 0.13;
+        blueStrap.position.set(0, 0.255, 0.022);
+        shellCollarGroup.add(blueStrap);
+
+        const shellGroup = new THREE.Group();
+        const { y: shellY, rz: shellRz } = evalTorsoProfile(0.73);
+        shellGroup.position.set(0, shellY, shellRz + 0.024);
+        shellGroup.rotation.x = -0.16;
+        const shellMat = new THREE.MeshPhysicalMaterial({
+          color: 0xa9e4ff,
+          roughness: 0.32,
+          metalness: 0.08,
+          clearcoat: 0.55,
+        });
+        const pearlMat = acrylicMat(0xfff9f0, 0.08);
+        for (let r = -2; r <= 2; r++) {
+          const rib = makeCapsule(0.015, 0.052 - Math.abs(r) * 0.006, shellMat);
+          rib.scale.set(1, 1, 0.55);
+          rib.rotation.z = r * 0.26;
+          rib.position.set(r * 0.019, -0.012, 0);
+          shellGroup.add(rib);
+        }
+        const shellHinge = new THREE.Mesh(new THREE.SphereGeometry(0.024, 10, 8), pearlMat);
+        shellHinge.position.set(0, 0.026, 0.006);
+        shellGroup.add(shellHinge);
+        shellCollarGroup.add(shellGroup);
+
+        bodyPivot.add(shellCollarGroup);
+        builtInCollar = shellCollarGroup;
+
+        // Tiny rounded clam-cupped otter ears tucked neatly on the side-crown!
+        earLeftPivot = new THREE.Group();
+        earRightPivot = new THREE.Group();
+        earLeftPivot.position.set(-0.335, 0.135, -0.015);
+        earRightPivot.position.set(0.335, 0.135, -0.015);
+        headPivot.add(earLeftPivot, earRightPivot);
+        baseEarRotX = 0.04;
+        baseEarRotZ = 0.42;
+        earLeftPivot.rotation.set(baseEarRotX, 0, baseEarRotZ);
+        earRightPivot.rotation.set(baseEarRotX, 0, -baseEarRotZ);
+
+        for (const pivot of [earLeftPivot, earRightPivot]) {
+          const outerClam = new THREE.Mesh(new THREE.SphereGeometry(0.074, 14, 12), primary);
+          outerClam.scale.set(0.92, 1.0, 0.58);
+          outerClam.position.set(0, 0.032, 0);
+          outerClam.castShadow = true;
+          pivot.add(outerClam);
+
+          const innerClam = new THREE.Mesh(new THREE.SphereGeometry(0.046, 10, 8), secondary);
+          innerClam.scale.set(0.88, 0.92, 0.45);
+          innerClam.position.set(0, 0.032, 0.024);
+          pivot.add(innerClam);
+        }
+
+        // Tapered sleek flattened-oval swimming otter rudder tail
+        const otterTailCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(0, 0.02, 0.04),
+          new THREE.Vector3(0, -0.03, -0.17),
+          new THREE.Vector3(0, -0.04, -0.36),
+          new THREE.Vector3(0, 0.01, -0.52),
+        ]);
+        const otterTailGeo = new THREE.TubeGeometry(otterTailCurve, 16, 0.132, 12, false);
+        const otPos = otterTailGeo.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < otPos.count; i++) {
+          const z = otPos.getZ(i);
+          const u = THREE.MathUtils.clamp((0.04 - z) / 0.56, 0, 1);
+          const taper = 1 - 0.74 * Math.pow(u, 1.12);
+          otPos.setX(i, otPos.getX(i) * taper * 1.18);
+          otPos.setY(i, otPos.getY(i) * taper * 0.82);
+        }
+        otterTailGeo.computeVertexNormals();
+        const otterTail = new THREE.Mesh(otterTailGeo, primary);
+        otterTail.castShadow = true;
+        tailPivot.add(otterTail);
+
+        const otterTailTip = new THREE.Mesh(new THREE.SphereGeometry(0.038, 10, 8), primary);
+        otterTailTip.scale.set(1.15, 0.82, 1);
+        otterTailTip.position.set(0, 0.01, -0.52);
+        tailPivot.add(otterTailTip);
+        break;
+      }
+
+      case 'dino': {
+        // Khủng Long: mint-emerald baby T-Rex plush, rounded boxy dino snout, teeth nibs,
+        // ribbed cream tummy plates & 5 coral-orange soft plush dorsal spikes (beanie-safe!)
+        const dinoSnoutGeo = new THREE.SphereGeometry(0.205, 24, 18);
+        const dsPos = dinoSnoutGeo.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < dsPos.count; i++) {
+          const x = dsPos.getX(i);
+          const y = dsPos.getY(i);
+          const z = dsPos.getZ(i);
+          // Soft superellipsoid chubby-boxy baby T-Rex snout with zero sharp corners
+          const nx = x / 0.205;
+          const ny = y / 0.205;
+          const nz = z / 0.205;
+          const sx = Math.sign(nx) * Math.pow(Math.abs(nx), 0.84) * 0.215;
+          const sy = Math.sign(ny) * Math.pow(Math.abs(ny), 0.88) * 0.125;
+          const sz = Math.sign(nz) * Math.pow(Math.abs(nz), 0.86) * 0.228;
+          dsPos.setXYZ(i, sx, sy, sz);
+        }
+        dinoSnoutGeo.computeVertexNormals();
+        const dinoSnout = new THREE.Mesh(dinoSnoutGeo, primary);
+        dinoSnout.position.set(0, -0.048, 0.338);
+        dinoSnout.castShadow = true;
+        dinoSnout.receiveShadow = true;
+        headPivot.add(dinoSnout);
+
+        // Cozy lower jaw + friendly stitched dino grin
+        const dinoJaw = new THREE.Mesh(new THREE.SphereGeometry(0.178, 18, 12), primary);
+        dinoJaw.scale.set(1.04, 0.38, 1.08);
+        dinoJaw.position.set(0, -0.126, 0.328);
+        dinoJaw.castShadow = true;
+        headPivot.add(dinoJaw);
+
+        const jawCream = new THREE.Mesh(new THREE.SphereGeometry(0.162, 16, 10), secondary);
+        jawCream.scale.set(0.98, 0.28, 1.02);
+        jawCream.position.set(0, -0.145, 0.322);
+        headPivot.add(jawCream);
+
+        // Tiny rounded baby T-Rex nostrils on snout bridge
+        const dinoDarkMat = plushMat(0x1e6b47, 0.82);
+        for (const side of [-1, 1]) {
+          const nBump = new THREE.Mesh(new THREE.SphereGeometry(0.036, 10, 8), primary);
+          nBump.scale.set(1, 0.75, 1);
+          nBump.position.set(side * 0.082, 0.038, 0.478);
+          headPivot.add(nBump);
+
+          const nDot = new THREE.Mesh(new THREE.SphereGeometry(0.015, 8, 8), dinoDarkMat);
+          nDot.position.set(side * 0.082, 0.046, 0.504);
+          headPivot.add(nDot);
+        }
+
+        // Friendly under-smile stitched crease + 4 adorable rounded ivory baby-tooth nibs
+        const dinoSmile = new THREE.Mesh(
+          new THREE.TorusGeometry(0.192, 0.008, 6, 18, Math.PI * 0.8),
+          dinoDarkMat
+        );
+        dinoSmile.rotation.x = Math.PI / 2 + 0.1;
+        dinoSmile.rotation.z = Math.PI * 0.1;
+        dinoSmile.position.set(0, -0.092, 0.345);
+        headPivot.add(dinoSmile);
+
+        const dinoToothMat = acrylicMat(0xfffdf7, 0.1);
+        for (const [tx, tz, rotZ] of [
+          [-0.118, 0.482, -0.1],
+          [-0.052, 0.522, -0.04],
+          [0.052, 0.522, 0.04],
+          [0.118, 0.482, 0.1],
+        ]) {
+          const nib = makeCapsule(0.021, 0.022, dinoToothMat);
+          nib.position.set(tx, -0.095, tz);
+          nib.rotation.x = 0.12;
+          nib.rotation.z = rotZ;
+          headPivot.add(nib);
+        }
+
+        // Ribbed cream tummy plates conforming flush across the front pear belly
+        const ribPlateMat = plushMat('#ffd972', 0.86);
+        for (const [idx, tRib] of [0.63, 0.51, 0.39, 0.27].entries()) {
+          const { y: ry, rz } = evalTorsoProfile(tRib);
+          const rib = makeCapsule(0.014, 0.22 - Math.abs(idx - 1.2) * 0.028, ribPlateMat);
+          rib.rotation.z = Math.PI / 2;
+          rib.scale.set(1, 1, 0.54);
+          rib.position.set(0, ry, rz + 0.012);
+          bodyPivot.add(rib);
+        }
+
+        // 5 coral-orange soft plush dorsal spikes curving from lower back-of-head
+        // (keeping crown-top 100% clear so Beanie & Crown sit cleanly!) down spine & chunky tail!
+        const headSpike = makePlushDinoSpike(0.072, 0.13, accent);
+        headSpike.position.set(0, 0.045, -0.34);
+        headSpike.rotation.x = -1.25;
+        headPivot.add(headSpike);
+
+        const spineSpike1 = makePlushDinoSpike(0.078, 0.145, accent);
+        spineSpike1.position.set(0, 0.16, -0.325);
+        spineSpike1.rotation.x = -1.32;
+        bodyPivot.add(spineSpike1);
+
+        const spineSpike2 = makePlushDinoSpike(0.074, 0.135, accent);
+        spineSpike2.position.set(0, -0.01, -0.355);
+        spineSpike2.rotation.x = -1.42;
+        bodyPivot.add(spineSpike2);
+
+        // Chunky upward-swept baby T-Rex tail + Spikes #4 and #5
+        const dinoTailCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(0, 0.02, 0.04),
+          new THREE.Vector3(0, -0.01, -0.18),
+          new THREE.Vector3(0, 0.03, -0.36),
+          new THREE.Vector3(0, 0.105, -0.5),
+        ]);
+        const dinoTailGeo = new THREE.TubeGeometry(dinoTailCurve, 16, 0.156, 12, false);
+        const dtPos = dinoTailGeo.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < dtPos.count; i++) {
+          const z = dtPos.getZ(i);
+          const u = THREE.MathUtils.clamp((0.04 - z) / 0.54, 0, 1);
+          const taper = 1 - 0.7 * Math.pow(u, 1.15);
+          dtPos.setX(i, dtPos.getX(i) * taper);
+          dtPos.setY(i, dtPos.getY(i) * taper);
+        }
+        dinoTailGeo.computeVertexNormals();
+        const dinoTailMesh = new THREE.Mesh(dinoTailGeo, primary);
+        dinoTailMesh.castShadow = true;
+        tailPivot.add(dinoTailMesh);
+
+        const dinoTailTip = new THREE.Mesh(new THREE.SphereGeometry(0.048, 10, 8), primary);
+        dinoTailTip.position.set(0, 0.105, -0.5);
+        tailPivot.add(dinoTailTip);
+
+        const tailSpike1 = makePlushDinoSpike(0.064, 0.118, accent);
+        tailSpike1.position.set(0, 0.095, -0.155);
+        tailSpike1.rotation.x = -0.35;
+        tailPivot.add(tailSpike1);
+
+        const tailSpike2 = makePlushDinoSpike(0.052, 0.096, accent);
+        tailSpike2.position.set(0, 0.105, -0.335);
+        tailSpike2.rotation.x = -0.18;
+        tailPivot.add(tailSpike2);
         break;
       }
     }
@@ -3653,9 +4782,10 @@ export class AnimalMeshFactory {
 
     // 2. Chunky Beveled Retro Shades with Specular Glint Streak
     const sunglasses = new THREE.Group();
-    const sgY = animal === 'croc' ? 0.085 : 0.044;
-    const sgZ = animal === 'croc' ? 0.375 : 0.388;
-    const sgHalfW = animal === 'croc' ? 0.16 : 0.142;
+    const isReptile = animal === 'croc' || animal === 'dino';
+    const sgY = isReptile ? 0.086 : animal === 'pig' ? 0.056 : animal === 'fox' ? 0.05 : 0.044;
+    const sgZ = isReptile ? 0.378 : animal === 'pig' || animal === 'fox' ? 0.396 : 0.388;
+    const sgHalfW = isReptile ? 0.16 : 0.142;
 
     const sgBridge = makeCapsule(0.015, 0.07, frameMat);
     sgBridge.rotation.z = Math.PI / 2;

@@ -13,6 +13,33 @@ interface IceTileInternal extends IceTileState {
   removedFromWorld: boolean;
 }
 
+export interface ArenaHazardFighterInput {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  alive: boolean;
+  knockedOut: boolean;
+}
+
+export interface ArenaHazardForce {
+  id: string;
+  impulseX: number;
+  impulseY: number;
+  impulseZ: number;
+  damage: number;
+  hitText?: string;
+}
+
+export interface ArenaHazardEvent {
+  type: 'hit' | 'explosion';
+  x: number;
+  y: number;
+  z: number;
+  text?: string;
+  intensity?: number;
+}
+
 export interface ArenaHandle {
   map: MapId;
   arenaBodies: CANNON.Body[];
@@ -23,6 +50,8 @@ export interface ArenaHandle {
   getHazardSnapshot(): HazardSnapshot;
   getEliminationType(y: number): 'splash' | 'fallout' | null;
   getWindForce(): { fx: number; fz: number };
+  getFighterHazardForces?(fighters: ArenaHazardFighterInput[]): ArenaHazardForce[];
+  consumeHazardEvents?(): ArenaHazardEvent[];
   dispose(): void;
 }
 
@@ -35,6 +64,7 @@ function createStaticBox(
   x: number,
   y: number,
   z: number,
+  rotY = 0,
 ): CANNON.Body {
   const body = new CANNON.Body({
     mass: 0,
@@ -44,9 +74,56 @@ function createStaticBox(
     collisionFilterGroup: COL_ARENA,
     collisionFilterMask: COL_FIGHTER | COL_WEAPON,
   });
+  if (rotY !== 0) {
+    body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), rotY);
+  }
   body.addShape(new CANNON.Box(new CANNON.Vec3(wx * 0.5, wy * 0.5, wz * 0.5)));
   world.addBody(body);
   return body;
+}
+
+function isPointInRotatedBox2D(
+  x: number,
+  z: number,
+  cx: number,
+  cz: number,
+  rotY: number,
+  halfW: number,
+  halfD: number,
+  margin: number,
+): boolean {
+  const dx = x - cx;
+  const dz = z - cz;
+  const cos = Math.cos(rotY);
+  const sin = Math.sin(rotY);
+  const u = dx * cos - dz * sin;
+  const v = dx * sin + dz * cos;
+  return (
+    Math.abs(u) <= Math.max(0.05, halfW - margin) &&
+    Math.abs(v) <= Math.max(0.05, halfD - margin)
+  );
+}
+
+const OCT_SIN = Math.sin(Math.PI / 8); // ~0.3826834324
+const OCT_COS = Math.cos(Math.PI / 8); // ~0.9238795325
+
+/**
+ * Exact point-in-octagon test matching CANNON.Cylinder(R, R, h, 8),
+ * whose vertices sit at theta = k * pi/4 starting on +Z.
+ */
+function isPointInOctagon(
+  x: number,
+  z: number,
+  cx: number,
+  cz: number,
+  radius: number,
+  margin: number,
+): boolean {
+  const r = Math.max(0.1, radius - margin);
+  const dx = Math.abs(x - cx);
+  const dz = Math.abs(z - cz);
+  const apothem = r * OCT_COS;
+  return OCT_SIN * dx + OCT_COS * dz <= apothem && OCT_COS * dx + OCT_SIN * dz <= apothem;
 }
 
 function isPointInBox2D(
@@ -375,62 +452,402 @@ export function buildArena(
     };
   }
 
-  // skywing
-  arenaBodies.push(
-    createStaticBox(world, arenaMaterial, 21.2, 1.2, 5.4, 0, -0.6, 0), // Fuselage
-    createStaticBox(world, arenaMaterial, 7.2, 0.9, 23.2, 0, -0.45, 0), // Wings
-    createStaticBox(world, arenaMaterial, 4.4, 0.8, 9.6, -8.8, -0.2, 0), // Tail stabilizer
-    createStaticBox(world, arenaMaterial, 3.2, 1.1, 3.2, 7.6, 0.55, 0), // Cockpit dome obstacle
-  );
+  if (mapId === 'skywing') {
+    arenaBodies.push(
+      createStaticBox(world, arenaMaterial, 21.2, 1.2, 5.4, 0, -0.6, 0), // Fuselage
+      createStaticBox(world, arenaMaterial, 7.2, 0.9, 23.2, 0, -0.45, 0), // Wings
+      createStaticBox(world, arenaMaterial, 4.4, 0.8, 9.6, -8.8, -0.2, 0), // Tail stabilizer
+      createStaticBox(world, arenaMaterial, 3.2, 1.1, 3.2, 7.6, 0.55, 0), // Cockpit dome obstacle
+    );
 
-  let cycleClock = 0;
-  let gustIndex = 0;
-  let windX = 0;
-  let windZ = 0;
-  let windStrength = 0;
-  let planeTiltZ = 0;
+    let cycleClock = 0;
+    let gustIndex = 0;
+    let windX = 0;
+    let windZ = 0;
+    let windStrength = 0;
+    let planeTiltZ = 0;
+    let warning: string | null = null;
+
+    const getSurfaceY = (x: number, z: number): number | null => {
+      if (isPointInBox2D(x, z, 7.6, 0, 1.6, 1.6, 0)) return 1.1;
+      if (isPointInBox2D(x, z, -8.8, 0, 2.2, 4.8, 0)) return 0.2;
+      if (
+        isPointInBox2D(x, z, 0, 0, 10.6, 2.7, 0) ||
+        isPointInBox2D(x, z, 0, 0, 3.6, 11.6, 0)
+      ) {
+        return 0.0;
+      }
+      return null;
+    };
+
+    const isOverSafeGround = (x: number, z: number, margin = 0): boolean => {
+      return (
+        isPointInBox2D(x, z, 0, 0, 10.6, 2.7, margin) ||
+        isPointInBox2D(x, z, 0, 0, 3.6, 11.6, margin) ||
+        isPointInBox2D(x, z, -8.8, 0, 2.2, 4.8, margin)
+      );
+    };
+
+    const getSafeDropPoint = (rng: () => number = Math.random) => {
+      const zone = rng();
+      let x = 0;
+      let z = 0;
+      if (zone < 0.5) {
+        // Fuselage center area (avoid cockpit dome)
+        x = -5.6 + rng() * 10.6;
+        z = (rng() * 2 - 1) * 1.9;
+      } else if (zone < 0.85) {
+        // Wings
+        x = (rng() * 2 - 1) * 2.7;
+        const side = rng() < 0.5 ? -1 : 1;
+        z = side * (3.2 + rng() * 6.8);
+      } else {
+        // Tail stabilizer
+        x = -8.8 + (rng() * 2 - 1) * 1.5;
+        z = (rng() * 2 - 1) * 3.8;
+      }
+      const surf = getSurfaceY(x, z) ?? 0;
+      return { x, y: surf, z };
+    };
+
+    return {
+      map: mapId,
+      arenaBodies,
+      isOverSafeGround,
+      getSafeDropPoint,
+      getSurfaceY,
+      updateHazard(dt: number, _roundTimer: number, suddenDeath: boolean) {
+        const calmDuration = suddenDeath ? 0.6 : 2.0;
+        const warnDuration = 2.5;
+        const gustDuration = 4.5;
+        const totalCycle = calmDuration + warnDuration + gustDuration;
+
+        cycleClock += dt;
+        if (cycleClock >= totalCycle) {
+          cycleClock -= totalCycle;
+          gustIndex += 1;
+        }
+
+        const dir = gustIndex % 2 === 0 ? 1 : -1;
+        const peakStrength = suddenDeath ? 12.5 : 11.0;
+
+        if (cycleClock < calmDuration) {
+          warning = null;
+          windX = 0;
+          windZ = 0;
+          windStrength = 0;
+          planeTiltZ *= Math.exp(-6 * dt);
+        } else if (cycleClock < calmDuration + warnDuration) {
+          warning = '💨 SẮP CÓ GIÓ BÃO! BÁM CHẶT!';
+          const u = (cycleClock - calmDuration) / warnDuration;
+          windX = dir * 0.2;
+          windZ = dir * 1;
+          windStrength = 0;
+          planeTiltZ = dir * 0.025 * Math.sin(u * Math.PI);
+        } else {
+          warning = null;
+          const gTime = cycleClock - calmDuration - warnDuration;
+          const rampIn = Math.min(1, gTime / 0.55);
+          const rampOut = Math.min(1, (gustDuration - gTime) / 0.55);
+          const env = Math.max(0, Math.min(rampIn, rampOut));
+          windX = dir * 0.2;
+          windZ = dir * 1;
+          windStrength = peakStrength * env;
+          planeTiltZ = dir * 0.14 * env;
+        }
+      },
+      getHazardSnapshot(): HazardSnapshot {
+        return {
+          map: 'skywing',
+          windX,
+          windZ,
+          windStrength,
+          planeTiltZ,
+          warning,
+        };
+      },
+      getEliminationType(y: number) {
+        return y < -5.5 ? 'fallout' : null;
+      },
+      getWindForce() {
+        if (windStrength <= 0.05) return { fx: 0, fz: 0 };
+        return {
+          fx: windX * windStrength * 2.1,
+          fz: windZ * windStrength * 2.1,
+        };
+      },
+      dispose() {
+        for (const body of arenaBodies) {
+          if (body.world) world.removeBody(body);
+        }
+        world.removeContactMaterial(fighterGroundContact);
+        world.removeContactMaterial(weaponGroundContact);
+      },
+    };
+  }
+
+  if (mapId === 'train') {
+    arenaBodies.push(
+      createStaticBox(world, arenaMaterial, 8.2, 1.6, 6.4, 9.2, -0.8, 0), // Front Locomotive Deck
+      createStaticBox(world, arenaMaterial, 3.0, 1.0, 5.2, 6.8, 0.5, 0), // Engine Cab Roof
+      createStaticBox(world, arenaMaterial, 9.6, 1.6, 6.4, 0, -0.8, 0), // Middle Passenger Car
+      createStaticBox(world, arenaMaterial, 8.2, 1.6, 6.4, -9.2, -0.8, 0), // Rear Caboose Deck
+      createStaticBox(world, arenaMaterial, 2.8, 1.0, 4.6, -10.2, 0.5, 0), // Caboose Cupola Roof
+      createStaticBox(world, arenaMaterial, 1.0, 0.4, 2.8, 4.95, -0.22, 0), // Front gangway
+      createStaticBox(world, arenaMaterial, 1.0, 0.4, 2.8, -4.95, -0.22, 0), // Rear gangway
+    );
+
+    let elapsed = 0;
+    let cycleClock = 0;
+    let tunnelX = 28;
+    let tunnelActive = false;
+    let swayX = 0;
+    const speed = 28;
+    let warning: string | null = null;
+    const hitThisSweep = new Set<string>();
+    const pendingHazardEvents: ArenaHazardEvent[] = [];
+
+    const getSurfaceY = (x: number, z: number): number | null => {
+      if (isPointInBox2D(x, z, 6.8, 0, 1.5, 2.6, 0)) return 1.0;
+      if (isPointInBox2D(x, z, -10.2, 0, 1.4, 2.3, 0)) return 1.0;
+      if (
+        isPointInBox2D(x, z, 9.2, 0, 4.1, 3.2, 0) ||
+        isPointInBox2D(x, z, 0, 0, 4.8, 3.2, 0) ||
+        isPointInBox2D(x, z, -9.2, 0, 4.1, 3.2, 0)
+      ) {
+        return 0.0;
+      }
+      if (
+        isPointInBox2D(x, z, 4.95, 0, 0.5, 1.4, 0) ||
+        isPointInBox2D(x, z, -4.95, 0, 0.5, 1.4, 0)
+      ) {
+        return -0.02;
+      }
+      return null;
+    };
+
+    const isOverSafeGround = (x: number, z: number, margin = 0): boolean => {
+      return (
+        isPointInBox2D(x, z, 9.2, 0, 4.1, 3.2, margin) ||
+        isPointInBox2D(x, z, 0, 0, 4.8, 3.2, margin) ||
+        isPointInBox2D(x, z, -9.2, 0, 4.1, 3.2, margin) ||
+        isPointInBox2D(x, z, 4.95, 0, 0.5, 1.4, margin) ||
+        isPointInBox2D(x, z, -4.95, 0, 0.5, 1.4, margin)
+      );
+    };
+
+    const getSafeDropPoint = (rng: () => number = Math.random) => {
+      const zone = rng();
+      let x = 0;
+      let z = 0;
+      if (zone < 0.44) {
+        x = (rng() * 2 - 1) * 3.8;
+        z = (rng() * 2 - 1) * 2.4;
+      } else if (zone < 0.72) {
+        x = 9.0 + (rng() * 2 - 1) * 3.2;
+        z = (rng() * 2 - 1) * 2.3;
+      } else {
+        x = -9.0 + (rng() * 2 - 1) * 3.1;
+        z = (rng() * 2 - 1) * 2.2;
+      }
+      const surf = getSurfaceY(x, z) ?? 0;
+      return { x, y: surf, z };
+    };
+
+    return {
+      map: mapId,
+      arenaBodies,
+      isOverSafeGround,
+      getSafeDropPoint,
+      getSurfaceY,
+      updateHazard(dt: number, _roundTimer: number, suddenDeath: boolean) {
+        elapsed += dt;
+        swayX = Math.sin(elapsed * 2.1) * 0.028;
+
+        const period = suddenDeath ? 7.0 : 12.0;
+        const warnDur = 2.4;
+        const sweepDur = 56 / 36; // ~1.556s
+        const calmDur = Math.max(1.5, period - warnDur - sweepDur);
+
+        cycleClock += dt;
+        if (cycleClock >= calmDur + warnDur + sweepDur) {
+          cycleClock -= calmDur + warnDur + sweepDur;
+          tunnelActive = false;
+          tunnelX = 28;
+          hitThisSweep.clear();
+        }
+
+        if (cycleClock < calmDur) {
+          warning = null;
+          tunnelActive = false;
+          tunnelX = 28;
+        } else if (cycleClock < calmDur + warnDur) {
+          warning = '🚧 CỔNG HẦM PHÍA TRƯỚC! XUỐNG KHỎI NÓC CAO!';
+          tunnelActive = false;
+          tunnelX = 28;
+        } else {
+          if (!tunnelActive) {
+            tunnelActive = true;
+            tunnelX = 28;
+            hitThisSweep.clear();
+          }
+          warning = '🚧 CỔNG HẦM PHÍA TRƯỚC! XUỐNG KHỎI NÓC CAO!';
+          tunnelX -= 36 * dt;
+          if (tunnelX <= -28) {
+            tunnelX = -28;
+          }
+        }
+      },
+      getHazardSnapshot(): HazardSnapshot {
+        return {
+          map: 'train',
+          speed,
+          swayX,
+          tunnelX,
+          tunnelActive,
+          warning,
+        };
+      },
+      getEliminationType(y: number) {
+        return y < -5.2 ? 'fallout' : null;
+      },
+      getWindForce() {
+        return { fx: 0, fz: 0 };
+      },
+      getFighterHazardForces(fighters) {
+        if (!tunnelActive) return [];
+        const forces: ArenaHazardForce[] = [];
+        for (const f of fighters) {
+          if (!f.alive || hitThisSweep.has(f.id)) continue;
+          if (Math.abs(f.x - tunnelX) < 1.9 && f.y > 1.25) {
+            hitThisSweep.add(f.id);
+            forces.push({
+              id: f.id,
+              impulseX: -20,
+              impulseY: 6.8,
+              impulseZ: (f.z >= 0 ? 1 : -1) * 3.0,
+              damage: 22,
+              hitText: 'RẦM! CỔNG HẦM!',
+            });
+            pendingHazardEvents.push({
+              type: 'hit',
+              x: f.x,
+              y: f.y + 0.5,
+              z: f.z,
+              text: 'RẦM! CỔNG HẦM!',
+              intensity: 1.35,
+            });
+          }
+        }
+        return forces;
+      },
+      consumeHazardEvents() {
+        if (pendingHazardEvents.length === 0) return [];
+        return pendingHazardEvents.splice(0, pendingHazardEvents.length);
+      },
+      dispose() {
+        for (const body of arenaBodies) {
+          if (body.world) world.removeBody(body);
+        }
+        world.removeContactMaterial(fighterGroundContact);
+        world.removeContactMaterial(weaponGroundContact);
+      },
+    };
+  }
+
+  // volcano
+  const addStaticCylinder = (
+    x: number,
+    y: number,
+    z: number,
+    radius: number,
+    height: number,
+    segments: number,
+  ) => {
+    const body = new CANNON.Body({
+      mass: 0,
+      type: CANNON.Body.STATIC,
+      material: arenaMaterial,
+      position: new CANNON.Vec3(x, y, z),
+      collisionFilterGroup: COL_ARENA,
+      collisionFilterMask: COL_FIGHTER | COL_WEAPON,
+    });
+    body.addShape(new CANNON.Cylinder(radius, radius, height, segments));
+    world.addBody(body);
+    arenaBodies.push(body);
+  };
+
+  addStaticCylinder(0, -0.7, 0, 8.8, 1.4, 8); // Main Octagon Temple
+  addStaticCylinder(0, 0.45, 0, 3.2, 0.9, 8); // Central Sun Altar
+
+  const outerIslands: Array<{ x: number; z: number; rotY: number; bx: number; bz: number }> = [];
+  for (const sx of [-1, 1] as const) {
+    for (const sz of [-1, 1] as const) {
+      const ix = sx * 8.49;
+      const iz = sz * 8.49;
+      const rotY = sx === sz ? -Math.PI / 4 : Math.PI / 4;
+      const bx = sx * 6.4;
+      const bz = sz * 6.4;
+      addStaticCylinder(ix, -0.6, iz, 3.2, 1.2, 6);
+      arenaBodies.push(createStaticBox(world, arenaMaterial, 4.2, 0.6, 2.4, bx, -0.32, bz, rotY));
+      outerIslands.push({ x: ix, z: iz, rotY, bx, bz });
+    }
+  }
+
+  const geysers: Array<{
+    id: number;
+    x: number;
+    z: number;
+    state: 'idle' | 'warning' | 'erupting';
+    timer: number;
+  }> = [
+    { id: 0, x: 5.4, z: 0, state: 'idle', timer: 0 },
+    { id: 1, x: -2.7, z: 4.7, state: 'idle', timer: 0 },
+    { id: 2, x: -2.7, z: -4.7, state: 'idle', timer: 0 },
+  ];
+
+  let elapsed = 0;
+  let lavaLevel = -3.4;
+  let geyserCooldown = 4.0;
+  let nextGeyserIdx = 0;
   let warning: string | null = null;
+  const eruptedHitIds = new Map<number, Set<string>>();
+  const pendingHazardEvents: ArenaHazardEvent[] = [];
 
   const getSurfaceY = (x: number, z: number): number | null => {
-    if (isPointInBox2D(x, z, 7.6, 0, 1.6, 1.6, 0)) return 1.1;
-    if (isPointInBox2D(x, z, -8.8, 0, 2.2, 4.8, 0)) return 0.2;
-    if (
-      isPointInBox2D(x, z, 0, 0, 10.6, 2.7, 0) ||
-      isPointInBox2D(x, z, 0, 0, 3.6, 11.6, 0)
-    ) {
-      return 0.0;
+    if (isPointInOctagon(x, z, 0, 0, 3.2, 0)) return 0.9;
+    if (isPointInOctagon(x, z, 0, 0, 8.8, 0)) return 0.0;
+    for (const isl of outerIslands) {
+      if (isPointInHex(x, z, isl.x, isl.z, 3.2, 0)) return 0.0;
+      if (isPointInRotatedBox2D(x, z, isl.bx, isl.bz, isl.rotY, 2.1, 1.2, 0)) return -0.02;
     }
     return null;
   };
 
   const isOverSafeGround = (x: number, z: number, margin = 0): boolean => {
-    return (
-      isPointInBox2D(x, z, 0, 0, 10.6, 2.7, margin) ||
-      isPointInBox2D(x, z, 0, 0, 3.6, 11.6, margin) ||
-      isPointInBox2D(x, z, -8.8, 0, 2.2, 4.8, margin)
-    );
+    if (isPointInOctagon(x, z, 0, 0, 8.8, margin)) return true;
+    for (const isl of outerIslands) {
+      if (isPointInHex(x, z, isl.x, isl.z, 3.2, margin)) return true;
+      if (isPointInRotatedBox2D(x, z, isl.bx, isl.bz, isl.rotY, 2.1, 1.2, margin)) return true;
+    }
+    return false;
   };
 
   const getSafeDropPoint = (rng: () => number = Math.random) => {
     const zone = rng();
-    let x = 0;
-    let z = 0;
-    if (zone < 0.5) {
-      // Fuselage center area (avoid cockpit dome)
-      x = -5.6 + rng() * 10.6;
-      z = (rng() * 2 - 1) * 1.9;
-    } else if (zone < 0.85) {
-      // Wings
-      x = (rng() * 2 - 1) * 2.7;
-      const side = rng() < 0.5 ? -1 : 1;
-      z = side * (3.2 + rng() * 6.8);
-    } else {
-      // Tail stabilizer
-      x = -8.8 + (rng() * 2 - 1) * 1.5;
-      z = (rng() * 2 - 1) * 3.8;
+    if (zone < 0.72) {
+      const a = rng() * Math.PI * 2;
+      const d = rng() * 6.4;
+      const x = Math.cos(a) * d;
+      const z = Math.sin(a) * d;
+      return { x, y: getSurfaceY(x, z) ?? 0, z };
     }
-    const surf = getSurfaceY(x, z) ?? 0;
-    return { x, y: surf, z };
+    const isl = outerIslands[Math.floor(rng() * outerIslands.length)];
+    const a = rng() * Math.PI * 2;
+    const d = rng() * 1.9;
+    const x = isl.x + Math.cos(a) * d;
+    const z = isl.z + Math.sin(a) * d;
+    return { x, y: 0, z };
   };
 
   return {
@@ -440,65 +857,118 @@ export function buildArena(
     getSafeDropPoint,
     getSurfaceY,
     updateHazard(dt: number, _roundTimer: number, suddenDeath: boolean) {
-      const calmDuration = suddenDeath ? 0.6 : 2.0;
-      const warnDuration = 2.5;
-      const gustDuration = 4.5;
-      const totalCycle = calmDuration + warnDuration + gustDuration;
-
-      cycleClock += dt;
-      if (cycleClock >= totalCycle) {
-        cycleClock -= totalCycle;
-        gustIndex += 1;
+      elapsed += dt;
+      if (elapsed >= 14 || suddenDeath) {
+        const lavaSpeed = suddenDeath ? 0.13 : 0.06;
+        lavaLevel = Math.min(-0.85, lavaLevel + lavaSpeed * dt);
       }
 
-      const dir = gustIndex % 2 === 0 ? 1 : -1;
-      const peakStrength = suddenDeath ? 12.5 : 11.0;
-
-      if (cycleClock < calmDuration) {
-        warning = null;
-        windX = 0;
-        windZ = 0;
-        windStrength = 0;
-        planeTiltZ *= Math.exp(-6 * dt);
-      } else if (cycleClock < calmDuration + warnDuration) {
-        warning = '💨 SẮP CÓ GIÓ BÃO! BÁM CHẶT!';
-        const u = (cycleClock - calmDuration) / warnDuration;
-        windX = dir * 0.2;
-        windZ = dir * 1;
-        windStrength = 0;
-        planeTiltZ = dir * 0.025 * Math.sin(u * Math.PI);
-      } else {
-        warning = null;
-        const gTime = cycleClock - calmDuration - warnDuration;
-        const rampIn = Math.min(1, gTime / 0.55);
-        const rampOut = Math.min(1, (gustDuration - gTime) / 0.55);
-        const env = Math.max(0, Math.min(rampIn, rampOut));
-        windX = dir * 0.2;
-        windZ = dir * 1;
-        windStrength = peakStrength * env;
-        planeTiltZ = dir * 0.14 * env;
+      const cycleGap = suddenDeath ? 4.0 : 6.5;
+      if (elapsed >= 4.0 || suddenDeath) {
+        geyserCooldown -= dt;
+        if (geyserCooldown <= 0) {
+          const g = geysers[nextGeyserIdx % geysers.length];
+          nextGeyserIdx += 1;
+          if (g.state === 'idle') {
+            g.state = 'warning';
+            g.timer = 2.2;
+          }
+          geyserCooldown = cycleGap;
+        }
       }
+
+      let anyWarning = false;
+      for (const g of geysers) {
+        if (g.state === 'warning') {
+          anyWarning = true;
+          g.timer -= dt;
+          if (g.timer <= 0) {
+            g.state = 'erupting';
+            g.timer = 1.1;
+            eruptedHitIds.set(g.id, new Set<string>());
+            pendingHazardEvents.push({
+              type: 'explosion',
+              x: g.x,
+              y: 0.4,
+              z: g.z,
+              text: 'PHUN TRÀO!',
+              intensity: 1.25,
+            });
+          }
+        } else if (g.state === 'erupting') {
+          g.timer -= dt;
+          if (g.timer <= 0) {
+            g.state = 'idle';
+            g.timer = 0;
+            eruptedHitIds.delete(g.id);
+          }
+        }
+      }
+
+      warning = anyWarning ? '🌋 DUNG NHAM PHUN TRÀO! TRÁNH VÒNG LỬA!' : null;
     },
     getHazardSnapshot(): HazardSnapshot {
       return {
-        map: 'skywing',
-        windX,
-        windZ,
-        windStrength,
-        planeTiltZ,
+        map: 'volcano',
+        lavaLevel,
+        geysers: geysers.map((g) => ({
+          id: g.id,
+          x: g.x,
+          z: g.z,
+          state: g.state,
+          timer: g.timer,
+        })),
         warning,
       };
     },
     getEliminationType(y: number) {
-      return y < -5.5 ? 'fallout' : null;
+      return y < lavaLevel + 0.25 ? 'splash' : null;
     },
     getWindForce() {
-      if (windStrength <= 0.05) return { fx: 0, fz: 0 };
-      // Scale lateral push cleanly relative to 1.5kg mass & 0.55 skywing friction
-      return {
-        fx: windX * windStrength * 2.1,
-        fz: windZ * windStrength * 2.1,
-      };
+      return { fx: 0, fz: 0 };
+    },
+    getFighterHazardForces(fighters) {
+      const forces: ArenaHazardForce[] = [];
+      for (const g of geysers) {
+        if (g.state !== 'erupting') continue;
+        let hitSet = eruptedHitIds.get(g.id);
+        if (!hitSet) {
+          hitSet = new Set<string>();
+          eruptedHitIds.set(g.id, hitSet);
+        }
+        for (const f of fighters) {
+          if (!f.alive || hitSet.has(f.id) || f.y >= 2.2) continue;
+          const dx = f.x - g.x;
+          const dz = f.z - g.z;
+          const distXZ = Math.hypot(dx, dz);
+          if (distXZ > 2.4) continue;
+
+          hitSet.add(f.id);
+          const dirX = distXZ > 0.05 ? dx / distXZ : 0;
+          const dirZ = distXZ > 0.05 ? dz / distXZ : 1;
+          forces.push({
+            id: f.id,
+            impulseX: dirX * 16.5,
+            impulseY: 17.2,
+            impulseZ: dirZ * 16.5,
+            damage: 18,
+            hitText: 'NÓNG QUÁ!',
+          });
+          pendingHazardEvents.push({
+            type: 'hit',
+            x: f.x,
+            y: f.y + 0.5,
+            z: f.z,
+            text: 'NÓNG QUÁ!',
+            intensity: 1.2,
+          });
+        }
+      }
+      return forces;
+    },
+    consumeHazardEvents() {
+      if (pendingHazardEvents.length === 0) return [];
+      return pendingHazardEvents.splice(0, pendingHazardEvents.length);
     },
     dispose() {
       for (const body of arenaBodies) {

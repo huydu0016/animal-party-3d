@@ -399,8 +399,44 @@ export class GameSimulation {
     this.roundTimer = Math.max(0, this.roundTimer - dt);
     const suddenDeath = this.roundTimer <= 0;
 
-    // Update arena hazard
+    // Update arena hazard & apply discrete hazard forces/events (train tunnel, volcano geysers)
     this.arena.updateHazard(dt, this.roundTimer, suddenDeath);
+    const hazardForces = this.arena.getFighterHazardForces?.(
+      this.fighters.map((f) => ({
+        id: f.id,
+        x: f.body.position.x,
+        y: f.body.position.y,
+        z: f.body.position.z,
+        alive: f.alive,
+        knockedOut: f.action === 'ko',
+      })),
+    );
+    if (hazardForces && hazardForces.length > 0) {
+      for (const hf of hazardForces) {
+        const target = this.fighterMap.get(hf.id);
+        if (!target || !target.alive) continue;
+        this.releaseGrab(target);
+        if (!target.body.world) {
+          this.world.addBody(target.body);
+        }
+        target.hp = Math.max(0, target.hp - hf.damage);
+        target.body.applyImpulse(new CANNON.Vec3(hf.impulseX, hf.impulseY, hf.impulseZ));
+        target.knockbackTimer = 0.35;
+        target.body.wakeUp();
+        if (target.hp <= 0 && target.action !== 'ko') {
+          this.enterKO(target);
+        }
+      }
+    }
+    const hazardEvents = this.arena.consumeHazardEvents?.();
+    if (hazardEvents && hazardEvents.length > 0) {
+      for (const he of hazardEvents) {
+        this.emitEvent(he.type, he.x, he.y, he.z, {
+          text: he.text,
+          intensity: he.intensity,
+        });
+      }
+    }
 
     // Update bot AI inputs (skip full snapshot build when zero bots are alive)
     if (this.fighters.some((f) => f.isBot && f.alive)) {

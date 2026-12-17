@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
-import { DEFAULT_INPUT, PHYSICS } from '../shared/constants';
+import { ANIMAL_IDS, DEFAULT_INPUT, MAP_IDS, PHYSICS } from '../shared/constants';
 import { GameSimulation } from '../shared/simulation/GameSimulation';
 import type {
   ClientMessage,
@@ -311,6 +311,10 @@ function verifyMapSimulation(mapId: MapId): void {
   let sawIceSinkingOrGone = false;
   let sawSkyWindGust = false;
   let sawSkyTilt = false;
+  let sawTrainSway = false;
+  let sawTrainTunnel = false;
+  let sawVolcanoGeyser = false;
+  let sawVolcanoLavaRise = false;
   let sawElimination = false;
 
   // First 600 ticks: required baseline check with scripted player inputs + 5 bots
@@ -363,6 +367,12 @@ function verifyMapSimulation(mapId: MapId): void {
     } else if (snap.hazard.map === 'skywing') {
       if (snap.hazard.windStrength > 1.0) sawSkyWindGust = true;
       if (Math.abs(snap.hazard.planeTiltZ) > 0.02) sawSkyTilt = true;
+    } else if (snap.hazard.map === 'train') {
+      if (Math.abs(snap.hazard.swayX) > 0.005) sawTrainSway = true;
+      if (snap.hazard.tunnelActive && snap.hazard.tunnelX < 28) sawTrainTunnel = true;
+    } else if (snap.hazard.map === 'volcano') {
+      if (snap.hazard.lavaLevel > -3.4) sawVolcanoLavaRise = true;
+      if (snap.hazard.geysers.some((g) => g.state === 'erupting')) sawVolcanoGeyser = true;
     }
 
     if (tick === 599) {
@@ -378,6 +388,8 @@ function verifyMapSimulation(mapId: MapId): void {
       if (mapId === 'submarine' && sawWaterRise) break;
       if (mapId === 'iceberg' && sawIceShaking && sawIceSinkingOrGone) break;
       if (mapId === 'skywing' && sawSkyWindGust && sawSkyTilt) break;
+      if (mapId === 'train' && sawTrainSway && sawTrainTunnel) break;
+      if (mapId === 'volcano' && sawVolcanoGeyser && sawVolcanoLavaRise) break;
     }
   }
 
@@ -432,6 +444,49 @@ function verifyMapSimulation(mapId: MapId): void {
     hazardSim.dispose();
   }
 
+  if (mapId === 'train' && (!sawTrainSway || !sawTrainTunnel)) {
+    const hazardSim = new GameSimulation({
+      map: 'train',
+      targetScore: 3,
+      roster: makeRoster(2, 0),
+    });
+    for (let t = 0; t < 900; t++) {
+      hazardSim.setInput('human_1', makeInput());
+      hazardSim.setInput('human_2', makeInput());
+      hazardSim.step(PHYSICS.FIXED_DT);
+      const hSnap = hazardSim.flushSnapshot();
+      assertFiniteSnapshot(hSnap, 'train-hazard');
+      if (hSnap.hazard.map === 'train') {
+        if (Math.abs(hSnap.hazard.swayX) > 0.005) sawTrainSway = true;
+        if (hSnap.hazard.tunnelActive && hSnap.hazard.tunnelX < 28) sawTrainTunnel = true;
+      }
+      if (sawTrainSway && sawTrainTunnel) break;
+    }
+    hazardSim.dispose();
+  }
+
+  if (mapId === 'volcano' && (!sawVolcanoGeyser || !sawVolcanoLavaRise)) {
+    const hazardSim = new GameSimulation({
+      map: 'volcano',
+      targetScore: 3,
+      roster: makeRoster(3, 0),
+    });
+    for (let t = 0; t < 1200; t++) {
+      hazardSim.setInput('human_1', makeInput());
+      hazardSim.setInput('human_2', makeInput());
+      hazardSim.setInput('human_3', makeInput());
+      hazardSim.step(PHYSICS.FIXED_DT);
+      const hSnap = hazardSim.flushSnapshot();
+      assertFiniteSnapshot(hSnap, 'volcano-hazard');
+      if (hSnap.hazard.map === 'volcano') {
+        if (hSnap.hazard.lavaLevel > -3.4) sawVolcanoLavaRise = true;
+        if (hSnap.hazard.geysers.some((g) => g.state === 'erupting')) sawVolcanoGeyser = true;
+      }
+      if (sawVolcanoGeyser && sawVolcanoLavaRise) break;
+    }
+    hazardSim.dispose();
+  }
+
   if (mapId === 'submarine') {
     assert.ok(sawWaterRise, 'submarine: waterLevel should rise');
   } else if (mapId === 'iceberg') {
@@ -440,6 +495,12 @@ function verifyMapSimulation(mapId: MapId): void {
   } else if (mapId === 'skywing') {
     assert.ok(sawSkyWindGust, 'skywing: wind gusts should activate');
     assert.ok(sawSkyTilt, 'skywing: plane should tilt during wind gust');
+  } else if (mapId === 'train') {
+    assert.ok(sawTrainSway, 'train: swayX should oscillate');
+    assert.ok(sawTrainTunnel, 'train: tunnel gantry should sweep across train');
+  } else if (mapId === 'volcano') {
+    assert.ok(sawVolcanoGeyser, 'volcano: geysers should erupt');
+    assert.ok(sawVolcanoLavaRise, 'volcano: lavaLevel should rise');
   }
   assert.ok(sawElimination, `${mapId}: expected at least one elimination`);
 
@@ -534,8 +595,29 @@ function verifyBotDifficultiesAndModes(): void {
     assert.equal(snap.fighters.length, 2, 'Duel mode should have exactly 2 fighters');
   }
   duelSim.dispose();
+  // Verify all 12 AnimalIds instantiate and simulate cleanly
+  for (let batch = 0; batch < 2; batch++) {
+    const batchAnimals = ANIMAL_IDS.slice(batch * 6, batch * 6 + 6);
+    const batchSim = new GameSimulation({
+      map: batch === 0 ? 'train' : 'volcano',
+      targetScore: 3,
+      roster: batchAnimals.map((animal, idx) => ({
+        id: `a_${animal}`,
+        name: animal,
+        animal,
+        isBot: idx > 0,
+        color: '#ff595e',
+      })),
+    });
+    for (let t = 0; t < 60; t++) {
+      batchSim.step(PHYSICS.FIXED_DT);
+      assertFiniteSnapshot(batchSim.flushSnapshot(), `animals-batch-${batch}@${t}`);
+    }
+    batchSim.dispose();
+  }
+
   console.log(
-    `   ✓ chill/normal/chaos difficulties, setBotDifficulty(), weapons mode (maxUnheld=${maxUnheld}), and duel 1v1 verified.`
+    `   ✓ chill/normal/chaos difficulties, setBotDifficulty(), weapons mode (maxUnheld=${maxUnheld}), duel 1v1, and all 12 animals verified.`
   );
 }
 
@@ -908,8 +990,10 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  assert.equal(ANIMAL_IDS.length, 12, 'Expected 12 animals in ANIMAL_IDS');
+  assert.equal(MAP_IDS.length, 5, 'Expected 5 maps in MAP_IDS');
   verifyScriptedCombatAndWeapons();
-  for (const mapId of ['submarine', 'iceberg', 'skywing'] as const) {
+  for (const mapId of MAP_IDS) {
     verifyMapSimulation(mapId);
   }
   verifyBotDifficultiesAndModes();

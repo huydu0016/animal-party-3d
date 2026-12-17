@@ -11,7 +11,391 @@ export interface WeaponVisual {
   fuseSpark: THREE.Mesh | null;
   bombBodyMat: THREE.MeshStandardMaterial | null;
   candyGlowMat: THREE.MeshStandardMaterial | null;
+  bombDangerAura: THREE.Mesh | null;
+  bombDangerRing: THREE.Mesh | null;
+  candyOrbiters: THREE.Group | null;
   renderPos: THREE.Vector3;
+}
+
+interface WeaponTextureCache {
+  panBumpMap: THREE.CanvasTexture;
+  panRoughnessMap: THREE.CanvasTexture;
+  walnutMap: THREE.CanvasTexture;
+  ashWoodMap: THREE.CanvasTexture;
+  ashWoodBumpMap: THREE.CanvasTexture;
+  gripTapeMap: THREE.CanvasTexture;
+  gripTapeBumpMap: THREE.CanvasTexture;
+  ropeMap: THREE.CanvasTexture;
+  ropeBumpMap: THREE.CanvasTexture;
+  malletDrumMap: THREE.CanvasTexture;
+  candySwirlMap: THREE.CanvasTexture;
+  candyFoilMap: THREE.CanvasTexture;
+}
+
+let cachedTextures: WeaponTextureCache | null = null;
+
+function createCanvas(width: number, height: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d')!;
+  return [canvas, ctx];
+}
+
+function makeTexture(
+  canvas: HTMLCanvasElement,
+  srgb: boolean,
+  repeatX = 1,
+  repeatY = 1
+): THREE.CanvasTexture {
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeatX, repeatY);
+  return tex;
+}
+
+function pseudoNoise(seed: number): number {
+  const s = Math.sin(seed * 127.1 + 311.7) * 43758.5453123;
+  return s - Math.floor(s);
+}
+
+function getWeaponTextureCache(): WeaponTextureCache {
+  if (cachedTextures) return cachedTextures;
+
+  // 1. Seasoned hammered cast-iron bump & roughness maps
+  const [panBumpCanvas, panBumpCtx] = createCanvas(256, 256);
+  const [panRoughCanvas, panRoughCtx] = createCanvas(256, 256);
+  panBumpCtx.fillStyle = '#808080';
+  panBumpCtx.fillRect(0, 0, 256, 256);
+  panRoughCtx.fillStyle = '#686868';
+  panRoughCtx.fillRect(0, 0, 256, 256);
+
+  // Subtle concentric lathe seasoning rings
+  for (let i = 0; i < 48; i++) {
+    const y = (i / 48) * 256;
+    const tone = 112 + Math.floor(pseudoNoise(i * 1.7) * 28);
+    panBumpCtx.strokeStyle = `rgb(${tone},${tone},${tone})`;
+    panBumpCtx.lineWidth = 1.5;
+    panBumpCtx.beginPath();
+    panBumpCtx.moveTo(0, y);
+    panBumpCtx.lineTo(256, y);
+    panBumpCtx.stroke();
+  }
+
+  // Hammered dimples & metallic oil speckle variation
+  for (let i = 0; i < 520; i++) {
+    const x = pseudoNoise(i * 3.1) * 256;
+    const y = pseudoNoise(i * 7.3) * 256;
+    const r = 2.5 + pseudoNoise(i * 11.9) * 5.5;
+    const grad = panBumpCtx.createRadialGradient(x, y, 0.5, x, y, r);
+    const bright = 148 + Math.floor(pseudoNoise(i * 5.7) * 40);
+    grad.addColorStop(0, 'rgb(88,88,88)');
+    grad.addColorStop(0.7, 'rgb(122,122,122)');
+    grad.addColorStop(1, `rgba(${bright},${bright},${bright},0)`);
+    panBumpCtx.fillStyle = grad;
+    panBumpCtx.beginPath();
+    panBumpCtx.arc(x, y, r, 0, Math.PI * 2);
+    panBumpCtx.fill();
+
+    const roughVal = 72 + Math.floor(pseudoNoise(i * 13.3) * 110);
+    panRoughCtx.fillStyle = `rgba(${roughVal},${roughVal},${roughVal},0.42)`;
+    panRoughCtx.beginPath();
+    panRoughCtx.arc(x, y, r * 0.9, 0, Math.PI * 2);
+    panRoughCtx.fill();
+  }
+
+  // Fine metallic speckle grit
+  for (let i = 0; i < 900; i++) {
+    const x = pseudoNoise(i * 19.1) * 256;
+    const y = pseudoNoise(i * 23.7) * 256;
+    const g = 140 + Math.floor(pseudoNoise(i * 29.3) * 95);
+    panRoughCtx.fillStyle = `rgba(${g},${g},${g},0.35)`;
+    panRoughCtx.fillRect(x, y, 1.5, 1.5);
+  }
+
+  // 2. Oiled walnut wood texture for pan handle
+  const [walnutCanvas, walnutCtx] = createCanvas(256, 256);
+  walnutCtx.fillStyle = '#5c341b';
+  walnutCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 120; i++) {
+    const x = (i / 120) * 256;
+    const shade = pseudoNoise(i * 4.3);
+    walnutCtx.strokeStyle = shade > 0.5 ? 'rgba(138, 86, 48, 0.35)' : 'rgba(54, 27, 12, 0.42)';
+    walnutCtx.lineWidth = 1 + pseudoNoise(i * 8.1) * 3;
+    walnutCtx.beginPath();
+    walnutCtx.moveTo(x, 0);
+    walnutCtx.bezierCurveTo(
+      x + (pseudoNoise(i * 2.1) - 0.5) * 14,
+      85,
+      x + (pseudoNoise(i * 6.9) - 0.5) * 14,
+      170,
+      x,
+      256
+    );
+    walnutCtx.stroke();
+  }
+
+  // 3. Hardwood ash grain texture + bump for baseball bat
+  const [ashCanvas, ashCtx] = createCanvas(256, 256);
+  const [ashBumpCanvas, ashBumpCtx] = createCanvas(256, 256);
+  const ashGrad = ashCtx.createLinearGradient(0, 0, 256, 0);
+  ashGrad.addColorStop(0, '#deb072');
+  ashGrad.addColorStop(0.5, '#ebbf84');
+  ashGrad.addColorStop(1, '#deb072');
+  ashCtx.fillStyle = ashGrad;
+  ashCtx.fillRect(0, 0, 256, 256);
+  ashBumpCtx.fillStyle = '#808080';
+  ashBumpCtx.fillRect(0, 0, 256, 256);
+
+  for (let i = 0; i < 140; i++) {
+    const x = (i / 140) * 256;
+    const wave = (pseudoNoise(i * 3.7) - 0.5) * 10;
+    const dark = pseudoNoise(i * 9.1) > 0.45;
+    ashCtx.strokeStyle = dark ? 'rgba(164, 106, 48, 0.36)' : 'rgba(255, 229, 186, 0.32)';
+    ashCtx.lineWidth = 1 + pseudoNoise(i * 5.3) * 2.2;
+    ashCtx.beginPath();
+    ashCtx.moveTo(x, 0);
+    ashCtx.bezierCurveTo(x + wave, 90, x - wave, 175, x, 256);
+    ashCtx.stroke();
+
+    const bumpLum = dark ? 105 : 150;
+    ashBumpCtx.strokeStyle = `rgba(${bumpLum},${bumpLum},${bumpLum},0.35)`;
+    ashBumpCtx.lineWidth = 1.4;
+    ashBumpCtx.beginPath();
+    ashBumpCtx.moveTo(x, 0);
+    ashBumpCtx.bezierCurveTo(x + wave, 90, x - wave, 175, x, 256);
+    ashBumpCtx.stroke();
+  }
+  // Subtle cathedral grain arches
+  for (let a = 0; a < 5; a++) {
+    const cx = 30 + a * 52;
+    for (let r = 1; r <= 4; r++) {
+      ashCtx.strokeStyle = 'rgba(155, 96, 40, 0.16)';
+      ashCtx.lineWidth = 1.5;
+      ashCtx.beginPath();
+      ashCtx.ellipse(cx, 128, r * 6, r * 26, 0, 0, Math.PI * 2);
+      ashCtx.stroke();
+    }
+  }
+
+  // 4. Diamond-stitched crimson athletic grip tape + bump
+  const [gripCanvas, gripCtx] = createCanvas(256, 256);
+  const [gripBumpCanvas, gripBumpCtx] = createCanvas(256, 256);
+  gripCtx.fillStyle = '#c41d42';
+  gripCtx.fillRect(0, 0, 256, 256);
+  gripBumpCtx.fillStyle = '#707070';
+  gripBumpCtx.fillRect(0, 0, 256, 256);
+
+  const step = 24;
+  for (let offset = -256; offset < 512; offset += step) {
+    // Crimson quilted ridges
+    gripCtx.strokeStyle = '#7a0f28';
+    gripCtx.lineWidth = 3;
+    gripCtx.beginPath();
+    gripCtx.moveTo(offset, 0);
+    gripCtx.lineTo(offset + 256, 256);
+    gripCtx.stroke();
+
+    gripCtx.beginPath();
+    gripCtx.moveTo(offset + 256, 0);
+    gripCtx.lineTo(offset, 256);
+    gripCtx.stroke();
+
+    // Subtle specular highlight along diamond bevel
+    gripCtx.strokeStyle = 'rgba(255, 130, 158, 0.25)';
+    gripCtx.lineWidth = 1.4;
+    gripCtx.beginPath();
+    gripCtx.moveTo(offset + 2, 0);
+    gripCtx.lineTo(offset + 258, 256);
+    gripCtx.stroke();
+
+    gripBumpCtx.strokeStyle = '#383838';
+    gripBumpCtx.lineWidth = 3.5;
+    gripBumpCtx.beginPath();
+    gripBumpCtx.moveTo(offset, 0);
+    gripBumpCtx.lineTo(offset + 256, 256);
+    gripBumpCtx.stroke();
+    gripBumpCtx.beginPath();
+    gripBumpCtx.moveTo(offset + 256, 0);
+    gripBumpCtx.lineTo(offset, 256);
+    gripBumpCtx.stroke();
+  }
+  // Tiny cream-gold athletic stitch dashes at diamond intersections
+  gripCtx.fillStyle = '#ffd6a5';
+  for (let x = 0; x < 256; x += step) {
+    for (let y = 0; y < 256; y += step) {
+      gripCtx.fillRect(x - 1.5, y - 1.5, 3, 3);
+      gripCtx.fillRect(x + step * 0.5 - 1.5, y + step * 0.5 - 1.5, 3, 3);
+    }
+  }
+
+  // 5. Braided cotton rope fuse texture + bump
+  const [ropeCanvas, ropeCtx] = createCanvas(128, 128);
+  const [ropeBumpCanvas, ropeBumpCtx] = createCanvas(128, 128);
+  ropeCtx.fillStyle = '#e5cfa7';
+  ropeCtx.fillRect(0, 0, 128, 128);
+  ropeBumpCtx.fillStyle = '#757575';
+  ropeBumpCtx.fillRect(0, 0, 128, 128);
+  for (let i = -128; i < 256; i += 14) {
+    ropeCtx.strokeStyle = '#bfa171';
+    ropeCtx.lineWidth = 4.5;
+    ropeCtx.beginPath();
+    ropeCtx.moveTo(i, 0);
+    ropeCtx.lineTo(i + 96, 128);
+    ropeCtx.stroke();
+
+    ropeCtx.strokeStyle = '#f8ecd4';
+    ropeCtx.lineWidth = 2.5;
+    ropeCtx.beginPath();
+    ropeCtx.moveTo(i + 4, 0);
+    ropeCtx.lineTo(i + 100, 128);
+    ropeCtx.stroke();
+
+    ropeBumpCtx.strokeStyle = '#c8c8c8';
+    ropeBumpCtx.lineWidth = 4.5;
+    ropeBumpCtx.beginPath();
+    ropeBumpCtx.moveTo(i + 4, 0);
+    ropeBumpCtx.lineTo(i + 100, 128);
+    ropeBumpCtx.stroke();
+  }
+
+  // 6. Carnival striped mallet drum texture
+  const [malletCanvas, malletCtx] = createCanvas(256, 256);
+  const stripeCount = 12;
+  const stripeW = 256 / stripeCount;
+  for (let i = 0; i < stripeCount; i++) {
+    malletCtx.fillStyle = i % 2 === 0 ? '#ff3355' : '#fff6e3';
+    malletCtx.fillRect(i * stripeW, 0, stripeW + 1, 256);
+    malletCtx.fillStyle = '#f0ba4e';
+    malletCtx.fillRect(i * stripeW - 1, 0, 2, 256);
+  }
+  // Subtle circus diamond band along top/bottom perimeter
+  malletCtx.fillStyle = 'rgba(130, 18, 42, 0.22)';
+  malletCtx.fillRect(0, 0, 256, 16);
+  malletCtx.fillRect(0, 240, 256, 16);
+
+  // 7. Iridescent rainbow swirl texture for candy
+  const [candyCanvas, candyCtx] = createCanvas(512, 512);
+  const imgData = candyCtx.createImageData(512, 512);
+  const data = imgData.data;
+  const palette: Array<[number, number, number]> = [
+    [255, 77, 148],   // Candy pink
+    [255, 166, 43],   // Tangerine
+    [255, 232, 102],  // Lemon sugar
+    [82, 224, 196],   // Mint fizz
+    [86, 176, 255],   // Sky berry
+    [186, 110, 255],  // Grape sparkle
+  ];
+  for (let py = 0; py < 512; py++) {
+    for (let px = 0; px < 512; px++) {
+      const nx = (px / 512) * 2 - 1;
+      const ny = (py / 512) * 2 - 1;
+      const rad = Math.hypot(nx, ny);
+      const ang = Math.atan2(ny, nx);
+      const swirl = (ang / (Math.PI * 2) + 1) * palette.length + rad * 4.4;
+      const idxF = ((swirl % palette.length) + palette.length) % palette.length;
+      const i0 = Math.floor(idxF) % palette.length;
+      const i1 = (i0 + 1) % palette.length;
+      const blend = idxF - Math.floor(idxF);
+      const smooth = blend * blend * (3 - 2 * blend);
+      const c0 = palette[i0];
+      const c1 = palette[i1];
+      // Glossy sugar-coat highlight ribbon
+      const rib = Math.pow(Math.max(0, Math.sin(swirl * Math.PI)), 6) * 55;
+      const r = Math.min(255, Math.round(c0[0] + (c1[0] - c0[0]) * smooth + rib));
+      const g = Math.min(255, Math.round(c0[1] + (c1[1] - c0[1]) * smooth + rib));
+      const b = Math.min(255, Math.round(c0[2] + (c1[2] - c0[2]) * smooth + rib));
+      const off = (py * 512 + px) * 4;
+      data[off] = r;
+      data[off + 1] = g;
+      data[off + 2] = b;
+      data[off + 3] = 255;
+    }
+  }
+  candyCtx.putImageData(imgData, 0, 0);
+
+  // 8. Gleaming pleated cellophane foil texture
+  const [foilCanvas, foilCtx] = createCanvas(128, 128);
+  const foilPalette = ['#ff74b8', '#ffc2e2', '#fff1fa', '#9ad9ff', '#ffd6a5'];
+  for (let i = 0; i < 16; i++) {
+    foilCtx.fillStyle = foilPalette[i % foilPalette.length];
+    foilCtx.fillRect(i * 8, 0, 8, 128);
+    foilCtx.fillStyle = 'rgba(255,255,255,0.45)';
+    foilCtx.fillRect(i * 8 + 1, 0, 2, 128);
+  }
+
+  cachedTextures = {
+    panBumpMap: makeTexture(panBumpCanvas, false, 2, 2),
+    panRoughnessMap: makeTexture(panRoughCanvas, false, 2, 2),
+    walnutMap: makeTexture(walnutCanvas, true, 1, 1),
+    ashWoodMap: makeTexture(ashCanvas, true, 1, 1),
+    ashWoodBumpMap: makeTexture(ashBumpCanvas, false, 1, 1),
+    gripTapeMap: makeTexture(gripCanvas, true, 2, 2),
+    gripTapeBumpMap: makeTexture(gripBumpCanvas, false, 2, 2),
+    ropeMap: makeTexture(ropeCanvas, true, 3, 1),
+    ropeBumpMap: makeTexture(ropeBumpCanvas, false, 3, 1),
+    malletDrumMap: makeTexture(malletCanvas, true, 1, 1),
+    candySwirlMap: makeTexture(candyCanvas, true, 1, 1),
+    candyFoilMap: makeTexture(foilCanvas, true, 2, 1),
+  };
+  return cachedTextures;
+}
+
+function createStarShapeGeometry(
+  outerR: number,
+  innerR: number,
+  points: number,
+  depth: number
+): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  for (let i = 0; i < points * 2; i++) {
+    const r = i % 2 === 0 ? outerR : innerR;
+    const a = (i / (points * 2)) * Math.PI * 2 - Math.PI / 2;
+    const px = Math.cos(a) * r;
+    const py = Math.sin(a) * r;
+    if (i === 0) shape.moveTo(px, py);
+    else shape.lineTo(px, py);
+  }
+  shape.closePath();
+
+  if (depth <= 0) {
+    return new THREE.ShapeGeometry(shape);
+  }
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth,
+    bevelEnabled: true,
+    bevelThickness: depth * 0.28,
+    bevelSize: depth * 0.22,
+    bevelSegments: 2,
+  });
+  geo.center();
+  return geo;
+}
+
+function createPourSpoutGeometry(): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  // Concave U-channel pouring spout cross-section opening upward (+Y)
+  shape.moveTo(-0.068, 0.024);
+  shape.lineTo(-0.046, -0.02);
+  shape.lineTo(0.046, -0.02);
+  shape.lineTo(0.068, 0.024);
+  shape.lineTo(0.048, 0.028);
+  shape.lineTo(0.032, -0.002);
+  shape.lineTo(-0.032, -0.002);
+  shape.lineTo(-0.048, 0.028);
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.072,
+    bevelEnabled: true,
+    bevelThickness: 0.006,
+    bevelSize: 0.005,
+    bevelSegments: 2,
+  });
+  geo.center();
+  return geo;
 }
 
 /**
@@ -23,323 +407,611 @@ export function createWeaponModel(type: WeaponType): {
   fuseSpark: THREE.Mesh | null;
   bombBodyMat: THREE.MeshStandardMaterial | null;
   candyGlowMat: THREE.MeshStandardMaterial | null;
+  bombDangerAura: THREE.Mesh | null;
+  bombDangerRing: THREE.Mesh | null;
+  candyOrbiters: THREE.Group | null;
 } {
+  const tex = getWeaponTextureCache();
   const group = new THREE.Group();
   let fuseSpark: THREE.Mesh | null = null;
   let bombBodyMat: THREE.MeshStandardMaterial | null = null;
   let candyGlowMat: THREE.MeshStandardMaterial | null = null;
+  let bombDangerAura: THREE.Mesh | null = null;
+  let bombDangerRing: THREE.Mesh | null = null;
+  let candyOrbiters: THREE.Group | null = null;
 
   switch (type) {
     case 'pan': {
       const ironMat = new THREE.MeshPhysicalMaterial({
-        color: 0x262b35,
-        roughness: 0.36,
-        metalness: 0.68,
-        clearcoat: 0.25,
-        clearcoatRoughness: 0.35,
+        color: 0x252a34,
+        roughness: 0.44,
+        roughnessMap: tex.panRoughnessMap,
+        bumpMap: tex.panBumpMap,
+        bumpScale: 0.018,
+        metalness: 0.72,
+        clearcoat: 0.34,
+        clearcoatRoughness: 0.28,
       });
       const rimMat = new THREE.MeshStandardMaterial({
-        color: 0x9aa6b8,
-        roughness: 0.26,
-        metalness: 0.84,
+        color: 0xb6c2d4,
+        roughness: 0.22,
+        metalness: 0.88,
       });
-      const woodMat = new THREE.MeshPhysicalMaterial({
-        color: 0xb6703c,
-        roughness: 0.58,
+      const brassMat = new THREE.MeshStandardMaterial({
+        color: 0xd9a441,
+        roughness: 0.26,
+        metalness: 0.86,
+      });
+      const walnutMat = new THREE.MeshPhysicalMaterial({
+        map: tex.walnutMap,
+        color: 0xffffff,
+        roughness: 0.48,
         metalness: 0.04,
-        clearcoat: 0.2,
+        clearcoat: 0.28,
+        clearcoatRoughness: 0.3,
       });
 
-      // Beveled recessed cast-iron skillet dish via LatheGeometry
+      // Seasoned hammered cast-iron skillet dish via LatheGeometry
       const panProfile = [
-        new THREE.Vector2(0.001, -0.045),
-        new THREE.Vector2(0.28, -0.045),
-        new THREE.Vector2(0.32, -0.03),
-        new THREE.Vector2(0.37, 0.045),
-        new THREE.Vector2(0.355, 0.055),
-        new THREE.Vector2(0.335, 0.042),
-        new THREE.Vector2(0.285, -0.02),
-        new THREE.Vector2(0.001, -0.02),
+        new THREE.Vector2(0.001, -0.052),
+        new THREE.Vector2(0.26, -0.052),
+        new THREE.Vector2(0.305, -0.042),
+        new THREE.Vector2(0.335, -0.018),
+        new THREE.Vector2(0.376, 0.048),
+        new THREE.Vector2(0.362, 0.062),
+        new THREE.Vector2(0.338, 0.048),
+        new THREE.Vector2(0.288, -0.022),
+        new THREE.Vector2(0.001, -0.022),
       ];
-      const panDish = new THREE.Mesh(new THREE.LatheGeometry(panProfile, 26), ironMat);
+      const panDish = new THREE.Mesh(new THREE.LatheGeometry(panProfile, 30), ironMat);
       panDish.position.set(0, 0, 0.46);
       panDish.castShadow = true;
       panDish.receiveShadow = true;
       group.add(panDish);
 
-      const panRim = new THREE.Mesh(new THREE.TorusGeometry(0.355, 0.022, 10, 26), rimMat);
+      // Machined stainless rim ring
+      const panRim = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.019, 10, 30), rimMat);
       panRim.rotation.x = Math.PI / 2;
-      panRim.position.set(0, 0.048, 0.46);
+      panRim.position.set(0, 0.053, 0.46);
       group.add(panRim);
 
-      // Riveted steel collar bracket
-      const collar = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.052, 0.18), ironMat);
-      collar.position.set(0, 0.012, 0.11);
+      // Dual side pouring spouts on ±X
+      const spoutGeo = createPourSpoutGeometry();
+      for (const side of [-1, 1]) {
+        const spout = new THREE.Mesh(spoutGeo, ironMat);
+        spout.rotation.order = 'YXZ';
+        spout.position.set(side * 0.365, 0.046, 0.46);
+        spout.rotation.y = side * (Math.PI / 2);
+        spout.rotation.x = -0.18;
+        spout.castShadow = true;
+        group.add(spout);
+      }
+
+      // Riveted brass collar bracket + support gusset
+      const collar = new THREE.Mesh(new THREE.BoxGeometry(0.116, 0.052, 0.175), brassMat);
+      collar.position.set(0, 0.014, 0.112);
       collar.castShadow = true;
       group.add(collar);
 
+      const collarBolster = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.058, 0.048, 16), brassMat);
+      collarBolster.rotation.x = Math.PI / 2;
+      collarBolster.position.set(0, 0.016, 0.03);
+      group.add(collarBolster);
+
+      const rivetGeo = new THREE.SphereGeometry(0.017, 8, 8);
       for (const side of [-1, 1]) {
-        const rivet = new THREE.Mesh(new THREE.SphereGeometry(0.016, 8, 8), rimMat);
-        rivet.position.set(side * 0.034, 0.042, 0.145);
+        const rivet = new THREE.Mesh(rivetGeo, brassMat);
+        rivet.scale.set(1, 0.72, 1);
+        rivet.position.set(side * 0.034, 0.044, 0.145);
         group.add(rivet);
       }
 
-      // Turned hardwood handle + hanging loop ring
-      const handle = new THREE.Mesh(new THREE.CapsuleGeometry(0.044, 0.34, 8, 14), woodMat);
+      // Turned ergonomic walnut handle via LatheGeometry
+      const handleProfile = [
+        new THREE.Vector2(0.001, -0.355),
+        new THREE.Vector2(0.046, -0.345),
+        new THREE.Vector2(0.052, -0.285),
+        new THREE.Vector2(0.044, -0.15),
+        new THREE.Vector2(0.04, -0.02),
+        new THREE.Vector2(0.046, 0.03),
+        new THREE.Vector2(0.001, 0.035),
+      ];
+      const handle = new THREE.Mesh(new THREE.LatheGeometry(handleProfile, 18), walnutMat);
       handle.rotation.x = Math.PI / 2;
-      handle.position.set(0, 0.018, -0.14);
+      handle.position.set(0, 0.017, 0);
       handle.castShadow = true;
+      handle.receiveShadow = true;
       group.add(handle);
 
-      const hangLoop = new THREE.Mesh(new THREE.TorusGeometry(0.034, 0.01, 8, 16), rimMat);
+      const pommelCap = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.048, 0.025, 16), brassMat);
+      pommelCap.rotation.x = Math.PI / 2;
+      pommelCap.position.set(0, 0.017, -0.35);
+      group.add(pommelCap);
+
+      // Brass hanging loop ring
+      const hangLoop = new THREE.Mesh(new THREE.TorusGeometry(0.034, 0.01, 8, 18), brassMat);
       hangLoop.rotation.x = Math.PI / 2;
-      hangLoop.position.set(0, 0.018, -0.36);
+      hangLoop.position.set(0, 0.017, -0.386);
       group.add(hangLoop);
       break;
     }
 
     case 'bat': {
       const woodMat = new THREE.MeshPhysicalMaterial({
-        color: 0xdfaa68,
-        roughness: 0.44,
+        map: tex.ashWoodMap,
+        bumpMap: tex.ashWoodBumpMap,
+        bumpScale: 0.008,
+        color: 0xffffff,
+        roughness: 0.36,
         metalness: 0.04,
-        clearcoat: 0.35,
-        clearcoatRoughness: 0.28,
+        clearcoat: 0.48,
+        clearcoatRoughness: 0.22,
       });
       const tapeMat = new THREE.MeshStandardMaterial({
-        color: 0xef476f,
-        roughness: 0.74,
-        metalness: 0.03,
+        map: tex.gripTapeMap,
+        bumpMap: tex.gripTapeBumpMap,
+        bumpScale: 0.014,
+        color: 0xffffff,
+        roughness: 0.72,
+        metalness: 0.04,
       });
-      const whiteTapeMat = new THREE.MeshStandardMaterial({
-        color: 0xfff5e8,
-        roughness: 0.76,
+      const goldMat = new THREE.MeshStandardMaterial({
+        color: 0xf4c44e,
+        roughness: 0.22,
+        metalness: 0.88,
+      });
+      const trimMat = new THREE.MeshStandardMaterial({
+        color: 0x7c1026,
+        roughness: 0.52,
+        metalness: 0.12,
+      });
+      const cupMat = new THREE.MeshStandardMaterial({
+        color: 0x2a201c,
+        roughness: 0.45,
+        metalness: 0.32,
       });
 
-      // Smooth pro-lathed baseball bat silhouette (knob -> handle -> barrel -> rounded tip)
+      // Pro sculpted lathe barrel silhouette with concave stamped end-cup
       const batProfile = [
-        new THREE.Vector2(0.001, -0.22),
-        new THREE.Vector2(0.068, -0.2),
-        new THREE.Vector2(0.068, -0.165),
-        new THREE.Vector2(0.042, -0.14),
+        new THREE.Vector2(0.001, -0.225),
+        new THREE.Vector2(0.068, -0.21),
+        new THREE.Vector2(0.069, -0.172),
+        new THREE.Vector2(0.042, -0.145),
         new THREE.Vector2(0.044, 0.12),
-        new THREE.Vector2(0.062, 0.34),
-        new THREE.Vector2(0.094, 0.62),
-        new THREE.Vector2(0.098, 0.8),
-        new THREE.Vector2(0.075, 0.86),
-        new THREE.Vector2(0.001, 0.885),
+        new THREE.Vector2(0.064, 0.34),
+        new THREE.Vector2(0.095, 0.6),
+        new THREE.Vector2(0.101, 0.79),
+        new THREE.Vector2(0.092, 0.865),
+        new THREE.Vector2(0.072, 0.885),
+        new THREE.Vector2(0.056, 0.868),
+        new THREE.Vector2(0.001, 0.864),
       ];
-      const batMesh = new THREE.Mesh(new THREE.LatheGeometry(batProfile, 20), woodMat);
+      const batMesh = new THREE.Mesh(new THREE.LatheGeometry(batProfile, 24), woodMat);
       batMesh.rotation.x = Math.PI / 2;
       batMesh.castShadow = true;
       batMesh.receiveShadow = true;
       group.add(batMesh);
 
-      // Wrapped athletic grip tape + barrel accent rings
-      const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.046, 0.25, 14), tapeMat);
+      // Stamped end-cup emblem + gold knob medallion
+      const endCup = new THREE.Mesh(new THREE.CircleGeometry(0.054, 18), cupMat);
+      endCup.position.set(0, 0, 0.866);
+      group.add(endCup);
+
+      const endCupRing = new THREE.Mesh(new THREE.TorusGeometry(0.042, 0.006, 6, 18), goldMat);
+      endCupRing.position.set(0, 0, 0.868);
+      group.add(endCupRing);
+
+      const knobSeal = new THREE.Mesh(new THREE.CircleGeometry(0.036, 14), goldMat);
+      knobSeal.rotation.y = Math.PI;
+      knobSeal.position.set(0, 0, -0.226);
+      group.add(knobSeal);
+
+      // Diamond-stitched crimson athletic grip tape wrap (lathed snug over handle taper)
+      const gripProfile = [
+        new THREE.Vector2(0.047, -0.145),
+        new THREE.Vector2(0.049, 0.115),
+      ];
+      const grip = new THREE.Mesh(new THREE.LatheGeometry(gripProfile, 20), tapeMat);
       grip.rotation.x = Math.PI / 2;
-      grip.position.set(0, 0, -0.02);
       group.add(grip);
 
-      for (let r = 0; r < 4; r++) {
-        const wrap = new THREE.Mesh(new THREE.TorusGeometry(0.047, 0.005, 6, 14), whiteTapeMat);
-        wrap.position.set(0, 0, -0.11 + r * 0.06);
-        wrap.rotation.y = 0.22;
-        group.add(wrap);
+      for (const zCap of [-0.146, 0.116]) {
+        const capBand = new THREE.Mesh(new THREE.TorusGeometry(0.048, 0.006, 6, 18), trimMat);
+        capBand.position.set(0, 0, zCap);
+        group.add(capBand);
       }
 
-      const barrelBand = new THREE.Mesh(new THREE.CylinderGeometry(0.092, 0.088, 0.065, 16), tapeMat);
+      // Metallic gold pro-league collar band with crisp crimson pinstripes
+      const barrelBand = new THREE.Mesh(new THREE.CylinderGeometry(0.097, 0.092, 0.072, 22), goldMat);
       barrelBand.rotation.x = Math.PI / 2;
-      barrelBand.position.set(0, 0, 0.58);
+      barrelBand.position.set(0, 0, 0.585);
       group.add(barrelBand);
+
+      for (const zOff of [0.547, 0.623]) {
+        const pin = new THREE.Mesh(new THREE.TorusGeometry(0.095, 0.0055, 6, 22), trimMat);
+        pin.position.set(0, 0, zOff);
+        group.add(pin);
+      }
       break;
     }
 
     case 'bomb': {
-      bombBodyMat = new THREE.MeshStandardMaterial({
-        color: 0x1b1f29,
+      bombBodyMat = new THREE.MeshPhysicalMaterial({
+        color: 0x1b212d,
         roughness: 0.22,
-        metalness: 0.58,
+        metalness: 0.66,
+        clearcoat: 0.45,
+        clearcoatRoughness: 0.18,
         emissive: 0x000000,
         emissiveIntensity: 0,
       });
       const brassMat = new THREE.MeshStandardMaterial({
         color: 0xf0ba4e,
-        roughness: 0.28,
-        metalness: 0.78,
+        roughness: 0.24,
+        metalness: 0.84,
+      });
+      const seamMat = new THREE.MeshStandardMaterial({
+        color: 0x2c3446,
+        roughness: 0.34,
+        metalness: 0.72,
       });
       const ropeMat = new THREE.MeshStandardMaterial({
-        color: 0xdec69e,
-        roughness: 0.88,
+        map: tex.ropeMap,
+        bumpMap: tex.ropeBumpMap,
+        bumpScale: 0.015,
+        color: 0xffffff,
+        roughness: 0.86,
       });
 
-      const sphere = new THREE.Mesh(new THREE.SphereGeometry(0.295, 24, 20), bombBodyMat);
+      const sphere = new THREE.Mesh(new THREE.SphereGeometry(0.295, 28, 22), bombBodyMat);
       sphere.position.set(0, 0.05, 0.14);
       sphere.castShadow = true;
       sphere.receiveShadow = true;
       group.add(sphere);
 
-      const collarRim = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.022, 8, 18), brassMat);
+      // Equatorial weld seam + 8 brass rivets
+      const eqSeam = new THREE.Mesh(new THREE.TorusGeometry(0.296, 0.014, 8, 32), seamMat);
+      eqSeam.rotation.x = Math.PI / 2;
+      eqSeam.position.set(0, 0.05, 0.14);
+      group.add(eqSeam);
+
+      const rivetGeo = new THREE.SphereGeometry(0.019, 8, 8);
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        const rivet = new THREE.Mesh(rivetGeo, brassMat);
+        rivet.position.set(Math.cos(a) * 0.304, 0.05, 0.14 + Math.sin(a) * 0.304);
+        group.add(rivet);
+      }
+
+      const collarRim = new THREE.Mesh(new THREE.TorusGeometry(0.112, 0.022, 8, 20), brassMat);
       collarRim.rotation.x = Math.PI / 2;
       collarRim.position.set(0, 0.32, 0.14);
       group.add(collarRim);
 
-      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.115, 0.09, 16), brassMat);
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.092, 0.115, 0.09, 18), brassMat);
       cap.position.set(0, 0.355, 0.14);
       cap.castShadow = true;
       group.add(cap);
 
-      // Curved braided S-arc fuse
+      // Braided cotton S-curve rope fuse
       const fuseCurve = new THREE.CatmullRomCurve3([
         new THREE.Vector3(0, 0.39, 0.14),
-        new THREE.Vector3(0.03, 0.47, 0.15),
-        new THREE.Vector3(0.095, 0.53, 0.14),
+        new THREE.Vector3(0.032, 0.47, 0.155),
+        new THREE.Vector3(0.072, 0.515, 0.132),
+        new THREE.Vector3(0.108, 0.545, 0.142),
       ]);
-      const fuse = new THREE.Mesh(new THREE.TubeGeometry(fuseCurve, 12, 0.022, 8, false), ropeMat);
+      const fuse = new THREE.Mesh(new THREE.TubeGeometry(fuseCurve, 16, 0.023, 8, false), ropeMat);
       group.add(fuse);
 
-      const sparkCoreMat = new THREE.MeshBasicMaterial({ color: 0xfff3b0 });
-      const sparkOuterMat = new THREE.MeshBasicMaterial({ color: 0xff5a1f });
-      fuseSpark = new THREE.Mesh(new THREE.OctahedronGeometry(0.082, 0), sparkOuterMat);
-      fuseSpark.position.set(0.1, 0.54, 0.14);
-      const innerStar = new THREE.Mesh(new THREE.OctahedronGeometry(0.052, 0), sparkCoreMat);
-      innerStar.rotation.y = Math.PI / 4;
-      fuseSpark.add(innerStar);
+      // Dynamic flickering multi-star plasma fuse spark
+      const sparkCoreMat = new THREE.MeshBasicMaterial({ color: 0xfff8c9 });
+      const sparkOuterMat = new THREE.MeshBasicMaterial({
+        color: 0xff6a1a,
+        side: THREE.DoubleSide,
+      });
+      const sparkHaloMat = new THREE.MeshBasicMaterial({
+        color: 0xff9f1c,
+        transparent: true,
+        opacity: 0.46,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+
+      fuseSpark = new THREE.Mesh(new THREE.OctahedronGeometry(0.052, 0), sparkCoreMat);
+      fuseSpark.position.set(0.108, 0.548, 0.142);
+
+      const flareGeo = createStarShapeGeometry(0.11, 0.032, 4, 0);
+      const flareA = new THREE.Mesh(flareGeo, sparkOuterMat);
+      const flareB = new THREE.Mesh(flareGeo, sparkOuterMat);
+      flareB.rotation.y = Math.PI / 2;
+      const flareC = new THREE.Mesh(flareGeo, sparkCoreMat);
+      flareC.scale.setScalar(0.75);
+      flareC.rotation.x = Math.PI / 2;
+      flareC.rotation.z = Math.PI / 4;
+      const sparkHalo = new THREE.Mesh(new THREE.SphereGeometry(0.095, 10, 8), sparkHaloMat);
+
+      fuseSpark.add(flareA, flareB, flareC, sparkHalo);
       group.add(fuseSpark);
 
-      // Crisp danger emblem on front
-      const badge = new THREE.Mesh(
-        new THREE.CircleGeometry(0.088, 16),
-        new THREE.MeshBasicMaterial({ color: 0xff595e })
+      // Pulsing red danger aura sphere & warning ring (activated on lit fuse)
+      bombDangerAura = new THREE.Mesh(
+        new THREE.SphereGeometry(0.45, 18, 14),
+        new THREE.MeshBasicMaterial({
+          color: 0xff2a2a,
+          transparent: true,
+          opacity: 0.25,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          side: THREE.BackSide,
+        })
       );
-      badge.position.set(0, 0.065, 0.438);
-      group.add(badge);
+      bombDangerAura.position.set(0, 0.05, 0.14);
+      bombDangerAura.visible = false;
+      group.add(bombDangerAura);
+
+      const dangerRingGeo = new THREE.RingGeometry(0.36, 0.5, 28);
+      dangerRingGeo.rotateX(-Math.PI / 2);
+      bombDangerRing = new THREE.Mesh(
+        dangerRingGeo,
+        new THREE.MeshBasicMaterial({
+          color: 0xff3b30,
+          transparent: true,
+          opacity: 0.65,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+      bombDangerRing.position.set(0, -0.2, 0.14);
+      bombDangerRing.visible = false;
+      group.add(bombDangerRing);
+
+      // Front & rear crisp danger emblems
+      const badgeMat = new THREE.MeshBasicMaterial({ color: 0xff4757 });
+      const badgeRingMat = new THREE.MeshStandardMaterial({
+        color: 0xf4c44e,
+        roughness: 0.3,
+        metalness: 0.75,
+      });
+      for (const zDir of [-1, 1]) {
+        const badge = new THREE.Mesh(new THREE.CircleGeometry(0.078, 16), badgeMat);
+        badge.position.set(0, 0.065, 0.14 + zDir * 0.296);
+        if (zDir < 0) badge.rotation.y = Math.PI;
+        group.add(badge);
+
+        const badgeRim = new THREE.Mesh(new THREE.TorusGeometry(0.08, 0.008, 6, 18), badgeRingMat);
+        badgeRim.position.set(0, 0.065, 0.14 + zDir * 0.295);
+        group.add(badgeRim);
+      }
       break;
     }
 
     case 'mallet': {
-      const redMat = new THREE.MeshPhysicalMaterial({
-        color: 0xff3b5c,
-        roughness: 0.42,
-        metalness: 0.06,
-        clearcoat: 0.35,
-      });
-      const yellowMat = new THREE.MeshPhysicalMaterial({
-        color: 0xffd23f,
+      const drumMat = new THREE.MeshPhysicalMaterial({
+        map: tex.malletDrumMap,
+        color: 0xffffff,
         roughness: 0.38,
-        metalness: 0.08,
-        clearcoat: 0.35,
+        metalness: 0.06,
+        clearcoat: 0.42,
+        clearcoatRoughness: 0.22,
+      });
+      const brassMat = new THREE.MeshStandardMaterial({
+        color: 0xf2bf49,
+        roughness: 0.24,
+        metalness: 0.86,
       });
       const creamMat = new THREE.MeshStandardMaterial({
-        color: 0xfff8ea,
-        roughness: 0.45,
+        color: 0xfff6e5,
+        roughness: 0.42,
+        metalness: 0.04,
+      });
+      const crimsonMat = new THREE.MeshPhysicalMaterial({
+        color: 0xe6294b,
+        roughness: 0.4,
+        clearcoat: 0.35,
       });
       const gripMat = new THREE.MeshPhysicalMaterial({
-        color: 0x3a86ff,
-        roughness: 0.48,
-        metalness: 0.06,
-        clearcoat: 0.25,
+        color: 0x2e7dff,
+        roughness: 0.44,
+        metalness: 0.08,
+        clearcoat: 0.32,
+      });
+      const rubberMat = new THREE.MeshStandardMaterial({
+        color: 0x232836,
+        roughness: 0.85,
+        metalness: 0.05,
       });
 
-      const handle = new THREE.Mesh(new THREE.CapsuleGeometry(0.05, 0.66, 8, 14), gripMat);
+      // Turned springy handle (ergonomic ribbed grip + flexible accordion shock neck)
+      const handleProfile = [
+        new THREE.Vector2(0.001, -0.14),
+        new THREE.Vector2(0.052, -0.13),
+        new THREE.Vector2(0.046, -0.04),
+        new THREE.Vector2(0.054, 0.04),
+        new THREE.Vector2(0.046, 0.12),
+        new THREE.Vector2(0.048, 0.24),
+        new THREE.Vector2(0.036, 0.28),
+        new THREE.Vector2(0.052, 0.31),
+        new THREE.Vector2(0.036, 0.34),
+        new THREE.Vector2(0.052, 0.37),
+        new THREE.Vector2(0.042, 0.42),
+        new THREE.Vector2(0.001, 0.43),
+      ];
+      const handle = new THREE.Mesh(new THREE.LatheGeometry(handleProfile, 18), gripMat);
       handle.rotation.x = Math.PI / 2;
-      handle.position.set(0, 0, 0.2);
       handle.castShadow = true;
       group.add(handle);
 
-      const pommel = new THREE.Mesh(new THREE.SphereGeometry(0.072, 12, 10), yellowMat);
-      pommel.position.set(0, 0, -0.15);
+      // Rubber pommel cap + brass collar
+      const pommelCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.054, 0.056, 0.028, 16), brassMat);
+      pommelCollar.rotation.x = Math.PI / 2;
+      pommelCollar.position.set(0, 0, -0.138);
+      group.add(pommelCollar);
+
+      const pommel = new THREE.Mesh(new THREE.SphereGeometry(0.072, 14, 12), rubberMat);
+      pommel.scale.set(1, 1, 0.78);
+      pommel.position.set(0, 0, -0.175);
+      pommel.castShadow = true;
       group.add(pommel);
 
-      const head = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.58, 22), redMat);
+      // Giant carnival striped drum head
+      const head = new THREE.Mesh(new THREE.CylinderGeometry(0.245, 0.245, 0.56, 28), drumMat);
       head.rotation.z = Math.PI / 2;
       head.position.set(0, 0, 0.58);
       head.castShadow = true;
       head.receiveShadow = true;
       group.add(head);
 
-      // Domed squeaky carnival accordion end-caps
-      for (const side of [-1, 1]) {
-        const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.262, 0.262, 0.08, 22), yellowMat);
-        ring.rotation.z = Math.PI / 2;
-        ring.position.set(side * 0.295, 0, 0.58);
-        ring.castShadow = true;
-        group.add(ring);
-
-        const squeaker = new THREE.Mesh(new THREE.SphereGeometry(0.225, 18, 14), creamMat);
-        squeaker.scale.set(0.32, 1, 1);
-        squeaker.position.set(side * 0.34, 0, 0.58);
-        squeaker.castShadow = true;
-        group.add(squeaker);
-      }
-
-      // Studded central collar band
-      const band = new THREE.Mesh(new THREE.CylinderGeometry(0.256, 0.256, 0.13, 22), yellowMat);
+      // Central metallic brass studded collar band
+      const band = new THREE.Mesh(new THREE.CylinderGeometry(0.258, 0.258, 0.115, 26), brassMat);
       band.rotation.z = Math.PI / 2;
       band.position.set(0, 0, 0.58);
       group.add(band);
 
-      for (let s = 0; s < 6; s++) {
-        const a = (s / 6) * Math.PI * 2;
-        const stud = new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 8), creamMat);
-        stud.position.set(0, Math.cos(a) * 0.255, 0.58 + Math.sin(a) * 0.255);
+      const studGeo = new THREE.SphereGeometry(0.025, 8, 8);
+      for (let s = 0; s < 8; s++) {
+        const a = (s / 8) * Math.PI * 2;
+        const stud = new THREE.Mesh(studGeo, creamMat);
+        stud.position.set(0, Math.cos(a) * 0.258, 0.58 + Math.sin(a) * 0.258);
         group.add(stud);
+      }
+
+      // Brass rim bands + cushioned drum faces + engraved star medallions on BOTH faces
+      const starGeo = createStarShapeGeometry(0.135, 0.058, 5, 0.02);
+      for (const side of [-1, 1]) {
+        const rimBand = new THREE.Mesh(new THREE.TorusGeometry(0.252, 0.024, 10, 28), brassMat);
+        rimBand.rotation.y = Math.PI / 2;
+        rimBand.position.set(side * 0.268, 0, 0.58);
+        group.add(rimBand);
+
+        const drumPad = new THREE.Mesh(new THREE.CylinderGeometry(0.228, 0.238, 0.068, 24), creamMat);
+        drumPad.rotation.z = Math.PI / 2;
+        drumPad.position.set(side * 0.305, 0, 0.58);
+        drumPad.castShadow = true;
+        group.add(drumPad);
+
+        const faceBacking = new THREE.Mesh(new THREE.CircleGeometry(0.175, 22), crimsonMat);
+        faceBacking.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+        faceBacking.position.set(side * 0.34, 0, 0.58);
+        group.add(faceBacking);
+
+        const medRing = new THREE.Mesh(new THREE.TorusGeometry(0.172, 0.012, 8, 24), brassMat);
+        medRing.rotation.y = Math.PI / 2;
+        medRing.position.set(side * 0.341, 0, 0.58);
+        group.add(medRing);
+
+        const starMedallion = new THREE.Mesh(starGeo, brassMat);
+        starMedallion.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+        starMedallion.position.set(side * 0.344, 0, 0.58);
+        group.add(starMedallion);
       }
       break;
     }
 
     case 'candy': {
-      candyGlowMat = new THREE.MeshStandardMaterial({
-        color: 0xffd13b,
+      candyGlowMat = new THREE.MeshPhysicalMaterial({
+        map: tex.candySwirlMap,
+        color: 0xffffff,
+        roughness: 0.14,
+        metalness: 0.08,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.06,
+        iridescence: 0.9,
+        iridescenceIOR: 1.38,
+        emissive: 0xff9f1c,
+        emissiveIntensity: 0.42,
+      });
+      const foilMat = new THREE.MeshPhysicalMaterial({
+        map: tex.candyFoilMap,
+        color: 0xffffff,
         roughness: 0.22,
         metalness: 0.38,
-        emissive: 0xff9f1c,
-        emissiveIntensity: 0.55,
-      });
-      const wrapMat = new THREE.MeshPhysicalMaterial({
-        color: 0xff5ca8,
-        roughness: 0.34,
-        metalness: 0.14,
-        clearcoat: 0.5,
+        clearcoat: 1.0,
+        transparent: true,
+        opacity: 0.88,
+        side: THREE.DoubleSide,
       });
       const starMat = new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        emissive: 0xffe66d,
-        emissiveIntensity: 0.68,
+        color: 0xffe66d,
+        emissive: 0xffb703,
+        emissiveIntensity: 0.72,
         roughness: 0.18,
+        metalness: 0.45,
+      });
+      const stickMat = new THREE.MeshStandardMaterial({
+        color: 0xfff8f0,
+        roughness: 0.35,
       });
 
-      // Plump rounded golden candy core
-      const core = new THREE.Mesh(new THREE.CapsuleGeometry(0.185, 0.18, 12, 20), candyGlowMat);
-      core.position.set(0, 0.15, 0);
+      // Plump giant twisted power lollipop/candy medallion core
+      const core = new THREE.Mesh(new THREE.SphereGeometry(0.24, 28, 22), candyGlowMat);
+      core.scale.set(1.06, 1.06, 0.72);
+      core.position.set(0, 0.2, 0);
       core.castShadow = true;
       group.add(core);
 
-      // Fluted wrapper fan twists on top & bottom
+      // Iridescent candy rim halo
+      const sugarRim = new THREE.Mesh(new THREE.TorusGeometry(0.238, 0.022, 10, 28), foilMat);
+      sugarRim.position.set(0, 0.2, 0);
+      group.add(sugarRim);
+
+      // Cute candy stick base
+      const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.26, 12), stickMat);
+      stick.position.set(0, -0.06, 0);
+      group.add(stick);
+
+      // Gleaming twisted cellophane foil tail wraps on top & bottom
       for (const dir of [-1, 1]) {
-        const twist = new THREE.Mesh(new THREE.ConeGeometry(0.175, 0.2, 10), wrapMat);
-        twist.position.set(0, 0.15 + dir * 0.31, 0);
+        const twist = new THREE.Mesh(
+          new THREE.ConeGeometry(0.185, 0.23, 12, 1, true),
+          foilMat
+        );
+        twist.position.set(0, 0.2 + dir * 0.34, 0);
         twist.rotation.x = dir > 0 ? Math.PI : 0;
+        twist.rotation.y = dir * 0.45;
         twist.castShadow = true;
         group.add(twist);
 
-        const knotRing = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.022, 8, 14), wrapMat);
+        const knotRing = new THREE.Mesh(new THREE.TorusGeometry(0.066, 0.02, 8, 16), foilMat);
         knotRing.rotation.x = Math.PI / 2;
-        knotRing.position.set(0, 0.15 + dir * 0.22, 0);
+        knotRing.position.set(0, 0.2 + dir * 0.24, 0);
         group.add(knotRing);
       }
 
+      // Raised golden star crests on front & back
+      const badgeStarGeo = createStarShapeGeometry(0.115, 0.052, 5, 0.022);
       for (const zSide of [-1, 1]) {
-        const starBadge = new THREE.Mesh(new THREE.OctahedronGeometry(0.12, 0), starMat);
-        starBadge.scale.set(1, 1, 0.45);
-        starBadge.position.set(0, 0.15, zSide * 0.185);
+        const starBadge = new THREE.Mesh(badgeStarGeo, starMat);
+        starBadge.position.set(0, 0.2, zSide * 0.175);
+        if (zSide < 0) starBadge.rotation.y = Math.PI;
         group.add(starBadge);
       }
+
+      // Gently orbiting golden star sparkles
+      candyOrbiters = new THREE.Group();
+      candyOrbiters.position.set(0, 0.2, 0);
+      const miniStarGeo = createStarShapeGeometry(0.056, 0.022, 4, 0.01);
+      for (let i = 0; i < 4; i++) {
+        const a = (i / 4) * Math.PI * 2;
+        const rad = 0.34 + (i % 2) * 0.06;
+        const orbiter = new THREE.Mesh(miniStarGeo, starMat);
+        orbiter.position.set(Math.cos(a) * rad, Math.sin(a * 2) * 0.11, Math.sin(a) * rad);
+        orbiter.rotation.y = -a;
+        candyOrbiters.add(orbiter);
+      }
+      group.add(candyOrbiters);
       break;
     }
   }
 
-  return { group, fuseSpark, bombBodyMat, candyGlowMat };
+  return {
+    group,
+    fuseSpark,
+    bombBodyMat,
+    candyGlowMat,
+    bombDangerAura,
+    bombDangerRing,
+    candyOrbiters,
+  };
 }
 
 /**
@@ -351,7 +1023,15 @@ export class WeaponMeshFactory {
     const bodyGroup = new THREE.Group();
     root.add(bodyGroup);
 
-    const { group, fuseSpark, bombBodyMat, candyGlowMat } = createWeaponModel(snapshot.type);
+    const {
+      group,
+      fuseSpark,
+      bombBodyMat,
+      candyGlowMat,
+      bombDangerAura,
+      bombDangerRing,
+      candyOrbiters,
+    } = createWeaponModel(snapshot.type);
     group.position.set(0, 0.12, snapshot.type === 'candy' ? 0 : -0.2);
     bodyGroup.add(group);
 
@@ -382,6 +1062,9 @@ export class WeaponMeshFactory {
       fuseSpark,
       bombBodyMat,
       candyGlowMat,
+      bombDangerAura,
+      bombDangerRing,
+      candyOrbiters,
       renderPos: new THREE.Vector3(snapshot.x, snapshot.y, snapshot.z),
     };
     this.updateWeaponVisual(visual, snapshot, 0, 1 / 60, 0);
@@ -445,24 +1128,57 @@ export class WeaponMeshFactory {
         const flashFreq = 6 + urgency * 24;
         const flash = 0.5 + 0.5 * Math.sin(time * flashFreq);
         visual.bombBodyMat.emissive.setHex(0xff2a2a);
-        visual.bombBodyMat.emissiveIntensity = flash * (0.65 + urgency * 1.15);
+        visual.bombBodyMat.emissiveIntensity = flash * (0.65 + urgency * 1.25);
+
         if (visual.fuseSpark) {
           visual.fuseSpark.visible = true;
-          const sparkScale = 0.8 + flash * 0.9;
-          visual.fuseSpark.scale.setScalar(sparkScale);
-          visual.fuseSpark.rotation.y = time * 12;
+          const flicker = 0.82 + flash * (0.6 + urgency * 0.65) + Math.sin(time * 37) * 0.18;
+          visual.fuseSpark.scale.setScalar(flicker);
+          visual.fuseSpark.rotation.y = time * (11 + urgency * 14);
+          visual.fuseSpark.rotation.z = time * 9.5;
+        }
+        if (visual.bombDangerAura) {
+          visual.bombDangerAura.visible = true;
+          const auraMat = visual.bombDangerAura.material as THREE.MeshBasicMaterial;
+          auraMat.opacity = (0.12 + urgency * 0.28) * (0.45 + 0.55 * flash);
+          visual.bombDangerAura.scale.setScalar(0.92 + flash * (0.18 + urgency * 0.35));
+        }
+        if (visual.bombDangerRing) {
+          visual.bombDangerRing.visible = true;
+          const ringMat = visual.bombDangerRing.material as THREE.MeshBasicMaterial;
+          ringMat.opacity = (0.3 + urgency * 0.55) * (0.4 + 0.6 * flash);
+          visual.bombDangerRing.scale.setScalar(0.9 + flash * (0.25 + urgency * 0.45));
         }
       } else {
         visual.bombBodyMat.emissiveIntensity = 0;
         if (visual.fuseSpark) {
           visual.fuseSpark.visible = true;
           visual.fuseSpark.scale.setScalar(0.75 + Math.sin(time * 8) * 0.15);
+          visual.fuseSpark.rotation.y = time * 5.5;
+        }
+        if (visual.bombDangerAura) {
+          visual.bombDangerAura.visible = false;
+        }
+        if (visual.bombDangerRing) {
+          visual.bombDangerRing.visible = false;
         }
       }
     }
 
-    if (snapshot.type === 'candy' && visual.candyGlowMat) {
-      visual.candyGlowMat.emissiveIntensity = 0.48 + Math.sin(time * 5.2) * 0.22;
+    if (snapshot.type === 'candy') {
+      if (visual.candyGlowMat) {
+        visual.candyGlowMat.emissiveIntensity = 0.42 + Math.sin(time * 5.2) * 0.24;
+      }
+      if (visual.candyOrbiters) {
+        visual.candyOrbiters.rotation.y = -time * 3.1;
+        visual.candyOrbiters.position.y = 0.2 + Math.sin(time * 4.2) * 0.04;
+        const stars = visual.candyOrbiters.children;
+        for (let i = 0; i < stars.length; i++) {
+          const twinkle = 0.8 + 0.32 * Math.sin(time * 6.5 + i * 1.57);
+          stars[i].scale.setScalar(twinkle);
+          stars[i].rotation.z = time * 2.5 + i;
+        }
+      }
     }
   }
 

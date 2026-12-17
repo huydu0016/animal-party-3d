@@ -746,6 +746,12 @@ export class GameController {
       case 'splash': {
         const victim = target ?? actor;
         if (!victim) return null;
+        if (this.activeMap === 'volcano') {
+          return {
+            text: `🔥 ${victim.name} đã rơi xuống dung nham!`,
+            tone: 'danger',
+          };
+        }
         return {
           text: `💦 ${victim.name} đã rơi xuống nước!`,
           tone: 'danger',
@@ -1027,13 +1033,29 @@ export class GameController {
                 sinkY: r2(t.sinkY),
               })),
             }
-          : {
-              ...snap.hazard,
-              windX: r2(snap.hazard.windX),
-              windZ: r2(snap.hazard.windZ),
-              windStrength: r2(snap.hazard.windStrength),
-              planeTiltZ: r2(snap.hazard.planeTiltZ),
-            };
+          : snap.hazard.map === 'train'
+            ? {
+                ...snap.hazard,
+                speed: r2(snap.hazard.speed),
+                swayX: r2(snap.hazard.swayX),
+                tunnelX: r2(snap.hazard.tunnelX),
+              }
+            : snap.hazard.map === 'volcano'
+              ? {
+                  ...snap.hazard,
+                  lavaLevel: r2(snap.hazard.lavaLevel),
+                  geysers: snap.hazard.geysers.map((g) => ({
+                    ...g,
+                    timer: r2(g.timer),
+                  })),
+                }
+              : {
+                  ...snap.hazard,
+                  windX: r2(snap.hazard.windX),
+                  windZ: r2(snap.hazard.windZ),
+                  windStrength: r2(snap.hazard.windStrength),
+                  planeTiltZ: r2(snap.hazard.planeTiltZ),
+                };
 
     return {
       ...snap,

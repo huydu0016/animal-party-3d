@@ -48,6 +48,26 @@ function compactHazard(h: HazardSnapshot): HazardSnapshot {
       })),
     };
   }
+  if (h.map === 'train') {
+    return {
+      ...h,
+      speed: r2(h.speed),
+      swayX: r2(h.swayX),
+      tunnelX: r2(h.tunnelX),
+    };
+  }
+  if (h.map === 'volcano') {
+    return {
+      ...h,
+      lavaLevel: r2(h.lavaLevel),
+      geysers: h.geysers.map((g) => ({
+        ...g,
+        x: r2(g.x),
+        z: r2(g.z),
+        timer: r2(g.timer),
+      })),
+    };
+  }
   return {
     ...h,
     windX: r2(h.windX),

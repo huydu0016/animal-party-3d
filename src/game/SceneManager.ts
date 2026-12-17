@@ -74,6 +74,9 @@ export class SceneManager {
   private menuTurntable: THREE.Group | null = null;
   private menuClouds: THREE.Group[] = [];
   private menuMotes: THREE.Points | null = null;
+  private menuGrassTufts: Array<{ group: THREE.Group; phase: number; baseRotZ: number }> = [];
+  private menuLanternLight: THREE.PointLight | null = null;
+  private menuLanternCoreMat: THREE.MeshStandardMaterial | null = null;
   private menuRig: AnimalRig | null = null;
   private menuAnimalId: AnimalId = 'corgi';
   private menuAccessoryId: AccessoryId = 'none';
@@ -89,6 +92,17 @@ export class SceneManager {
 
   // Match state
   private readonly matchGroup = new THREE.Group();
+  private readonly weatherGroup = new THREE.Group();
+  private currentMap: MapId = 'submarine';
+  private softParticleTexture: THREE.CanvasTexture | null = null;
+  private weatherPrimaryPoints: THREE.Points | null = null;
+  private weatherSecondaryPoints: THREE.Points | null = null;
+  private weatherLines: THREE.LineSegments | null = null;
+  private weatherPrimarySeeds: Float32Array | null = null;
+  private weatherSecondarySeeds: Float32Array | null = null;
+  private weatherLineSeeds: Float32Array | null = null;
+  private weatherRainStrength = 0;
+  private readonly actorHintMap = new Map<string, { x: number; y: number; z: number; facing: number }>();
   private readonly fighterRigs = new Map<string, AnimalRig>();
   private readonly fighterInterp = new Map<string, FighterInterp>();
   private readonly weaponVisuals = new Map<string, WeaponVisual>();
@@ -176,7 +190,7 @@ export class SceneManager {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = 1.08;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.domElement.style.touchAction = 'none';
@@ -257,7 +271,7 @@ export class SceneManager {
     this.scene.add(this.fillLight);
 
     // Root mode containers
-    this.matchGroup.add(this.arenaRenderer.root);
+    this.matchGroup.add(this.arenaRenderer.root, this.weatherGroup);
     this.scene.add(this.menuGroup, this.matchGroup, this.podiumGroup, this.vfx.root);
 
     const canvas = this.renderer.domElement;
@@ -289,6 +303,11 @@ export class SceneManager {
       this.renderer.shadowMap.enabled = false;
       this.sunLight.castShadow = false;
       this.scene.environment = null;
+    }
+    this.weatherGroup.visible = quality === 'high';
+    if (this.menuLanternLight) {
+      this.menuLanternLight.visible = quality === 'high';
+      this.menuLanternLight.intensity = quality === 'high' ? 1.15 : 0;
     }
     this.resize();
   }
@@ -436,6 +455,8 @@ export class SceneManager {
     this.vfx.clear();
 
     this.mode = 'match';
+    this.currentMap = map;
+    this.vfx.setMap(map);
     this.menuGroup.visible = false;
     this.matchGroup.visible = true;
     this.podiumGroup.visible = false;
@@ -452,15 +473,20 @@ export class SceneManager {
       this.camera.updateProjectionMatrix();
     }
 
-    this.applyLightingForMode('match');
+    this.applyLightingForMode('match', map);
     this.arenaRenderer.loadMap(map);
     if (map === 'iceberg') {
-      this.applySkyPalette(0x3b86d1, 0xdff6ff, 0xc9eeff, 50, 170);
+      this.applySkyPalette(0x2a69bd, 0xd9f4ff, 0xc4ebff, 52, 175);
     } else if (map === 'skywing') {
-      this.applySkyPalette(0x267be0, 0xffe9cc, 0xd4ecff, 58, 195);
+      this.applySkyPalette(0x2a76de, 0xffe3bd, 0xd4eaff, 58, 195);
+    } else if (map === 'train') {
+      this.applySkyPalette(0xc44b3b, 0xffdca8, 0xf2b587, 55, 180);
+    } else if (map === 'volcano') {
+      this.applySkyPalette(0x29111c, 0xff6a2b, 0x6b281d, 48, 165);
     } else {
-      this.applySkyPalette(0x2b8be6, 0xdcf4ff, 0xb9e6fa, 52, 165);
+      this.applySkyPalette(0x227fe0, 0xdbf4ff, 0xb3e2fa, 54, 170);
     }
+    this.buildWeatherForMap(map);
 
     this.camBasePos.set(0, 14.5, 22.0);
     this.camTargetPos.copy(this.camBasePos);
@@ -918,7 +944,16 @@ export class SceneManager {
 
   public handleEvents(events: GameEvent[]): void {
     if (!events || events.length === 0 || this.mode !== 'match') return;
-    this.vfx.handleEvents(events);
+    this.actorHintMap.clear();
+    for (const [id, interp] of this.fighterInterp.entries()) {
+      this.actorHintMap.set(id, {
+        x: interp.pos.x,
+        y: interp.pos.y,
+        z: interp.pos.z,
+        facing: interp.facing,
+      });
+    }
+    this.vfx.handleEvents(events, this.currentMap, this.actorHintMap);
 
     for (const ev of events) {
       const intensity = ev.intensity ?? 1;
@@ -1036,6 +1071,10 @@ export class SceneManager {
     this.arenaRenderer.dispose();
     this.vfx.dispose();
     this.customModels.dispose();
+    if (this.softParticleTexture) {
+      this.softParticleTexture.dispose();
+      this.softParticleTexture = null;
+    }
     this.scene.environment = null;
     this.envRenderTarget.dispose();
     disposeHierarchy(this.skyDome);
@@ -1103,16 +1142,31 @@ export class SceneManager {
       c.position.y += Math.sin(this.elapsedTime * 1.1 + i * 1.4) * dt * 0.14;
     }
 
+    for (let i = 0; i < this.menuGrassTufts.length; i++) {
+      const tuft = this.menuGrassTufts[i];
+      tuft.group.rotation.z =
+        tuft.baseRotZ + Math.sin(this.elapsedTime * 2.15 + tuft.phase) * 0.085;
+    }
+
+    if (this.menuLanternCoreMat) {
+      const glow = 1.25 + Math.sin(this.elapsedTime * 3.8) * 0.22 + Math.sin(this.elapsedTime * 7.3) * 0.08;
+      this.menuLanternCoreMat.emissiveIntensity = glow;
+      if (this.menuLanternLight && this.graphicsQuality === 'high') {
+        this.menuLanternLight.intensity = 1.05 + (glow - 1.25) * 0.45;
+      }
+    }
+
     if (this.menuMotes) {
       const pos = this.menuMotes.geometry.attributes.position as THREE.BufferAttribute;
       for (let i = 0; i < pos.count; i++) {
-        let y = pos.getY(i) + dt * 0.28;
-        let x = pos.getX(i) + Math.sin(this.elapsedTime * 1.6 + i) * dt * 0.12;
+        let y = pos.getY(i) + dt * 0.26;
+        let x = pos.getX(i) + Math.sin(this.elapsedTime * 1.5 + i * 0.9) * dt * 0.14;
+        const z = pos.getZ(i) + Math.cos(this.elapsedTime * 1.2 + i * 0.7) * dt * 0.09;
         if (y > 2.35) {
           y = -0.35;
           x = (Math.random() - 0.5) * 3.6;
         }
-        pos.setXY(i, x, y);
+        pos.setXYZ(i, x, y, z);
       }
       pos.needsUpdate = true;
     }
@@ -1126,6 +1180,7 @@ export class SceneManager {
     if (this.latestHazard && !frozen) {
       this.arenaRenderer.update(this.latestHazard, dt, this.elapsedTime);
     }
+    this.updateWeather(frozen ? dt * 0.25 : dt);
     this.vfx.update(frozen ? dt * 0.35 : dt);
 
     const camSmooth = 1 - Math.exp(-5.5 * dt);
@@ -1204,15 +1259,28 @@ export class SceneManager {
     this.menuGroup.add(turntable);
     this.menuTurntable = turntable;
 
-    const woodMat = new THREE.MeshStandardMaterial({
-      color: 0xb6703d,
-      roughness: 0.72,
+    const soilMat = new THREE.MeshStandardMaterial({
+      color: 0xa46236,
+      roughness: 0.78,
       metalness: 0.04,
     });
-    const stoneRootMat = new THREE.MeshStandardMaterial({
-      color: 0x915730,
-      roughness: 0.82,
+    const cliffUpperMat = new THREE.MeshStandardMaterial({
+      color: 0x7a7186,
+      roughness: 0.88,
+      metalness: 0.04,
+      flatShading: true,
+    });
+    const cliffLowerMat = new THREE.MeshStandardMaterial({
+      color: 0x62596e,
+      roughness: 0.9,
+      metalness: 0.04,
+      flatShading: true,
+    });
+    const sandstoneMat = new THREE.MeshStandardMaterial({
+      color: 0x9b8273,
+      roughness: 0.86,
       metalness: 0.03,
+      flatShading: true,
     });
     const grassMat = new THREE.MeshStandardMaterial({
       color: 0x59d46c,
@@ -1235,25 +1303,57 @@ export class SceneManager {
       metalness: 0.02,
     });
 
-    // Sculpted layered floating storybook island base
-    const woodBase = new THREE.Mesh(new THREE.CylinderGeometry(1.46, 1.16, 0.42, 32), woodMat);
-    woodBase.position.y = -0.34;
-    woodBase.receiveShadow = true;
-    woodBase.castShadow = true;
-    turntable.add(woodBase);
+    // Layered terraced storybook floating cliff island underneath
+    const soilBand = new THREE.Mesh(new THREE.CylinderGeometry(1.46, 1.24, 0.3, 30), soilMat);
+    soilBand.position.y = -0.28;
+    soilBand.receiveShadow = true;
+    soilBand.castShadow = true;
+    turntable.add(soilBand);
 
-    const lowerRoot = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.13, 0.52, 0.36, 28),
-      stoneRootMat
+    const cliffTier1 = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.26, 0.94, 0.34, 10),
+      cliffUpperMat
     );
-    lowerRoot.position.y = -0.71;
-    lowerRoot.castShadow = true;
-    turntable.add(lowerRoot);
+    cliffTier1.position.y = -0.58;
+    cliffTier1.rotation.y = 0.25;
+    cliffTier1.castShadow = true;
+    cliffTier1.receiveShadow = true;
+    turntable.add(cliffTier1);
 
-    const rootTip = new THREE.Mesh(new THREE.SphereGeometry(0.52, 20, 14), stoneRootMat);
-    rootTip.scale.set(1, 0.62, 1);
-    rootTip.position.y = -0.88;
-    turntable.add(rootTip);
+    const cliffTier2 = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.92, 0.48, 0.36, 8),
+      cliffLowerMat
+    );
+    cliffTier2.position.y = -0.88;
+    cliffTier2.rotation.y = 0.65;
+    cliffTier2.castShadow = true;
+    turntable.add(cliffTier2);
+
+    const cliffSpire = new THREE.Mesh(new THREE.ConeGeometry(0.46, 0.44, 7), cliffLowerMat);
+    cliffSpire.rotation.x = Math.PI;
+    cliffSpire.position.y = -1.24;
+    turntable.add(cliffSpire);
+
+    // Sculpted jutting cliff rock ledges & hanging moss tufts around the strata
+    const ledgeSpecs = [
+      { a: 0.2, y: -0.54, r: 1.12, sx: 0.44, sy: 0.24, sz: 0.38, mat: sandstoneMat },
+      { a: 1.35, y: -0.62, r: 1.05, sx: 0.38, sy: 0.28, sz: 0.34, mat: cliffUpperMat },
+      { a: 2.45, y: -0.52, r: 1.14, sx: 0.42, sy: 0.22, sz: 0.36, mat: sandstoneMat },
+      { a: 3.6, y: -0.68, r: 1.0, sx: 0.36, sy: 0.3, sz: 0.32, mat: cliffLowerMat },
+      { a: 4.55, y: -0.56, r: 1.1, sx: 0.45, sy: 0.24, sz: 0.36, mat: cliffUpperMat },
+      { a: 5.5, y: -0.78, r: 0.84, sx: 0.34, sy: 0.26, sz: 0.3, mat: sandstoneMat },
+      { a: 1.9, y: -0.92, r: 0.66, sx: 0.28, sy: 0.28, sz: 0.28, mat: cliffLowerMat },
+    ];
+    const rockGeo = new THREE.DodecahedronGeometry(0.55, 0);
+    for (let i = 0; i < ledgeSpecs.length; i++) {
+      const ls = ledgeSpecs[i];
+      const rock = new THREE.Mesh(rockGeo, ls.mat);
+      rock.scale.set(ls.sx, ls.sy, ls.sz);
+      rock.position.set(Math.cos(ls.a) * ls.r, ls.y, Math.sin(ls.a) * ls.r);
+      rock.rotation.set(i * 0.4, ls.a, i * 0.3);
+      rock.castShadow = true;
+      turntable.add(rock);
+    }
 
     // Top meadow lawn (top surface flush at y = 0.0)
     const grassTop = new THREE.Mesh(new THREE.CylinderGeometry(1.54, 1.5, 0.22, 36), grassMat);
@@ -1269,7 +1369,7 @@ export class SceneManager {
     mossBevel.receiveShadow = true;
     turntable.add(mossBevel);
 
-    const goldRing = new THREE.Mesh(new THREE.TorusGeometry(1.48, 0.045, 10, 36), rimMat);
+    const goldRing = new THREE.Mesh(new THREE.TorusGeometry(1.48, 0.042, 10, 36), rimMat);
     goldRing.rotation.x = Math.PI / 2;
     goldRing.position.y = -0.22;
     turntable.add(goldRing);
@@ -1290,17 +1390,187 @@ export class SceneManager {
       turntable.add(pebble);
     }
 
-    // 3D multi-petal clustered daisies around the rim
-    const petalMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55 });
+    // Warm glowing stone miniature garden lantern
+    const lanternAngle = 3.55;
+    const lanternRadius = 1.2;
+    const lx = Math.cos(lanternAngle) * lanternRadius;
+    const lz = Math.sin(lanternAngle) * lanternRadius;
+    const lanternGroup = new THREE.Group();
+    lanternGroup.position.set(lx, 0, lz);
+    lanternGroup.rotation.y = -lanternAngle + Math.PI / 2;
+
+    const lanternStoneMat = new THREE.MeshStandardMaterial({
+      color: 0xb7b1be,
+      roughness: 0.82,
+      metalness: 0.05,
+    });
+    const lanternCapMat = new THREE.MeshStandardMaterial({
+      color: 0x7e8d77,
+      roughness: 0.78,
+      metalness: 0.04,
+    });
+    const lanternCoreMat = new THREE.MeshStandardMaterial({
+      color: 0xffe8a3,
+      emissive: 0xffa62b,
+      emissiveIntensity: 1.3,
+      roughness: 0.25,
+    });
+    this.menuLanternCoreMat = lanternCoreMat;
+
+    const lBase = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.125, 0.07, 8), lanternStoneMat);
+    lBase.position.y = 0.035;
+    lBase.castShadow = true;
+    lanternGroup.add(lBase);
+
+    const lPillar = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.058, 0.14, 8), lanternStoneMat);
+    lPillar.position.y = 0.12;
+    lPillar.castShadow = true;
+    lanternGroup.add(lPillar);
+
+    const lSill = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.03, 0.16), lanternStoneMat);
+    lSill.position.y = 0.2;
+    lanternGroup.add(lSill);
+
+    const lCore = new THREE.Mesh(new THREE.OctahedronGeometry(0.056, 0), lanternCoreMat);
+    lCore.position.y = 0.265;
+    lanternGroup.add(lCore);
+
+    const lCornerGeo = new THREE.BoxGeometry(0.022, 0.105, 0.022);
+    for (const cx of [-0.056, 0.056]) {
+      for (const cz of [-0.056, 0.056]) {
+        const post = new THREE.Mesh(lCornerGeo, lanternStoneMat);
+        post.position.set(cx, 0.265, cz);
+        lanternGroup.add(post);
+      }
+    }
+
+    const lRoof = new THREE.Mesh(new THREE.ConeGeometry(0.165, 0.11, 4), lanternCapMat);
+    lRoof.position.y = 0.365;
+    lRoof.rotation.y = Math.PI / 4;
+    lRoof.castShadow = true;
+    lanternGroup.add(lRoof);
+
+    const lFinial = new THREE.Mesh(new THREE.SphereGeometry(0.026, 8, 8), lanternStoneMat);
+    lFinial.position.y = 0.425;
+    lanternGroup.add(lFinial);
+
+    const lanternLight = new THREE.PointLight(
+      0xffb85c,
+      this.graphicsQuality === 'high' ? 1.15 : 0,
+      3.6,
+      1.7
+    );
+    lanternLight.position.set(0, 0.265, 0);
+    lanternLight.visible = this.graphicsQuality === 'high';
+    lanternGroup.add(lanternLight);
+    this.menuLanternLight = lanternLight;
+
+    turntable.add(lanternGroup);
+
+    // Cute miniature wooden fence posts along the rear meadow rim
+    const fenceWoodMat = new THREE.MeshStandardMaterial({
+      color: 0xa46233,
+      roughness: 0.78,
+      metalness: 0.04,
+    });
+    const fenceAngles = [4.28, 4.58, 4.88, 5.18];
+    const fenceRadius = 1.34;
+    const fencePosts: THREE.Vector3[] = [];
+    const postGeo = new THREE.CylinderGeometry(0.028, 0.032, 0.24, 8);
+    const postCapGeo = new THREE.ConeGeometry(0.032, 0.04, 8);
+
+    for (let i = 0; i < fenceAngles.length; i++) {
+      const fa = fenceAngles[i];
+      const fx = Math.cos(fa) * fenceRadius;
+      const fz = Math.sin(fa) * fenceRadius;
+      const postGroup = new THREE.Group();
+      postGroup.position.set(fx, 0, fz);
+      postGroup.rotation.z = (i % 2 === 0 ? 1 : -1) * 0.05;
+      postGroup.rotation.x = Math.sin(i * 1.4) * 0.04;
+
+      const post = new THREE.Mesh(postGeo, fenceWoodMat);
+      post.position.y = 0.115;
+      post.castShadow = true;
+      postGroup.add(post);
+
+      const cap = new THREE.Mesh(postCapGeo, fenceWoodMat);
+      cap.position.y = 0.25;
+      postGroup.add(cap);
+
+      turntable.add(postGroup);
+      fencePosts.push(new THREE.Vector3(fx, 0, fz));
+    }
+
+    for (let i = 0; i < fencePosts.length - 1; i++) {
+      const a = fencePosts[i];
+      const b = fencePosts[i + 1];
+      const dist = a.distanceTo(b);
+      const midX = (a.x + b.x) * 0.5;
+      const midZ = (a.z + b.z) * 0.5;
+      const yaw = Math.atan2(b.x - a.x, b.z - a.z);
+
+      for (const railY of [0.09, 0.175]) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.026, dist + 0.03), fenceWoodMat);
+        rail.position.set(midX, railY, midZ);
+        rail.rotation.y = yaw;
+        rail.castShadow = true;
+        turntable.add(rail);
+      }
+    }
+
+    // Lush swaying grass tufts around the outer meadow rim
+    const bladeMatA = new THREE.MeshStandardMaterial({ color: 0x3ec656, roughness: 0.72 });
+    const bladeMatB = new THREE.MeshStandardMaterial({ color: 0x6ce37b, roughness: 0.72 });
+    const bladeGeo = new THREE.ConeGeometry(0.022, 0.135, 5);
+    bladeGeo.translate(0, 0.067, 0);
+
+    const tuftCount = 14;
+    for (let i = 0; i < tuftCount; i++) {
+      const ta = (i / tuftCount) * Math.PI * 2 + 0.12;
+      if (Math.abs(shortestAngleDiff(ta, lanternAngle)) < 0.3) continue;
+      if (ta > 4.2 && ta < 5.25) continue;
+      const tr = 1.24 + (i % 3) * 0.07;
+
+      const tuftGroup = new THREE.Group();
+      tuftGroup.position.set(Math.cos(ta) * tr, -0.005, Math.sin(ta) * tr);
+      tuftGroup.rotation.y = ta + 0.4;
+      const baseRotZ = (Math.sin(i * 2.1) - 0.5) * 0.06;
+      tuftGroup.rotation.z = baseRotZ;
+
+      const bladeCount = 4;
+      for (let b = 0; b < bladeCount; b++) {
+        const blade = new THREE.Mesh(bladeGeo, b % 2 === 0 ? bladeMatA : bladeMatB);
+        const ba = (b / bladeCount) * Math.PI * 2;
+        blade.position.set(Math.cos(ba) * 0.022, 0, Math.sin(ba) * 0.022);
+        blade.rotation.z = (b - 1.5) * 0.16;
+        blade.rotation.x = Math.cos(ba) * 0.14;
+        blade.scale.setScalar(0.82 + (b % 2) * 0.28);
+        tuftGroup.add(blade);
+      }
+
+      turntable.add(tuftGroup);
+      this.menuGrassTufts.push({
+        group: tuftGroup,
+        phase: i * 0.85,
+        baseRotZ,
+      });
+    }
+
+    // 3D multi-petal pastel daisies around the rim
+    const pastelPetalColors = [0xffffff, 0xfff3b0, 0xffd6e7, 0xe7d6ff];
+    const petalMats = pastelPetalColors.map(
+      (hex) => new THREE.MeshStandardMaterial({ color: hex, roughness: 0.54 })
+    );
     const centerMat = new THREE.MeshStandardMaterial({ color: 0xffca3a, roughness: 0.48 });
     const leafMat = new THREE.MeshStandardMaterial({ color: 0x3eb853, roughness: 0.72 });
     const petalGeo = new THREE.SphereGeometry(0.045, 8, 6);
     const centerGeo = new THREE.SphereGeometry(0.043, 10, 8);
     const leafGeo = new THREE.SphereGeometry(0.048, 8, 6);
 
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2 + 0.28;
-      const r = 1.2 + (i % 2) * 0.12;
+    const daisyAngles = [0.28, 1.15, 2.02, 2.86, 3.98, 5.45, 5.95];
+    for (let i = 0; i < daisyAngles.length; i++) {
+      const a = daisyAngles[i];
+      const r = 1.18 + (i % 2) * 0.12;
       const fx = Math.cos(a) * r;
       const fz = Math.sin(a) * r;
 
@@ -1321,6 +1591,7 @@ export class SceneManager {
         daisy.add(leaf);
       }
 
+      const petalMat = petalMats[i % petalMats.length];
       const petalCount = 7;
       for (let p = 0; p < petalCount; p++) {
         const pa = (p / petalCount) * Math.PI * 2;
@@ -1343,20 +1614,23 @@ export class SceneManager {
     // Cute tiny spotted storybook toadstool mushrooms tucked along the grass rim
     const stemMat = new THREE.MeshStandardMaterial({ color: 0xfff5e4, roughness: 0.74 });
     const spotMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 });
-    const capColors = [0xff5d6c, 0xff7b54, 0xff6b8b];
-    const shroomAngles = [0.82, 2.92, 5.02];
+    const capColors = [0xff5d6c, 0xff7b54, 0xff6b8b, 0xff8fab];
+    const shroomSpecs = [
+      { a: 0.82, r: 1.29, s: 1.0 },
+      { a: 2.92, r: 1.27, s: 0.86 },
+      { a: 3.3, r: 1.15, s: 0.78 },
+      { a: 5.58, r: 1.28, s: 0.96 },
+    ];
     const stemGeo = new THREE.CylinderGeometry(0.025, 0.035, 0.082, 10);
     const capGeo = new THREE.SphereGeometry(0.074, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.56);
     const spotGeo = new THREE.SphereGeometry(0.014, 6, 6);
 
-    for (let m = 0; m < shroomAngles.length; m++) {
-      const ma = shroomAngles[m];
-      const mr = 1.29;
+    for (let m = 0; m < shroomSpecs.length; m++) {
+      const ms = shroomSpecs[m];
       const shroom = new THREE.Group();
-      shroom.position.set(Math.cos(ma) * mr, 0.005, Math.sin(ma) * mr);
-      shroom.rotation.set(0.05, ma + 0.6, -0.06);
-      const sc = m === 1 ? 0.86 : 1.0;
-      shroom.scale.setScalar(sc);
+      shroom.position.set(Math.cos(ms.a) * ms.r, 0.005, Math.sin(ms.a) * ms.r);
+      shroom.rotation.set(0.05, ms.a + 0.6, -0.06);
+      shroom.scale.setScalar(ms.s);
 
       const stem = new THREE.Mesh(stemGeo, stemMat);
       stem.position.y = 0.04;
@@ -1414,12 +1688,12 @@ export class SceneManager {
       this.menuClouds.push(cg);
     }
 
-    // Subtle floating sunlit sparkle motes around the menu pedestal
-    const moteCount = 30;
+    // Gentle floating golden pollen motes around the menu pedestal
+    const moteCount = 36;
     const motePos = new Float32Array(moteCount * 3);
     for (let i = 0; i < moteCount; i++) {
       const angle = Math.random() * Math.PI * 2;
-      const rad = 0.55 + Math.random() * 1.55;
+      const rad = 0.55 + Math.random() * 1.65;
       motePos[i * 3] = Math.cos(angle) * rad;
       motePos[i * 3 + 1] = -0.3 + Math.random() * 2.5;
       motePos[i * 3 + 2] = Math.sin(angle) * rad;
@@ -1427,10 +1701,12 @@ export class SceneManager {
     const moteGeo = new THREE.BufferGeometry();
     moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
     const moteMat = new THREE.PointsMaterial({
-      color: 0xfff7c2,
-      size: 0.06,
+      color: 0xffe47a,
+      map: this.getSoftParticleTexture(),
+      size: 0.11,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.82,
+      blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
     const motes = new THREE.Points(moteGeo, moteMat);
@@ -1533,8 +1809,15 @@ export class SceneManager {
     this.camera.lookAt(x, 1.35, 0);
   }
 
-  private applyLightingForMode(mode: SceneMode): void {
+  private applyLightingForMode(mode: SceneMode, map?: MapId): void {
     if (mode === 'menu' || mode === 'podium') {
+      this.renderer.toneMappingExposure = 1.08;
+      this.hemiLight.color.setHex(0xb6ecff);
+      this.hemiLight.groundColor.setHex(0xffdca8);
+      this.sunLight.color.setHex(0xfff6e6);
+      this.rimLight.color.setHex(0xffe2c6);
+      this.fillLight.color.setHex(0xdbeeff);
+
       this.sunLight.intensity = 2.12;
       this.hemiLight.intensity = 1.02;
       this.rimLight.intensity = 1.18;
@@ -1551,11 +1834,61 @@ export class SceneManager {
         this.scene.fog.far = 98;
       }
     } else {
-      this.sunLight.intensity = 2.05;
-      this.hemiLight.intensity = 0.96;
-      this.rimLight.intensity = 0.68;
-      this.fillLight.intensity = 0.34;
+      this.renderer.toneMappingExposure = 1.06;
       this.sunLight.position.set(18, 28, 18);
+      if (map === 'volcano') {
+        this.hemiLight.color.setHex(0xff9a62);
+        this.hemiLight.groundColor.setHex(0xff4500);
+        this.hemiLight.intensity = 1.08;
+        this.sunLight.color.setHex(0xffb478);
+        this.sunLight.intensity = 1.92;
+        this.rimLight.color.setHex(0xff6b24);
+        this.rimLight.intensity = 1.02;
+        this.fillLight.color.setHex(0xc45638);
+        this.fillLight.intensity = 0.42;
+      } else if (map === 'train') {
+        this.hemiLight.color.setHex(0xffcda3);
+        this.hemiLight.groundColor.setHex(0x8c4732);
+        this.hemiLight.intensity = 0.98;
+        this.sunLight.color.setHex(0xffd7a3);
+        this.sunLight.intensity = 2.24;
+        this.sunLight.position.set(20, 22, 16);
+        this.rimLight.color.setHex(0xff9a62);
+        this.rimLight.intensity = 0.9;
+        this.fillLight.color.setHex(0xffdfc2);
+        this.fillLight.intensity = 0.38;
+      } else if (map === 'skywing') {
+        this.hemiLight.color.setHex(0xc4e2ff);
+        this.hemiLight.groundColor.setHex(0xffcba4);
+        this.hemiLight.intensity = 1.0;
+        this.sunLight.color.setHex(0xffe6c2);
+        this.sunLight.intensity = 2.15;
+        this.rimLight.color.setHex(0xffcaa0);
+        this.rimLight.intensity = 0.84;
+        this.fillLight.color.setHex(0xdfefff);
+        this.fillLight.intensity = 0.38;
+      } else if (map === 'iceberg') {
+        this.hemiLight.color.setHex(0xbfe7ff);
+        this.hemiLight.groundColor.setHex(0x7aa7cf);
+        this.hemiLight.intensity = 1.02;
+        this.sunLight.color.setHex(0xf4faff);
+        this.sunLight.intensity = 2.02;
+        this.rimLight.color.setHex(0x9be7ff);
+        this.rimLight.intensity = 0.78;
+        this.fillLight.color.setHex(0xd8f3ff);
+        this.fillLight.intensity = 0.42;
+      } else {
+        this.hemiLight.color.setHex(0xb6ecff);
+        this.hemiLight.groundColor.setHex(0x4b87a8);
+        this.hemiLight.intensity = 0.98;
+        this.sunLight.color.setHex(0xfff6e6);
+        this.sunLight.intensity = 2.08;
+        this.rimLight.color.setHex(0xc8f0ff);
+        this.rimLight.intensity = 0.72;
+        this.fillLight.color.setHex(0xdbeeff);
+        this.fillLight.intensity = 0.38;
+      }
+
       this.sunLight.shadow.camera.left = -22;
       this.sunLight.shadow.camera.right = 22;
       this.sunLight.shadow.camera.top = 22;
@@ -1597,9 +1930,13 @@ export class SceneManager {
     this.menuGroup.clear();
     this.menuTurntable = null;
     this.menuClouds = [];
+    this.menuGrassTufts = [];
+    this.menuLanternLight = null;
+    this.menuLanternCoreMat = null;
   }
 
   private clearMatchState(): void {
+    this.clearWeatherState();
     this.arenaRenderer.clear();
     for (const rig of this.fighterRigs.values()) {
       this.matchGroup.remove(rig.root);
@@ -1635,5 +1972,515 @@ export class SceneManager {
     this.podiumEntries = [];
     disposeHierarchy(this.podiumGroup);
     this.podiumGroup.clear();
+  }
+
+  private getSoftParticleTexture(): THREE.CanvasTexture {
+    if (this.softParticleTexture) return this.softParticleTexture;
+    const canvas = document.createElement('canvas');
+    canvas.width = 64;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d')!;
+    const grad = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+    grad.addColorStop(0, 'rgba(255,255,255,1)');
+    grad.addColorStop(0.45, 'rgba(255,255,255,0.7)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 64, 64);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    this.softParticleTexture = tex;
+    return tex;
+  }
+
+  private clearWeatherState(): void {
+    this.weatherGroup.traverse((obj) => {
+      if (obj instanceof THREE.Points || obj instanceof THREE.LineSegments || obj instanceof THREE.Mesh) {
+        obj.geometry.dispose();
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const mat of mats) mat.dispose();
+      }
+    });
+    this.weatherGroup.clear();
+    this.weatherPrimaryPoints = null;
+    this.weatherSecondaryPoints = null;
+    this.weatherLines = null;
+    this.weatherPrimarySeeds = null;
+    this.weatherSecondarySeeds = null;
+    this.weatherLineSeeds = null;
+    this.weatherRainStrength = 0;
+  }
+
+  private buildWeatherForMap(map: MapId): void {
+    this.clearWeatherState();
+    this.weatherGroup.visible = this.graphicsQuality === 'high';
+    const softTex = this.getSoftParticleTexture();
+
+    if (map === 'submarine') {
+      // Drifting ocean spray mist
+      const mistCount = 80;
+      const mistPos = new Float32Array(mistCount * 3);
+      const mistSeeds = new Float32Array(mistCount);
+      for (let i = 0; i < mistCount; i++) {
+        mistPos[i * 3] = (Math.random() - 0.5) * 34;
+        mistPos[i * 3 + 1] = -0.3 + Math.random() * 5.2;
+        mistPos[i * 3 + 2] = (Math.random() - 0.5) * 20;
+        mistSeeds[i] = Math.random() * Math.PI * 2;
+      }
+      const mistGeo = new THREE.BufferGeometry();
+      mistGeo.setAttribute('position', new THREE.BufferAttribute(mistPos, 3));
+      const mistMat = new THREE.PointsMaterial({
+        color: 0xe6fbff,
+        map: softTex,
+        size: 0.42,
+        transparent: true,
+        opacity: 0.36,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      this.weatherPrimaryPoints = new THREE.Points(mistGeo, mistMat);
+      this.weatherPrimarySeeds = mistSeeds;
+      this.weatherGroup.add(this.weatherPrimaryPoints);
+
+      // Wind-slanted storm rain streaks (activates smoothly as tide rises)
+      const rainCount = 140;
+      const rainPos = new Float32Array(rainCount * 6);
+      const rainSeeds = new Float32Array(rainCount);
+      for (let i = 0; i < rainCount; i++) {
+        const x = (Math.random() - 0.5) * 36;
+        const y = -1 + Math.random() * 15;
+        const z = (Math.random() - 0.5) * 24;
+        rainPos[i * 6] = x;
+        rainPos[i * 6 + 1] = y;
+        rainPos[i * 6 + 2] = z;
+        rainPos[i * 6 + 3] = x + 0.24;
+        rainPos[i * 6 + 4] = y + 0.85;
+        rainPos[i * 6 + 5] = z + 0.08;
+        rainSeeds[i] = 0.8 + Math.random() * 0.45;
+      }
+      const rainGeo = new THREE.BufferGeometry();
+      rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
+      const rainMat = new THREE.LineBasicMaterial({
+        color: 0xc2ecff,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      this.weatherLines = new THREE.LineSegments(rainGeo, rainMat);
+      this.weatherLines.visible = false;
+      this.weatherLineSeeds = rainSeeds;
+      this.weatherGroup.add(this.weatherLines);
+    } else if (map === 'iceberg') {
+      // 2-speed sparkling arctic snow + icy shimmer motes
+      const slowCount = 130;
+      const slowPos = new Float32Array(slowCount * 3);
+      const slowSeeds = new Float32Array(slowCount);
+      for (let i = 0; i < slowCount; i++) {
+        slowPos[i * 3] = (Math.random() - 0.5) * 36;
+        slowPos[i * 3 + 1] = -1.5 + Math.random() * 14;
+        slowPos[i * 3 + 2] = (Math.random() - 0.5) * 28;
+        slowSeeds[i] = Math.random() * Math.PI * 2;
+      }
+      const slowGeo = new THREE.BufferGeometry();
+      slowGeo.setAttribute('position', new THREE.BufferAttribute(slowPos, 3));
+      const slowMat = new THREE.PointsMaterial({
+        color: 0xffffff,
+        map: softTex,
+        size: 0.25,
+        transparent: true,
+        opacity: 0.86,
+        depthWrite: false,
+      });
+      this.weatherPrimaryPoints = new THREE.Points(slowGeo, slowMat);
+      this.weatherPrimarySeeds = slowSeeds;
+      this.weatherGroup.add(this.weatherPrimaryPoints);
+
+      const shimmerCount = 135;
+      const shimmerPos = new Float32Array(shimmerCount * 3);
+      const shimmerSeeds = new Float32Array(shimmerCount);
+      for (let i = 0; i < shimmerCount; i++) {
+        shimmerPos[i * 3] = (Math.random() - 0.5) * 34;
+        shimmerPos[i * 3 + 1] = -1.0 + Math.random() * 13;
+        shimmerPos[i * 3 + 2] = (Math.random() - 0.5) * 26;
+        shimmerSeeds[i] = Math.random() * Math.PI * 2;
+      }
+      const shimmerGeo = new THREE.BufferGeometry();
+      shimmerGeo.setAttribute('position', new THREE.BufferAttribute(shimmerPos, 3));
+      const shimmerMat = new THREE.PointsMaterial({
+        color: 0xbef5ff,
+        map: softTex,
+        size: 0.16,
+        transparent: true,
+        opacity: 0.78,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      this.weatherSecondaryPoints = new THREE.Points(shimmerGeo, shimmerMat);
+      this.weatherSecondarySeeds = shimmerSeeds;
+      this.weatherGroup.add(this.weatherSecondaryPoints);
+    } else if (map === 'skywing') {
+      // High-altitude cloud wisps + rapid wind-gust streaks
+      const wispCount = 64;
+      const wispPos = new Float32Array(wispCount * 3);
+      const wispSeeds = new Float32Array(wispCount);
+      for (let i = 0; i < wispCount; i++) {
+        wispPos[i * 3] = (Math.random() - 0.5) * 44;
+        wispPos[i * 3 + 1] = -2.0 + Math.random() * 11;
+        wispPos[i * 3 + 2] = (Math.random() - 0.5) * 30;
+        wispSeeds[i] = 0.7 + Math.random() * 0.6;
+      }
+      const wispGeo = new THREE.BufferGeometry();
+      wispGeo.setAttribute('position', new THREE.BufferAttribute(wispPos, 3));
+      const wispMat = new THREE.PointsMaterial({
+        color: 0xfff8f0,
+        map: softTex,
+        size: 1.45,
+        transparent: true,
+        opacity: 0.24,
+        depthWrite: false,
+      });
+      this.weatherPrimaryPoints = new THREE.Points(wispGeo, wispMat);
+      this.weatherPrimarySeeds = wispSeeds;
+      this.weatherGroup.add(this.weatherPrimaryPoints);
+
+      const gustCount = 95;
+      const gustPos = new Float32Array(gustCount * 6);
+      const gustSeeds = new Float32Array(gustCount);
+      for (let i = 0; i < gustCount; i++) {
+        const x = (Math.random() - 0.5) * 44;
+        const y = -1.2 + Math.random() * 10;
+        const z = (Math.random() - 0.5) * 28;
+        gustPos[i * 6] = x;
+        gustPos[i * 6 + 1] = y;
+        gustPos[i * 6 + 2] = z;
+        gustPos[i * 6 + 3] = x + 1.45;
+        gustPos[i * 6 + 4] = y;
+        gustPos[i * 6 + 5] = z;
+        gustSeeds[i] = 0.75 + Math.random() * 0.65;
+      }
+      const gustGeo = new THREE.BufferGeometry();
+      gustGeo.setAttribute('position', new THREE.BufferAttribute(gustPos, 3));
+      const gustMat = new THREE.LineBasicMaterial({
+        color: 0xebf8ff,
+        transparent: true,
+        opacity: 0.36,
+        depthWrite: false,
+      });
+      this.weatherLines = new THREE.LineSegments(gustGeo, gustMat);
+      this.weatherLineSeeds = gustSeeds;
+      this.weatherGroup.add(this.weatherLines);
+    } else if (map === 'train') {
+      // Speeding golden canyon dust motes + glowing orange train cinders streaming -X
+      const dustCount = 110;
+      const dustPos = new Float32Array(dustCount * 3);
+      const dustSeeds = new Float32Array(dustCount);
+      for (let i = 0; i < dustCount; i++) {
+        dustPos[i * 3] = (Math.random() - 0.5) * 40;
+        dustPos[i * 3 + 1] = -0.8 + Math.random() * 8.5;
+        dustPos[i * 3 + 2] = (Math.random() - 0.5) * 22;
+        dustSeeds[i] = 0.8 + Math.random() * 0.5;
+      }
+      const dustGeo = new THREE.BufferGeometry();
+      dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
+      const dustMat = new THREE.PointsMaterial({
+        color: 0xffd59e,
+        map: softTex,
+        size: 0.24,
+        transparent: true,
+        opacity: 0.52,
+        depthWrite: false,
+      });
+      this.weatherPrimaryPoints = new THREE.Points(dustGeo, dustMat);
+      this.weatherPrimarySeeds = dustSeeds;
+      this.weatherGroup.add(this.weatherPrimaryPoints);
+
+      const cinderCount = 85;
+      const cinderPos = new Float32Array(cinderCount * 3);
+      const cinderCol = new Float32Array(cinderCount * 3);
+      const cinderSeeds = new Float32Array(cinderCount);
+      const cA = new THREE.Color(0xff7b00);
+      const cB = new THREE.Color(0xffd166);
+      for (let i = 0; i < cinderCount; i++) {
+        cinderPos[i * 3] = -18 + Math.random() * 34;
+        cinderPos[i * 3 + 1] = 0.4 + Math.random() * 5.2;
+        cinderPos[i * 3 + 2] = (Math.random() - 0.5) * 10;
+        cinderSeeds[i] = Math.random() * Math.PI * 2;
+        const c = i % 2 === 0 ? cA : cB;
+        cinderCol[i * 3] = c.r;
+        cinderCol[i * 3 + 1] = c.g;
+        cinderCol[i * 3 + 2] = c.b;
+      }
+      const cinderGeo = new THREE.BufferGeometry();
+      cinderGeo.setAttribute('position', new THREE.BufferAttribute(cinderPos, 3));
+      cinderGeo.setAttribute('color', new THREE.BufferAttribute(cinderCol, 3));
+      const cinderMat = new THREE.PointsMaterial({
+        vertexColors: true,
+        map: softTex,
+        size: 0.2,
+        transparent: true,
+        opacity: 0.92,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      this.weatherSecondaryPoints = new THREE.Points(cinderGeo, cinderMat);
+      this.weatherSecondarySeeds = cinderSeeds;
+      this.weatherGroup.add(this.weatherSecondaryPoints);
+    } else if (map === 'volcano') {
+      // Rising glowing incandescent lava embers (#ff7b00 / #ffea00) + drifting dark volcanic ash
+      const emberCount = 125;
+      const emberPos = new Float32Array(emberCount * 3);
+      const emberCol = new Float32Array(emberCount * 3);
+      const emberSeeds = new Float32Array(emberCount);
+      const cOrange = new THREE.Color(0xff7b00);
+      const cGold = new THREE.Color(0xffea00);
+      for (let i = 0; i < emberCount; i++) {
+        emberPos[i * 3] = (Math.random() - 0.5) * 34;
+        emberPos[i * 3 + 1] = -2.2 + Math.random() * 14;
+        emberPos[i * 3 + 2] = (Math.random() - 0.5) * 30;
+        emberSeeds[i] = Math.random() * Math.PI * 2;
+        const col = i % 3 === 0 ? cGold : cOrange;
+        emberCol[i * 3] = col.r;
+        emberCol[i * 3 + 1] = col.g;
+        emberCol[i * 3 + 2] = col.b;
+      }
+      const emberGeo = new THREE.BufferGeometry();
+      emberGeo.setAttribute('position', new THREE.BufferAttribute(emberPos, 3));
+      emberGeo.setAttribute('color', new THREE.BufferAttribute(emberCol, 3));
+      const emberMat = new THREE.PointsMaterial({
+        vertexColors: true,
+        map: softTex,
+        size: 0.22,
+        transparent: true,
+        opacity: 0.95,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      this.weatherPrimaryPoints = new THREE.Points(emberGeo, emberMat);
+      this.weatherPrimarySeeds = emberSeeds;
+      this.weatherGroup.add(this.weatherPrimaryPoints);
+
+      const ashCount = 90;
+      const ashPos = new Float32Array(ashCount * 3);
+      const ashSeeds = new Float32Array(ashCount);
+      for (let i = 0; i < ashCount; i++) {
+        ashPos[i * 3] = (Math.random() - 0.5) * 36;
+        ashPos[i * 3 + 1] = -1.0 + Math.random() * 13;
+        ashPos[i * 3 + 2] = (Math.random() - 0.5) * 32;
+        ashSeeds[i] = Math.random() * Math.PI * 2;
+      }
+      const ashGeo = new THREE.BufferGeometry();
+      ashGeo.setAttribute('position', new THREE.BufferAttribute(ashPos, 3));
+      const ashMat = new THREE.PointsMaterial({
+        color: 0x2c2226,
+        map: softTex,
+        size: 0.22,
+        transparent: true,
+        opacity: 0.68,
+        depthWrite: false,
+      });
+      this.weatherSecondaryPoints = new THREE.Points(ashGeo, ashMat);
+      this.weatherSecondarySeeds = ashSeeds;
+      this.weatherGroup.add(this.weatherSecondaryPoints);
+    }
+  }
+
+  private updateWeather(dt: number): void {
+    if (this.graphicsQuality === 'smooth') return;
+    const map = this.currentMap;
+    const t = this.elapsedTime;
+
+    if (map === 'submarine') {
+      if (this.weatherPrimaryPoints && this.weatherPrimarySeeds) {
+        const pos = this.weatherPrimaryPoints.geometry.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < pos.count; i++) {
+          const seed = this.weatherPrimarySeeds[i];
+          let x = pos.getX(i) + dt * (1.8 + Math.sin(seed) * 0.6);
+          let y = pos.getY(i) + Math.sin(t * 1.4 + seed) * dt * 0.35;
+          const z = pos.getZ(i) + Math.cos(t * 1.1 + seed) * dt * 0.4;
+          if (x > 17) x = -17;
+          if (y < -0.4 || y > 5.0) y = 0.3 + (seed / (Math.PI * 2)) * 3.5;
+          pos.setXYZ(i, x, y, z);
+        }
+        pos.needsUpdate = true;
+      }
+
+      const hazard = this.latestHazard?.map === 'submarine' ? this.latestHazard : null;
+      const targetRain = hazard
+        ? THREE.MathUtils.clamp((hazard.waterLevel + 0.9) / 1.6 + (hazard.rising ? 0.35 : 0), 0, 1)
+        : 0;
+      this.weatherRainStrength += (targetRain - this.weatherRainStrength) * Math.min(1, dt * 2.5);
+
+      if (this.weatherLines && this.weatherLineSeeds) {
+        const active = this.weatherRainStrength > 0.03;
+        this.weatherLines.visible = active;
+        if (active) {
+          const rainMat = this.weatherLines.material as THREE.LineBasicMaterial;
+          rainMat.opacity = this.weatherRainStrength * 0.48;
+          const pos = this.weatherLines.geometry.attributes.position as THREE.BufferAttribute;
+          const spd = 22 + this.weatherRainStrength * 10;
+          for (let i = 0; i < this.weatherLineSeeds.length; i++) {
+            const mult = this.weatherLineSeeds[i];
+            let x = pos.getX(i * 2) - dt * 6.5 * mult;
+            let y = pos.getY(i * 2) - dt * spd * mult;
+            let z = pos.getZ(i * 2) - dt * 2.0 * mult;
+            if (y < -1.5) {
+              x = (Math.random() - 0.5) * 36;
+              y = 12 + Math.random() * 4;
+              z = (Math.random() - 0.5) * 24;
+            }
+            pos.setXYZ(i * 2, x, y, z);
+            pos.setXYZ(i * 2 + 1, x + 0.24, y + 0.85, z + 0.08);
+          }
+          pos.needsUpdate = true;
+        }
+      }
+    } else if (map === 'iceberg') {
+      if (this.weatherPrimaryPoints && this.weatherPrimarySeeds) {
+        const pos = this.weatherPrimaryPoints.geometry.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < pos.count; i++) {
+          const seed = this.weatherPrimarySeeds[i];
+          let x = pos.getX(i) + (Math.sin(t * 0.9 + seed) * 0.8 - 0.45) * dt;
+          let y = pos.getY(i) - (1.9 + (seed % 1.1)) * dt;
+          let z = pos.getZ(i) + Math.cos(t * 0.8 + seed) * 0.55 * dt;
+          if (y < -1.5) {
+            y = 12.5;
+            x = (Math.random() - 0.5) * 36;
+            z = (Math.random() - 0.5) * 28;
+          }
+          pos.setXYZ(i, x, y, z);
+        }
+        pos.needsUpdate = true;
+      }
+
+      if (this.weatherSecondaryPoints && this.weatherSecondarySeeds) {
+        const pos = this.weatherSecondaryPoints.geometry.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < pos.count; i++) {
+          const seed = this.weatherSecondarySeeds[i];
+          let x = pos.getX(i) - (1.6 + Math.sin(t * 1.4 + seed) * 0.5) * dt;
+          let y = pos.getY(i) - (3.6 + (seed % 1.4)) * dt;
+          const z = pos.getZ(i) + Math.sin(t * 1.7 + seed) * 0.4 * dt;
+          if (y < -1.5) {
+            y = 12.0;
+            x = (Math.random() - 0.5) * 34;
+          }
+          pos.setXYZ(i, x, y, z);
+        }
+        pos.needsUpdate = true;
+        const mat = this.weatherSecondaryPoints.material as THREE.PointsMaterial;
+        mat.opacity = 0.62 + Math.sin(t * 4.5) * 0.16;
+      }
+    } else if (map === 'skywing') {
+      const hazard = this.latestHazard?.map === 'skywing' ? this.latestHazard : null;
+      const windBoost = hazard ? Math.abs(hazard.windStrength) : 0.4;
+      const windDirZ = hazard ? hazard.windZ : 0;
+
+      if (this.weatherPrimaryPoints && this.weatherPrimarySeeds) {
+        const pos = this.weatherPrimaryPoints.geometry.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < pos.count; i++) {
+          const mult = this.weatherPrimarySeeds[i];
+          let x = pos.getX(i) - (16 + windBoost * 8) * mult * dt;
+          const y = pos.getY(i) + Math.sin(t * 1.2 + i) * 0.25 * dt;
+          let z = pos.getZ(i) + windDirZ * 2.5 * dt;
+          if (x < -22) {
+            x = 22;
+          }
+          if (z > 16) z = -16;
+          else if (z < -16) z = 16;
+          pos.setXYZ(i, x, y, z);
+        }
+        pos.needsUpdate = true;
+      }
+
+      if (this.weatherLines && this.weatherLineSeeds) {
+        const pos = this.weatherLines.geometry.attributes.position as THREE.BufferAttribute;
+        const gustSpeed = 28 + windBoost * 16;
+        const streakLen = 1.35 + windBoost * 1.1;
+        for (let i = 0; i < this.weatherLineSeeds.length; i++) {
+          const mult = this.weatherLineSeeds[i];
+          let x = pos.getX(i * 2) - gustSpeed * mult * dt;
+          let y = pos.getY(i * 2);
+          let z = pos.getZ(i * 2) + windDirZ * 4.0 * dt;
+          if (z > 15) z = -15;
+          else if (z < -15) z = 15;
+          if (x < -22) {
+            x = 22;
+            y = -1.2 + Math.random() * 10;
+            z = (Math.random() - 0.5) * 28;
+          }
+          pos.setXYZ(i * 2, x, y, z);
+          pos.setXYZ(i * 2 + 1, x + streakLen, y, z - windDirZ * 0.22);
+        }
+        pos.needsUpdate = true;
+      }
+    } else if (map === 'train') {
+      const hazard = this.latestHazard?.map === 'train' ? this.latestHazard : null;
+      const speed = hazard ? Math.max(18, hazard.speed) : 28;
+
+      if (this.weatherPrimaryPoints && this.weatherPrimarySeeds) {
+        const pos = this.weatherPrimaryPoints.geometry.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < pos.count; i++) {
+          const mult = this.weatherPrimarySeeds[i];
+          let x = pos.getX(i) - speed * 0.88 * mult * dt;
+          let y = pos.getY(i) + Math.sin(t * 3.5 + i) * 0.65 * dt;
+          const z = pos.getZ(i) + Math.cos(t * 2.2 + i) * 0.45 * dt;
+          if (x < -20) {
+            x = 20;
+            y = -0.8 + Math.random() * 8.5;
+          }
+          pos.setXYZ(i, x, y, z);
+        }
+        pos.needsUpdate = true;
+      }
+
+      if (this.weatherSecondaryPoints && this.weatherSecondarySeeds) {
+        const pos = this.weatherSecondaryPoints.geometry.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < pos.count; i++) {
+          const seed = this.weatherSecondarySeeds[i];
+          let x = pos.getX(i) - (speed * 1.04 + (seed % 4)) * dt;
+          let y = pos.getY(i) + (0.85 + Math.sin(t * 6.0 + seed) * 1.1) * dt;
+          let z = pos.getZ(i) + Math.cos(t * 5.0 + seed) * 0.85 * dt;
+          if (x < -19 || y > 7.5) {
+            x = 12 + Math.random() * 6;
+            y = 0.5 + Math.random() * 2.4;
+            z = (Math.random() - 0.5) * 7.5;
+          }
+          pos.setXYZ(i, x, y, z);
+        }
+        pos.needsUpdate = true;
+      }
+    } else if (map === 'volcano') {
+      if (this.weatherPrimaryPoints && this.weatherPrimarySeeds) {
+        const pos = this.weatherPrimaryPoints.geometry.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < pos.count; i++) {
+          const seed = this.weatherPrimarySeeds[i];
+          let x = pos.getX(i) + Math.sin(t * 2.2 + seed) * 1.1 * dt;
+          let y = pos.getY(i) + (2.5 + (seed % 2.4)) * dt;
+          let z = pos.getZ(i) + Math.cos(t * 1.9 + seed) * 1.1 * dt;
+          if (y > 12.2) {
+            y = -2.4;
+            x = (Math.random() - 0.5) * 32;
+            z = (Math.random() - 0.5) * 28;
+          }
+          pos.setXYZ(i, x, y, z);
+        }
+        pos.needsUpdate = true;
+      }
+
+      if (this.weatherSecondaryPoints && this.weatherSecondarySeeds) {
+        const pos = this.weatherSecondaryPoints.geometry.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < pos.count; i++) {
+          const seed = this.weatherSecondarySeeds[i];
+          let x = pos.getX(i) + Math.sin(t * 0.9 + seed) * 1.4 * dt;
+          let y = pos.getY(i) - (0.35 + (seed % 0.4)) * dt;
+          let z = pos.getZ(i) + Math.cos(t * 0.8 + seed) * 1.2 * dt;
+          if (y < -1.8) {
+            y = 11.5;
+            x = (Math.random() - 0.5) * 36;
+            z = (Math.random() - 0.5) * 32;
+          }
+          pos.setXYZ(i, x, y, z);
+        }
+        pos.needsUpdate = true;
+      }
+    }
   }
 }

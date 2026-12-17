@@ -121,6 +121,68 @@ export class SoundManager {
         this.formantNote(ctx, t + 0.04, 'sawtooth', 170, 210, 130, 520, 0.18, 0.24);
         break;
       }
+      case 'shiba': {
+        // Cheeky crisp double bark-yip ("arf! yip!")
+        this.formantNote(ctx, t, 'triangle', 460, 740, 520, 1750, 0.085, 0.28);
+        this.formantNote(ctx, t + 0.1, 'triangle', 540, 880, 620, 2000, 0.095, 0.27);
+        break;
+      }
+      case 'fox': {
+        // Sly high playful trill-yip
+        this.tonePitchCurve(
+          ctx,
+          t,
+          'triangle',
+          [
+            [0, 680],
+            [0.04, 1180],
+            [0.11, 860],
+            [0.18, 1290],
+          ],
+          0.2,
+          0.23
+        );
+        this.noiseBurst(ctx, t + 0.02, 0.05, 2600, 'bandpass', 0.08);
+        break;
+      }
+      case 'penguin': {
+        // Bouncy "noot-noot!" whistle-chirp
+        this.tone(ctx, t, 'triangle', 760, 1340, 0.09, 0.22);
+        this.tonePitchCurve(
+          ctx,
+          t + 0.105,
+          'triangle',
+          [
+            [0, 1280],
+            [0.05, 920],
+            [0.13, 1460],
+          ],
+          0.14,
+          0.22
+        );
+        break;
+      }
+      case 'pig': {
+        // Goofy double snort-oink
+        this.noiseBurst(ctx, t, 0.045, 720, 'bandpass', 0.2, 1100);
+        this.formantNote(ctx, t + 0.03, 'sawtooth', 195, 290, 240, 680, 0.11, 0.25);
+        this.formantNote(ctx, t + 0.155, 'sawtooth', 225, 340, 260, 760, 0.1, 0.23);
+        break;
+      }
+      case 'otter': {
+        // Bubbly ascending triple chirp
+        this.tone(ctx, t, 'sine', 820, 1260, 0.055, 0.19);
+        this.tone(ctx, t + 0.065, 'sine', 960, 1520, 0.055, 0.2);
+        this.tone(ctx, t + 0.13, 'sine', 1120, 1740, 0.075, 0.18);
+        break;
+      }
+      case 'dino': {
+        // Cute mini-T-Rex cheeky growl + tail chirp
+        this.formantNote(ctx, t, 'sawtooth', 145, 210, 110, 560, 0.21, 0.26);
+        this.noiseBurst(ctx, t + 0.02, 0.12, 950, 'bandpass', 0.14, 480);
+        this.tone(ctx, t + 0.15, 'triangle', 320, 520, 0.08, 0.15);
+        break;
+      }
     }
   }
 

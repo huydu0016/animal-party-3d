@@ -1,6 +1,18 @@
-export type AnimalId = 'corgi' | 'cat' | 'duck' | 'panda' | 'bunny' | 'croc';
+export type AnimalId =
+  | 'corgi'
+  | 'cat'
+  | 'duck'
+  | 'panda'
+  | 'bunny'
+  | 'croc'
+  | 'shiba'
+  | 'fox'
+  | 'penguin'
+  | 'pig'
+  | 'otter'
+  | 'dino';
 
-export type MapId = 'submarine' | 'iceberg' | 'skywing';
+export type MapId = 'submarine' | 'iceberg' | 'skywing' | 'train' | 'volcano';
 
 export type MapChoice = MapId | 'random';
 
@@ -179,6 +191,26 @@ export type HazardSnapshot =
       windZ: number;
       windStrength: number;
       planeTiltZ: number;
+      warning: string | null;
+    }
+  | {
+      map: 'train';
+      speed: number;
+      swayX: number;
+      tunnelX: number;
+      tunnelActive: boolean;
+      warning: string | null;
+    }
+  | {
+      map: 'volcano';
+      lavaLevel: number;
+      geysers: Array<{
+        id: number;
+        x: number;
+        z: number;
+        state: 'idle' | 'warning' | 'erupting';
+        timer: number;
+      }>;
       warning: string | null;
     };
 

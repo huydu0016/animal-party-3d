@@ -1330,15 +1330,20 @@ export class UIManager {
         (botDifficulty) => this.callbacks.onLobbyUpdateSettings({ botDifficulty })
       );
 
+      const botWrap = document.createElement('div');
+      botWrap.append(botLabel, botPills);
+      const crownWrap = document.createElement('div');
+      crownWrap.append(crownLabel, crownPills);
+      const botCrownRow = document.createElement('div');
+      botCrownRow.className = 'ap-solo-grid';
+      botCrownRow.append(botWrap, crownWrap);
+
       settingsBox.append(
         mapLabel,
         mapPills,
-        botLabel,
-        botPills,
+        botCrownRow,
         lobbyDiffLabel,
-        lobbyDiffPills,
-        crownLabel,
-        crownPills
+        lobbyDiffPills
       );
     } else {
       const mapName =

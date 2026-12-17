@@ -1,7 +1,14 @@
 import * as THREE from 'three';
-import type { GameEvent } from '../../shared/types';
+import type { GameEvent, MapId } from '../../shared/types';
 
 export type SwingArcStyle = 'bat' | 'pan' | 'mallet' | 'haymaker';
+
+interface ActorPoseHint {
+  x: number;
+  y: number;
+  z: number;
+  facing?: number;
+}
 
 interface ParticleItem {
   mesh: THREE.Mesh;
@@ -10,9 +17,35 @@ interface ParticleItem {
   rotSpeed: THREE.Vector3;
   life: number;
   maxLife: number;
+  delay: number;
   gravity: number;
+  drag: number;
   startScale: number;
   endScale: number;
+  baseOpacity: number;
+  alignToVel: boolean;
+  spiralSpeed: number;
+  spiralAngle: number;
+  spiralRadius: number;
+  spiralGrow: number;
+  spiralCx: number;
+  spiralCz: number;
+  active: boolean;
+}
+
+interface FireballItem {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  vel: THREE.Vector3;
+  life: number;
+  maxLife: number;
+  delay: number;
+  startScale: number;
+  endScale: number;
+  baseOpacity: number;
+  colorStart: THREE.Color;
+  colorMid: THREE.Color;
+  colorEnd: THREE.Color;
   active: boolean;
 }
 
@@ -21,14 +54,20 @@ interface RingItem {
   mat: THREE.MeshBasicMaterial;
   life: number;
   maxLife: number;
+  delay: number;
   startScale: number;
   endScale: number;
+  baseOpacity: number;
+  riseSpeed: number;
   active: boolean;
 }
 
 interface SwingArcItem {
-  mesh: THREE.Mesh;
-  mat: THREE.MeshBasicMaterial;
+  group: THREE.Group;
+  outerMesh: THREE.Mesh;
+  outerMat: THREE.MeshBasicMaterial;
+  coreMesh: THREE.Mesh;
+  coreMat: THREE.MeshBasicMaterial;
   style: SwingArcStyle;
   baseYaw: number;
   life: number;
@@ -43,6 +82,7 @@ interface FinisherStarItem {
   rotSpeed: THREE.Vector3;
   life: number;
   maxLife: number;
+  startScale: number;
   active: boolean;
 }
 
@@ -60,10 +100,20 @@ interface ConfettiItem {
   mesh: THREE.Mesh;
   vel: THREE.Vector3;
   rotVel: THREE.Vector3;
+  phase: number;
   active: boolean;
 }
 
-const CONFETTI_COLORS = [0xff595e, 0xffca3a, 0x8ac926, 0x1982c4, 0x9b5de5, 0xff7b00];
+const CONFETTI_COLORS = [
+  0xffd700,
+  0xffe66d,
+  0xffb703,
+  0xffd13b,
+  0xff595e,
+  0x4cc9f0,
+  0x9b5de5,
+  0xffffff,
+];
 
 const EMOTE_TEXT_MAP: Record<string, string> = {
   wave: '👋 HI!',
@@ -77,10 +127,65 @@ function easeOutBack(u: number): number {
   return 1 + c3 * Math.pow(u - 1, 3) + c1 * Math.pow(u - 1, 2);
 }
 
+/**
+ * Builds a curved crescent smear ribbon with smooth alpha/brightness falloff via vertex colors.
+ */
+function createCrescentArcGeometry(
+  innerR: number,
+  outerR: number,
+  startAngle: number,
+  sweepAngle: number,
+  segments: number,
+  coreBias = false
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+
+  for (let i = 0; i <= segments; i++) {
+    const u = i / segments;
+    const angle = startAngle + u * sweepAngle;
+    // Taper width toward tail (u=0) and sharp leading tip (u=1)
+    const widthProfile = Math.sin(Math.pow(u, 0.72) * Math.PI);
+    const localInner = THREE.MathUtils.lerp(outerR - 0.04, innerR, widthProfile);
+    const localOuter = outerR;
+
+    const cosA = Math.cos(angle);
+    const sinA = Math.sin(angle);
+
+    // Note: rotateX(-PI/2) + rotateY(-PI/2) maps (cos, sin) to local sweep matching original swingArc
+    positions.push(cosA * localInner, 0, -sinA * localInner);
+    positions.push(cosA * localOuter, 0, -sinA * localOuter);
+
+    const leadBright = Math.pow(u, coreBias ? 1.5 : 0.85);
+    const tailFade = Math.sin(u * Math.PI);
+    const innerLum = (coreBias ? 0.55 : 0.35) * leadBright * (0.4 + 0.6 * tailFade);
+    const outerLum = (coreBias ? 1.0 : 0.95) * (0.35 + 0.65 * leadBright);
+
+    colors.push(innerLum, innerLum, innerLum);
+    colors.push(outerLum, outerLum, outerLum);
+
+    if (i < segments) {
+      const base = i * 2;
+      indices.push(base, base + 1, base + 2);
+      indices.push(base + 1, base + 3, base + 2);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
 export class VfxManager {
   public readonly root = new THREE.Group();
 
+  private currentMap: MapId = 'submarine';
   private readonly particles: ParticleItem[] = [];
+  private readonly fireballs: FireballItem[] = [];
   private readonly rings: RingItem[] = [];
   private readonly swingArcs: SwingArcItem[] = [];
   private readonly finisherStars: FinisherStarItem[] = [];
@@ -89,13 +194,20 @@ export class VfxManager {
   private readonly textTextureCache = new Map<string, THREE.CanvasTexture>();
   private readonly popupThrottle = new Map<string, number>();
 
-  private readonly sparkGeo = new THREE.OctahedronGeometry(0.14, 0);
-  private readonly puffGeo = new THREE.SphereGeometry(0.16, 8, 8);
-  private readonly starGeo = this.createStarGeometry();
-  private readonly ringGeo = new THREE.RingGeometry(0.32, 0.5, 24);
-  private readonly swingArcGeo = new THREE.RingGeometry(0.68, 1.24, 18, 1, -Math.PI * 0.42, Math.PI * 0.84);
-  private readonly batArcGeo = new THREE.RingGeometry(0.76, 1.5, 26, 1, -Math.PI * 0.58, Math.PI * 1.16);
-  private readonly confettiGeo = new THREE.PlaneGeometry(0.18, 0.11);
+  private readonly sparkGeo = new THREE.OctahedronGeometry(0.13, 0);
+  private readonly sparkStreakGeo = new THREE.OctahedronGeometry(0.11, 0);
+  private readonly puffGeo = new THREE.SphereGeometry(0.17, 10, 8);
+  private readonly dropGeo = new THREE.SphereGeometry(0.13, 8, 8);
+  private readonly featherGeo = new THREE.PlaneGeometry(0.24, 0.11);
+  private readonly fireballGeo = new THREE.SphereGeometry(0.65, 16, 12);
+  private readonly starGeo = this.createStarGeometry(0.23, 0.088, 4);
+  private readonly ringGeo = new THREE.RingGeometry(0.32, 0.52, 28);
+  private readonly swingArcGeo = createCrescentArcGeometry(0.62, 1.28, -Math.PI * 0.44, Math.PI * 0.88, 22, false);
+  private readonly swingCoreGeo = createCrescentArcGeometry(0.96, 1.29, -Math.PI * 0.36, Math.PI * 0.78, 20, true);
+  private readonly batArcGeo = createCrescentArcGeometry(0.7, 1.54, -Math.PI * 0.62, Math.PI * 1.22, 28, false);
+  private readonly batCoreGeo = createCrescentArcGeometry(1.14, 1.55, -Math.PI * 0.52, Math.PI * 1.12, 26, true);
+  private readonly confettiGeo = new THREE.PlaneGeometry(0.19, 0.1);
+  private readonly starConfettiGeo = this.createStarGeometry(0.12, 0.052, 5);
 
   private readonly seenEventIds = new Set<string>();
   private readonly seenEventOrder: string[] = [];
@@ -104,20 +216,24 @@ export class VfxManager {
   private confettiCenter = new THREE.Vector3(0, 5.5, 0);
 
   constructor() {
+    this.sparkStreakGeo.scale(0.36, 0.36, 2.35);
+    this.dropGeo.scale(0.82, 1.35, 0.82);
     this.ringGeo.rotateX(-Math.PI / 2);
-    this.swingArcGeo.rotateX(-Math.PI / 2);
-    this.swingArcGeo.rotateY(-Math.PI / 2);
-    this.batArcGeo.rotateX(-Math.PI / 2);
-    this.batArcGeo.rotateY(-Math.PI / 2);
 
-    // Pre-allocate particle pool (200)
-    for (let i = 0; i < 200; i++) {
+    this.swingArcGeo.rotateY(-Math.PI / 2);
+    this.swingCoreGeo.rotateY(-Math.PI / 2);
+    this.batArcGeo.rotateY(-Math.PI / 2);
+    this.batCoreGeo.rotateY(-Math.PI / 2);
+
+    // Pre-allocate particle pool (280)
+    for (let i = 0; i < 280; i++) {
       const mat = new THREE.MeshBasicMaterial({
         color: 0xffffff,
         transparent: true,
         opacity: 1,
+        side: THREE.DoubleSide,
       });
-      const mesh = new THREE.Mesh(i % 3 === 0 ? this.sparkGeo : this.puffGeo, mat);
+      const mesh = new THREE.Mesh(this.sparkGeo, mat);
       mesh.visible = false;
       this.root.add(mesh);
       this.particles.push({
@@ -127,15 +243,53 @@ export class VfxManager {
         rotSpeed: new THREE.Vector3(),
         life: 0,
         maxLife: 0.5,
+        delay: 0,
         gravity: -16,
+        drag: 0,
         startScale: 1,
         endScale: 0.1,
+        baseOpacity: 1,
+        alignToVel: false,
+        spiralSpeed: 0,
+        spiralAngle: 0,
+        spiralRadius: 0,
+        spiralGrow: 0,
+        spiralCx: 0,
+        spiralCz: 0,
         active: false,
       });
     }
 
-    // Pre-allocate shockwave ring pool (28)
-    for (let i = 0; i < 28; i++) {
+    // Pre-allocate multi-stage fireball & flash core pool (24)
+    for (let i = 0; i < 24; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 1,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(this.fireballGeo, mat);
+      mesh.visible = false;
+      this.root.add(mesh);
+      this.fireballs.push({
+        mesh,
+        mat,
+        vel: new THREE.Vector3(),
+        life: 0,
+        maxLife: 0.48,
+        delay: 0,
+        startScale: 0.5,
+        endScale: 2.0,
+        baseOpacity: 0.95,
+        colorStart: new THREE.Color(0xfff6c2),
+        colorMid: new THREE.Color(0xff6a00),
+        colorEnd: new THREE.Color(0xb81d13),
+        active: false,
+      });
+    }
+
+    // Pre-allocate shockwave & ripple ring pool (42)
+    for (let i = 0; i < 42; i++) {
       const mat = new THREE.MeshBasicMaterial({
         color: 0xffffff,
         transparent: true,
@@ -144,6 +298,7 @@ export class VfxManager {
         depthWrite: false,
       });
       const mesh = new THREE.Mesh(this.ringGeo, mat);
+      mesh.rotation.order = 'YXZ';
       mesh.visible = false;
       this.root.add(mesh);
       this.rings.push({
@@ -151,38 +306,61 @@ export class VfxManager {
         mat,
         life: 0,
         maxLife: 0.35,
+        delay: 0,
         startScale: 0.4,
         endScale: 2.5,
+        baseOpacity: 0.88,
+        riseSpeed: 0,
         active: false,
       });
     }
 
-    // Pre-allocate weapon swing arc pool (16)
-    for (let i = 0; i < 16; i++) {
-      const mat = new THREE.MeshBasicMaterial({
+    // Pre-allocate paired luminous weapon swing arc pool (24)
+    for (let i = 0; i < 24; i++) {
+      const group = new THREE.Group();
+      group.rotation.order = 'YXZ';
+      group.visible = false;
+
+      const outerMat = new THREE.MeshBasicMaterial({
         color: 0xffe066,
+        vertexColors: true,
         transparent: true,
-        opacity: 0.88,
+        opacity: 0.92,
         side: THREE.DoubleSide,
         depthWrite: false,
       });
-      const mesh = new THREE.Mesh(this.swingArcGeo, mat);
-      mesh.rotation.order = 'YXZ';
-      mesh.visible = false;
-      this.root.add(mesh);
+      const outerMesh = new THREE.Mesh(this.swingArcGeo, outerMat);
+
+      const coreMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.95,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const coreMesh = new THREE.Mesh(this.swingCoreGeo, coreMat);
+      coreMesh.position.y = 0.015;
+
+      group.add(outerMesh, coreMesh);
+      this.root.add(group);
       this.swingArcs.push({
-        mesh,
-        mat,
+        group,
+        outerMesh,
+        outerMat,
+        coreMesh,
+        coreMat,
         style: 'bat',
         baseYaw: 0,
         life: 0,
-        maxLife: 0.2,
+        maxLife: 0.22,
         active: false,
       });
     }
 
-    // Pre-allocate comic finisher star burst pool (32)
-    for (let i = 0; i < 32; i++) {
+    // Pre-allocate comic finisher star burst pool (40)
+    for (let i = 0; i < 40; i++) {
       const mat = new THREE.MeshBasicMaterial({
         color: 0xffd13b,
         transparent: true,
@@ -199,12 +377,13 @@ export class VfxManager {
         rotSpeed: new THREE.Vector3(),
         life: 0,
         maxLife: 0.6,
+        startScale: 1.5,
         active: false,
       });
     }
 
-    // Pre-allocate floating comic billboard popups (14)
-    for (let i = 0; i < 14; i++) {
+    // Pre-allocate floating comic billboard popups (16)
+    for (let i = 0; i < 16; i++) {
       const mat = new THREE.SpriteMaterial({
         transparent: true,
         opacity: 1,
@@ -226,30 +405,43 @@ export class VfxManager {
       });
     }
 
-    // Pre-allocate podium confetti pool (90)
-    for (let i = 0; i < 90; i++) {
+    // Pre-allocate celebratory golden podium confetti pool (110)
+    for (let i = 0; i < 110; i++) {
+      const isStar = i % 5 === 0;
+      const colorHex = isStar ? 0xffd700 : CONFETTI_COLORS[i % CONFETTI_COLORS.length];
       const mat = new THREE.MeshBasicMaterial({
-        color: CONFETTI_COLORS[i % CONFETTI_COLORS.length],
+        color: colorHex,
         side: THREE.DoubleSide,
       });
-      const mesh = new THREE.Mesh(this.confettiGeo, mat);
+      const mesh = new THREE.Mesh(isStar ? this.starConfettiGeo : this.confettiGeo, mat);
       mesh.visible = false;
       this.root.add(mesh);
       this.confetti.push({
         mesh,
         vel: new THREE.Vector3(),
         rotVel: new THREE.Vector3(),
+        phase: i * 0.7,
         active: false,
       });
     }
   }
 
-  public handleEvents(events: GameEvent[]): void {
+  public setMap(map: MapId): void {
+    this.currentMap = map;
+  }
+
+  public handleEvents(
+    events: GameEvent[],
+    mapId?: MapId,
+    actorPositions?: Map<string, ActorPoseHint>
+  ): void {
+    const activeMap = mapId ?? this.currentMap;
+
     for (const ev of events) {
       if (this.seenEventIds.has(ev.id)) continue;
       this.rememberEvent(ev.id);
 
-      const intensity = Math.max(0.5, Math.min(1.6, ev.intensity ?? 1));
+      const intensity = Math.max(0.5, Math.min(1.65, ev.intensity ?? 1));
       const isFinisher = (ev.intensity ?? 1) >= 1.5;
 
       switch (ev.type) {
@@ -259,30 +451,92 @@ export class VfxManager {
             ev.weaponType === 'mallet' ||
             ev.weaponType === 'bat' ||
             ev.text === 'MEGA POW!';
+          const isHaymaker = ev.text === 'MEGA POW!';
+
+          // Derive impact direction from attacker -> hit position when available
+          let dirX = 0;
+          let dirZ = 0;
+          const actor = ev.actorId && actorPositions ? actorPositions.get(ev.actorId) : undefined;
+          if (actor) {
+            const dx = ev.x - actor.x;
+            const dz = ev.z - actor.z;
+            const len = Math.hypot(dx, dz);
+            if (len > 0.08) {
+              dirX = dx / len;
+              dirZ = dz / len;
+            } else if (actor.facing !== undefined) {
+              dirX = Math.sin(actor.facing);
+              dirZ = Math.cos(actor.facing);
+            }
+          }
+
+          // Directional shock-sparks cone
+          const sparkColors = isHaymaker
+            ? [0xffffff, 0xffd13b, 0xff7b00]
+            : ev.weaponType === 'pan'
+            ? [0xffffff, 0x90e0ef, 0xffd13b]
+            : ev.weaponType === 'mallet'
+            ? [0xffffff, 0xff5ca8, 0xffd13b]
+            : [0xffffff, 0xffd13b, 0xff7b00];
+          this.spawnDirectionalSparks(
+            ev.x,
+            ev.y + 0.32,
+            ev.z,
+            dirX,
+            dirZ,
+            isHeavy ? 14 : 9,
+            sparkColors,
+            7.8 * intensity,
+            0.34
+          );
+
+          // Cartoon puff cloud
           this.spawnBurst(
             ev.x,
-            ev.y + 0.3,
+            ev.y + 0.28,
             ev.z,
-            isHeavy ? 14 : 9,
-            ev.text === 'MEGA POW!'
-              ? [0xff9f1c, 0xffd13b, 0xffffff]
-              : [0xffd13b, 0xff7b00, 0xffffff],
-            5.5 * intensity,
-            0.42,
-            -10
+            isHeavy ? 7 : 5,
+            [0xffffff, 0xfff3d6],
+            3.8 * intensity,
+            0.38,
+            -3,
+            1.15,
+            'puff'
           );
+
+          // Crisp horizontal + angled impact shockwave rings
+          const ringColor = isHaymaker
+            ? 0xff9f1c
+            : ev.weaponType === 'mallet'
+            ? 0xff5ca8
+            : ev.weaponType === 'pan'
+            ? 0x90e0ef
+            : isHeavy
+            ? 0xffd13b
+            : 0xffffff;
+          this.spawnRing(ev.x, ev.y + 0.14, ev.z, ringColor, 0.36, 2.35 * intensity, 0.3);
+          const impactYaw = dirX !== 0 || dirZ !== 0 ? Math.atan2(dirX, dirZ) : Math.random() * Math.PI;
           this.spawnRing(
             ev.x,
-            ev.y + 0.15,
+            ev.y + 0.36,
             ev.z,
-            isHeavy ? 0xff9f1c : 0xffffff,
-            0.4,
-            2.2 * intensity,
-            0.32
+            0xffffff,
+            0.25,
+            1.85 * intensity,
+            0.24,
+            0.88,
+            0,
+            Math.PI * 0.44,
+            impactYaw
           );
+
+          // Comic star burst on heavy/finisher strikes
           if (isFinisher) {
-            this.spawnFinisherStars(ev.x, ev.y + 0.45, ev.z);
+            this.spawnFinisherStars(ev.x, ev.y + 0.48, ev.z);
+          } else if (isHeavy) {
+            this.spawnStarBurst(ev.x, ev.y + 0.42, ev.z, 5, [0xffd13b, 0xffffff], 5.6, 0.38, 1.0);
           }
+
           const defaultText =
             ev.weaponType === 'pan'
               ? 'BONK!'
@@ -293,135 +547,216 @@ export class VfxManager {
               : 'POW!';
           this.spawnPopup(
             ev.x,
-            ev.y + 1.0,
+            ev.y + 1.02,
             ev.z,
             ev.text ?? defaultText,
-            ev.text === 'MEGA POW!' ? '#ff9f1c' : isHeavy ? '#ffd23f' : '#ffffff',
-            isFinisher || ev.text === 'MEGA POW!'
+            isHaymaker ? '#ff9f1c' : isHeavy ? '#ffd23f' : '#ffffff',
+            isFinisher || isHaymaker
           );
           break;
         }
 
         case 'headbutt': {
-          // Burst + shockwave only; real hit damage spawns impact popup
-          this.spawnBurst(ev.x, ev.y + 0.3, ev.z, 11, [0xffffff, 0xffe066], 4.8, 0.38, -10);
-          this.spawnRing(ev.x, ev.y + 0.15, ev.z, 0xffe066, 0.35, 1.9, 0.28);
+          this.spawnDirectionalSparks(ev.x, ev.y + 0.35, ev.z, 0, 0, 9, [0xffffff, 0xffe066], 6.4, 0.3);
+          this.spawnBurst(ev.x, ev.y + 0.3, ev.z, 6, [0xffffff, 0xffe066], 4.2, 0.36, -6, 1.0, 'puff');
+          this.spawnRing(ev.x, ev.y + 0.16, ev.z, 0xffe066, 0.35, 2.0, 0.28);
           break;
         }
 
         case 'dropkick': {
-          this.spawnBurst(ev.x, ev.y + 0.25, ev.z, 10, [0x72efdd, 0xffffff], 4.5, 0.35, -6);
-          this.spawnRing(ev.x, ev.y + 0.2, ev.z, 0x4cc9f0, 0.3, 1.8, 0.28);
+          this.spawnDirectionalSparks(ev.x, ev.y + 0.3, ev.z, 0, 0, 10, [0x72efdd, 0xffffff], 6.2, 0.3);
+          this.spawnBurst(ev.x, ev.y + 0.25, ev.z, 6, [0xe0fbfc, 0x72efdd], 4.2, 0.34, -4, 0.95, 'puff');
+          this.spawnRing(ev.x, ev.y + 0.2, ev.z, 0x4cc9f0, 0.3, 1.9, 0.28);
           break;
         }
 
         case 'ko': {
-          this.spawnBurst(
+          this.spawnDirectionalSparks(
             ev.x,
             ev.y + 0.5,
             ev.z,
-            isFinisher ? 22 : 16,
+            0,
+            0,
+            isFinisher ? 16 : 11,
             [0xffd13b, 0xff595e, 0xffffff],
-            6.5 * (isFinisher ? 1.25 : 1),
-            0.6,
-            -12
+            8.2 * (isFinisher ? 1.2 : 1),
+            0.44
           );
-          this.spawnRing(ev.x, ev.y + 0.2, ev.z, 0xff595e, 0.4, isFinisher ? 3.9 : 2.8, 0.4);
+          this.spawnBurst(
+            ev.x,
+            ev.y + 0.45,
+            ev.z,
+            isFinisher ? 12 : 8,
+            [0xffffff, 0xffe066, 0xff8fa3],
+            5.4 * (isFinisher ? 1.2 : 1),
+            0.54,
+            -8,
+            1.25,
+            'puff'
+          );
+          this.spawnRing(ev.x, ev.y + 0.2, ev.z, 0xff595e, 0.4, isFinisher ? 4.1 : 3.0, 0.4);
+          this.spawnRing(ev.x, ev.y + 0.24, ev.z, 0xffd13b, 0.25, isFinisher ? 3.2 : 2.3, 0.32, 0.85, 0.04);
           if (isFinisher) {
             this.spawnFinisherStars(ev.x, ev.y + 0.65, ev.z);
+          } else {
+            this.spawnStarBurst(ev.x, ev.y + 0.55, ev.z, 6, [0xffd13b, 0xff595e, 0xffffff], 6.4, 0.45, 1.15);
           }
-          this.spawnPopup(ev.x, ev.y + 1.25, ev.z, ev.text ?? 'KO!', '#ff595e', true);
+          this.spawnPopup(ev.x, ev.y + 1.28, ev.z, ev.text ?? 'KO!', '#ff595e', true);
           break;
         }
 
         case 'wake': {
-          this.spawnBurst(ev.x, ev.y + 0.4, ev.z, 10, [0x4cc9f0, 0x8ac926], 4.0, 0.45, -8);
+          this.spawnBurst(ev.x, ev.y + 0.4, ev.z, 10, [0x4cc9f0, 0x8ac926, 0xffffff], 4.2, 0.42, -6, 0.95, 'spark');
+          this.spawnRing(ev.x, ev.y + 0.14, ev.z, 0x72efdd, 0.3, 1.7, 0.3);
           break;
         }
 
         case 'pickup': {
-          this.spawnBurst(ev.x, ev.y + 0.3, ev.z, 8, [0xffd13b, 0xffffff], 3.4, 0.35, -6);
+          this.spawnBurst(ev.x, ev.y + 0.3, ev.z, 8, [0xffd13b, 0xffffff], 3.6, 0.34, -5, 0.85, 'spark');
+          this.spawnRing(ev.x, ev.y + 0.12, ev.z, 0xffd13b, 0.25, 1.35, 0.25);
           break;
         }
 
         case 'powerup': {
-          this.spawnBurst(
-            ev.x,
-            ev.y + 0.4,
-            ev.z,
-            18,
-            [0xffd13b, 0xff5ca8, 0x72efdd],
-            6.0,
-            0.6,
-            -5
-          );
-          this.spawnRing(ev.x, ev.y + 0.1, ev.z, 0xffd13b, 0.4, 3.0, 0.45);
-          this.spawnPopup(ev.x, ev.y + 1.3, ev.z, 'SIÊU LỰC!', '#ffd13b', true);
+          // Rising helical spiral aura burst + stacked expanding golden rings
+          const spiralColors = [0xffd13b, 0xff5ca8, 0x72efdd, 0xffffff];
+          this.spawnSpiralAura(ev.x, ev.y + 0.1, ev.z, 18, spiralColors);
+          this.spawnRing(ev.x, ev.y + 0.1, ev.z, 0xffd13b, 0.35, 3.2, 0.46, 0.92, 0, 0, 0, 1.8);
+          this.spawnRing(ev.x, ev.y + 0.28, ev.z, 0xff5ca8, 0.3, 2.7, 0.42, 0.85, 0.08, 0, 0, 2.4);
+          this.spawnRing(ev.x, ev.y + 0.48, ev.z, 0x72efdd, 0.25, 2.3, 0.38, 0.8, 0.16, 0, 0, 2.8);
+          this.spawnStarBurst(ev.x, ev.y + 0.65, ev.z, 8, [0xffd13b, 0xffe66d, 0xff5ca8], 5.8, 0.55, 1.15);
+          this.spawnPopup(ev.x, ev.y + 1.35, ev.z, ev.text ?? 'SIÊU LỰC!', '#ffd13b', true);
           break;
         }
 
         case 'splash': {
-          this.spawnBurst(
-            ev.x,
-            ev.y + 0.2,
-            ev.z,
-            isFinisher ? 28 : 22,
-            [0x48cae4, 0x90e0ef, 0xffffff],
-            7.2 * (isFinisher ? 1.18 : 1),
-            0.68,
-            -18,
-            1.35
-          );
-          this.spawnRing(ev.x, ev.y + 0.08, ev.z, 0xffffff, 0.5, isFinisher ? 4.8 : 4.0, 0.52);
-          if (isFinisher) {
-            this.spawnFinisherStars(ev.x, ev.y + 0.85, ev.z);
+          const isLava = activeMap === 'volcano';
+          if (isLava) {
+            // Orange/gold molten lava droplets & rising dark ash puffs
+            this.spawnBurst(
+              ev.x,
+              ev.y + 0.22,
+              ev.z,
+              isFinisher ? 26 : 20,
+              [0xff3d00, 0xff7b00, 0xffd13b, 0xffea00],
+              7.8 * (isFinisher ? 1.18 : 1),
+              0.68,
+              -19,
+              1.25,
+              'drop'
+            );
+            this.spawnDirectionalSparks(
+              ev.x,
+              ev.y + 0.3,
+              ev.z,
+              0,
+              0,
+              12,
+              [0xffea00, 0xff6a00],
+              9.5,
+              0.52
+            );
+            this.spawnBurst(
+              ev.x,
+              ev.y + 0.32,
+              ev.z,
+              7,
+              [0x2b1d1d, 0x4a2a24],
+              3.4,
+              0.82,
+              2.6,
+              1.45,
+              'puff'
+            );
+            this.spawnRing(ev.x, ev.y + 0.08, ev.z, 0xff6a00, 0.45, isFinisher ? 5.0 : 4.1, 0.54);
+            this.spawnRing(ev.x, ev.y + 0.1, ev.z, 0xffea00, 0.32, isFinisher ? 3.8 : 3.0, 0.4, 0.9, 0.05);
+            if (isFinisher) {
+              this.spawnFinisherStars(ev.x, ev.y + 0.85, ev.z);
+            }
+            this.spawnPopup(ev.x, ev.y + 1.25, ev.z, '🔥 LAVA!', '#ff8c00', true);
+          } else {
+            // Crisp ocean/arctic water droplets & white foam spray
+            this.spawnBurst(
+              ev.x,
+              ev.y + 0.2,
+              ev.z,
+              isFinisher ? 28 : 22,
+              [0x38bdf8, 0x7dd3fc, 0xe0f2fe, 0xffffff],
+              7.6 * (isFinisher ? 1.18 : 1),
+              0.68,
+              -18,
+              1.3,
+              'drop'
+            );
+            this.spawnBurst(
+              ev.x,
+              ev.y + 0.28,
+              ev.z,
+              8,
+              [0xffffff, 0xcaf0f8],
+              4.2,
+              0.52,
+              -6,
+              1.35,
+              'puff'
+            );
+            this.spawnRing(ev.x, ev.y + 0.08, ev.z, 0xffffff, 0.5, isFinisher ? 4.9 : 4.0, 0.52);
+            this.spawnRing(ev.x, ev.y + 0.1, ev.z, 0x48cae4, 0.32, isFinisher ? 3.7 : 3.0, 0.4, 0.88, 0.05);
+            if (isFinisher) {
+              this.spawnFinisherStars(ev.x, ev.y + 0.85, ev.z);
+            }
+            this.spawnPopup(ev.x, ev.y + 1.2, ev.z, 'SPLASH!', '#4cc9f0', true);
           }
-          this.spawnPopup(ev.x, ev.y + 1.2, ev.z, 'SPLASH!', '#4cc9f0', true);
           break;
         }
 
         case 'fallout': {
+          // Tumbling feathers + airy cloud wind puffs + swirl ring
           this.spawnBurst(
             ev.x,
-            ev.y + 0.5,
+            ev.y + 0.48,
             ev.z,
-            isFinisher ? 20 : 14,
-            [0xffffff, 0xcaf0f8],
-            5.0 * (isFinisher ? 1.22 : 1),
-            0.55,
-            -4,
-            1.4
+            isFinisher ? 14 : 10,
+            [0xffffff, 0xf8f9fa, 0xffe5ec, 0xe0f7ff],
+            5.2 * (isFinisher ? 1.2 : 1),
+            0.82,
+            -2.4,
+            1.15,
+            'feather'
           );
+          this.spawnBurst(
+            ev.x,
+            ev.y + 0.45,
+            ev.z,
+            isFinisher ? 10 : 7,
+            [0xffffff, 0xd8f3ff],
+            4.5 * (isFinisher ? 1.15 : 1),
+            0.55,
+            -3.2,
+            1.45,
+            'puff'
+          );
+          this.spawnRing(ev.x, ev.y + 0.2, ev.z, 0xe0f7ff, 0.45, isFinisher ? 4.0 : 3.1, 0.44);
           if (isFinisher) {
             this.spawnFinisherStars(ev.x, ev.y + 0.75, ev.z);
           }
-          this.spawnPopup(ev.x, ev.y + 1.4, ev.z, 'QUẠC!', '#ffffff', true);
+          this.spawnPopup(ev.x, ev.y + 1.4, ev.z, ev.text ?? 'QUẠC!', '#ffffff', true);
           break;
         }
 
         case 'explosion': {
-          this.spawnBurst(
-            ev.x,
-            ev.y + 0.4,
-            ev.z,
-            28,
-            [0xff4d1c, 0xffa62b, 0xffe66d, 0x2b2d42],
-            10.5 * intensity,
-            0.72,
-            -14,
-            1.9
-          );
-          this.spawnRing(ev.x, ev.y + 0.15, ev.z, 0xff7b00, 0.5, 5.8 * intensity, 0.45);
-          this.spawnRing(ev.x, ev.y + 0.2, ev.z, 0xffe66d, 0.3, 4.2 * intensity, 0.35);
+          this.spawnMultiStageExplosion(ev.x, ev.y, ev.z, intensity);
           if (isFinisher) {
-            this.spawnFinisherStars(ev.x, ev.y + 0.65, ev.z);
+            this.spawnFinisherStars(ev.x, ev.y + 0.75, ev.z);
           }
-          this.spawnPopup(ev.x, ev.y + 1.4, ev.z, 'BOOM!', '#ff595e', true);
+          const boomText = ev.text ?? 'BOOM!';
+          const boomColor = boomText === 'PHUN TRÀO!' ? '#ff9f1c' : '#ff595e';
+          this.spawnPopup(ev.x, ev.y + 1.5, ev.z, boomText, boomColor, true);
           break;
         }
 
         case 'throw': {
-          this.spawnBurst(ev.x, ev.y + 0.35, ev.z, 8, [0xffffff, 0xffd166], 4.2, 0.35, -8);
+          this.spawnBurst(ev.x, ev.y + 0.35, ev.z, 8, [0xffffff, 0xffd166], 4.2, 0.34, -7, 0.9, 'puff');
           break;
         }
 
@@ -450,81 +785,62 @@ export class VfxManager {
       arc.life = 0;
       arc.style = style;
       arc.baseYaw = facing;
-      arc.mat.color.setHex(colorHex);
-      arc.mat.opacity = 0.94;
-      arc.mesh.geometry = style === 'bat' ? this.batArcGeo : this.swingArcGeo;
+
+      arc.outerMat.color.setHex(colorHex);
+      arc.outerMat.opacity = 0.94;
+      arc.coreMat.color.setHex(0xffffff).lerp(arc.outerMat.color, 0.28);
+      arc.coreMat.opacity = 0.96;
 
       if (style === 'bat') {
-        // Wide ~208° horizontal homerun sweep
+        arc.outerMesh.geometry = this.batArcGeo;
+        arc.coreMesh.geometry = this.batCoreGeo;
         arc.maxLife = 0.24;
-        arc.mesh.position.set(x, y + 0.08, z);
-        arc.mesh.rotation.set(0.06, facing - 1.15, 0);
-        arc.mesh.scale.setScalar(0.92);
+        arc.group.position.set(x, y + 0.08, z);
+        arc.group.rotation.set(0.06, facing - 1.15, 0);
+        arc.group.scale.setScalar(0.94);
       } else if (style === 'pan') {
-        // Crisp downward vertical silver-blue skillet arc
+        arc.outerMesh.geometry = this.swingArcGeo;
+        arc.coreMesh.geometry = this.swingCoreGeo;
         arc.maxLife = 0.21;
-        arc.mesh.position.set(x + Math.sin(facing) * 0.18, y + 0.24, z + Math.cos(facing) * 0.18);
-        arc.mesh.rotation.set(-0.95, facing, Math.PI / 2);
-        arc.mesh.scale.setScalar(0.88);
+        arc.group.position.set(x + Math.sin(facing) * 0.18, y + 0.24, z + Math.cos(facing) * 0.18);
+        arc.group.rotation.set(-0.95, facing, Math.PI / 2);
+        arc.group.scale.setScalar(0.9);
       } else if (style === 'mallet') {
-        // Heavy vertical downward slam arc
+        arc.outerMesh.geometry = this.swingArcGeo;
+        arc.coreMesh.geometry = this.swingCoreGeo;
         arc.maxLife = 0.24;
-        arc.mesh.position.set(x + Math.sin(facing) * 0.24, y + 0.26, z + Math.cos(facing) * 0.24);
-        arc.mesh.rotation.set(-1.05, facing, Math.PI / 2);
-        arc.mesh.scale.setScalar(1.06);
+        arc.group.position.set(x + Math.sin(facing) * 0.24, y + 0.26, z + Math.cos(facing) * 0.24);
+        arc.group.rotation.set(-1.05, facing, Math.PI / 2);
+        arc.group.scale.setScalar(1.08);
       } else {
-        // Fiery diagonal haymaker uppercut arc
+        arc.outerMesh.geometry = this.swingArcGeo;
+        arc.coreMesh.geometry = this.swingCoreGeo;
         arc.maxLife = 0.22;
-        arc.mesh.position.set(x + Math.sin(facing) * 0.15, y + 0.06, z + Math.cos(facing) * 0.15);
-        arc.mesh.rotation.set(0.55, facing - 0.75, 0.58);
-        arc.mesh.scale.setScalar(0.85);
+        arc.group.position.set(x + Math.sin(facing) * 0.15, y + 0.06, z + Math.cos(facing) * 0.15);
+        arc.group.rotation.set(0.55, facing - 0.75, 0.58);
+        arc.group.scale.setScalar(0.88);
       }
 
-      arc.mesh.visible = true;
+      arc.group.visible = true;
       break;
     }
   }
 
   public spawnMalletShockwave(x: number, groundY: number, z: number): void {
-    this.spawnRing(x, groundY + 0.05, z, 0xff5ca8, 0.45, 4.3, 0.34);
-    this.spawnRing(x, groundY + 0.07, z, 0xffd13b, 0.28, 3.1, 0.26);
-    this.spawnBurst(x, groundY + 0.15, z, 10, [0xffd13b, 0xff5ca8, 0xffffff], 5.2, 0.36, -12, 0.9);
+    this.spawnRing(x, groundY + 0.05, z, 0xff5ca8, 0.45, 4.4, 0.36);
+    this.spawnRing(x, groundY + 0.07, z, 0xffd13b, 0.28, 3.2, 0.28, 0.9, 0.03);
+    this.spawnRing(x, groundY + 0.09, z, 0xffffff, 0.2, 2.2, 0.22, 0.85, 0.06);
+    this.spawnDirectionalSparks(x, groundY + 0.15, z, 0, 0, 10, [0xffd13b, 0xff5ca8, 0xffffff], 6.4, 0.36);
   }
 
   public spawnFinisherStars(x: number, y: number, z: number): void {
     this.spawnRing(x, y, z, 0xffd13b, 0.5, 4.6, 0.42);
     this.spawnRing(x, y + 0.08, z, 0xffffff, 0.35, 3.5, 0.34);
-
-    const starColors = [0xffd13b, 0xffffff, 0x38e8ff, 0xff595e];
-    let spawned = 0;
-    for (const st of this.finisherStars) {
-      if (st.active) continue;
-      const angle = (spawned / 12) * Math.PI * 2 + (Math.random() - 0.5) * 0.3;
-      const elev = 0.25 + Math.random() * 0.85;
-      const spd = 6.2 + Math.random() * 4.5;
-
-      st.active = true;
-      st.life = 0;
-      st.maxLife = 0.52 + Math.random() * 0.18;
-      st.mesh.position.set(x, y, z);
-      st.mesh.scale.setScalar(1.35 + Math.random() * 0.55);
-      st.vel.set(
-        Math.cos(angle) * Math.cos(elev) * spd,
-        Math.sin(elev) * spd + 1.8,
-        Math.sin(angle) * Math.cos(elev) * spd
-      );
-      st.rotSpeed.set(8 + Math.random() * 8, 8 + Math.random() * 8, 8 + Math.random() * 8);
-      st.mat.color.setHex(starColors[spawned % starColors.length]);
-      st.mat.opacity = 1;
-      st.mesh.visible = true;
-
-      spawned += 1;
-      if (spawned >= 12) break;
-    }
+    this.spawnStarBurst(x, y, z, 12, [0xffd13b, 0xffffff, 0x38e8ff, 0xff595e], 6.5, 0.55, 1.45);
   }
 
   public spawnDust(x: number, y: number, z: number): void {
-    this.spawnBurst(x, y, z, 3, [0xf8f9fa, 0xdee2e6], 2.0, 0.32, -3, 0.85);
+    this.spawnBurst(x, y, z, 3, [0xf8f9fa, 0xdee2e6], 2.0, 0.32, -3, 0.85, 'puff');
   }
 
   public setConfettiActive(active: boolean, center?: THREE.Vector3): void {
@@ -548,6 +864,14 @@ export class VfxManager {
   public update(dt: number): void {
     for (const p of this.particles) {
       if (!p.active) continue;
+      if (p.delay > 0) {
+        p.delay -= dt;
+        continue;
+      }
+      if (!p.mesh.visible) {
+        p.mesh.visible = true;
+      }
+
       p.life += dt;
       if (p.life >= p.maxLife) {
         p.active = false;
@@ -555,18 +879,81 @@ export class VfxManager {
         continue;
       }
       const t = p.life / p.maxLife;
-      p.vel.y += p.gravity * dt;
-      p.mesh.position.addScaledVector(p.vel, dt);
-      p.mesh.rotation.x += p.rotSpeed.x * dt;
-      p.mesh.rotation.y += p.rotSpeed.y * dt;
-      p.mesh.rotation.z += p.rotSpeed.z * dt;
+
+      if (p.spiralSpeed !== 0) {
+        p.spiralAngle += p.spiralSpeed * dt;
+        p.spiralRadius += p.spiralGrow * dt;
+        const nextY = p.mesh.position.y + p.vel.y * dt;
+        const nextX = p.spiralCx + Math.cos(p.spiralAngle) * p.spiralRadius;
+        const nextZ = p.spiralCz + Math.sin(p.spiralAngle) * p.spiralRadius;
+        p.vel.x = (nextX - p.mesh.position.x) / Math.max(dt, 1e-4);
+        p.vel.z = (nextZ - p.mesh.position.z) / Math.max(dt, 1e-4);
+        p.mesh.position.set(nextX, nextY, nextZ);
+      } else {
+        p.vel.y += p.gravity * dt;
+        if (p.drag > 0) {
+          const damp = Math.exp(-p.drag * dt);
+          p.vel.x *= damp;
+          p.vel.z *= damp;
+        }
+        p.mesh.position.addScaledVector(p.vel, dt);
+      }
+
+      if (p.alignToVel && p.vel.lengthSq() > 0.04) {
+        p.mesh.lookAt(
+          p.mesh.position.x + p.vel.x,
+          p.mesh.position.y + p.vel.y,
+          p.mesh.position.z + p.vel.z
+        );
+      } else {
+        p.mesh.rotation.x += p.rotSpeed.x * dt;
+        p.mesh.rotation.y += p.rotSpeed.y * dt;
+        p.mesh.rotation.z += p.rotSpeed.z * dt;
+      }
+
       const scale = THREE.MathUtils.lerp(p.startScale, p.endScale, t);
       p.mesh.scale.setScalar(scale);
-      p.mat.opacity = 1 - t * t;
+      p.mat.opacity = p.baseOpacity * (1 - t * t);
+    }
+
+    for (const fb of this.fireballs) {
+      if (!fb.active) continue;
+      if (fb.delay > 0) {
+        fb.delay -= dt;
+        continue;
+      }
+      if (!fb.mesh.visible) {
+        fb.mesh.visible = true;
+      }
+      fb.life += dt;
+      if (fb.life >= fb.maxLife) {
+        fb.active = false;
+        fb.mesh.visible = false;
+        continue;
+      }
+      const t = fb.life / fb.maxLife;
+      const eased = 1 - Math.pow(1 - t, 2.4);
+      fb.mesh.position.addScaledVector(fb.vel, dt);
+      fb.vel.multiplyScalar(Math.exp(-2.8 * dt));
+      fb.mesh.scale.setScalar(THREE.MathUtils.lerp(fb.startScale, fb.endScale, eased));
+
+      if (t < 0.45) {
+        fb.mat.color.copy(fb.colorStart).lerp(fb.colorMid, t / 0.45);
+      } else {
+        fb.mat.color.copy(fb.colorMid).lerp(fb.colorEnd, (t - 0.45) / 0.55);
+      }
+      fb.mat.opacity = fb.baseOpacity * Math.pow(1 - t, 1.35);
     }
 
     for (const r of this.rings) {
       if (!r.active) continue;
+      if (r.delay > 0) {
+        r.delay -= dt;
+        continue;
+      }
+      if (!r.mesh.visible) {
+        r.mesh.visible = true;
+      }
       r.life += dt;
       if (r.life >= r.maxLife) {
         r.active = false;
@@ -577,7 +964,10 @@ export class VfxManager {
       const eased = 1 - (1 - t) * (1 - t);
       const s = THREE.MathUtils.lerp(r.startScale, r.endScale, eased);
       r.mesh.scale.setScalar(s);
-      r.mat.opacity = (1 - t) * 0.85;
+      if (r.riseSpeed !== 0) {
+        r.mesh.position.y += r.riseSpeed * dt;
+      }
+      r.mat.opacity = (1 - t) * r.baseOpacity;
     }
 
     for (const arc of this.swingArcs) {
@@ -585,25 +975,27 @@ export class VfxManager {
       arc.life += dt;
       if (arc.life >= arc.maxLife) {
         arc.active = false;
-        arc.mesh.visible = false;
+        arc.group.visible = false;
         continue;
       }
       const t = arc.life / arc.maxLife;
       if (arc.style === 'bat') {
-        arc.mesh.rotation.y = arc.baseYaw - 1.15 + t * 2.15;
-        arc.mesh.scale.setScalar(THREE.MathUtils.lerp(0.92, 1.38, t));
+        arc.group.rotation.y = arc.baseYaw - 1.15 + t * 2.15;
+        arc.group.scale.setScalar(THREE.MathUtils.lerp(0.94, 1.4, t));
       } else if (arc.style === 'pan') {
-        arc.mesh.rotation.x = THREE.MathUtils.lerp(-0.95, 0.42, t);
-        arc.mesh.scale.setScalar(THREE.MathUtils.lerp(0.88, 1.24, t));
+        arc.group.rotation.x = THREE.MathUtils.lerp(-0.95, 0.42, t);
+        arc.group.scale.setScalar(THREE.MathUtils.lerp(0.9, 1.26, t));
       } else if (arc.style === 'mallet') {
-        arc.mesh.rotation.x = THREE.MathUtils.lerp(-1.05, 0.48, t);
-        arc.mesh.scale.setScalar(THREE.MathUtils.lerp(1.06, 1.38, t));
+        arc.group.rotation.x = THREE.MathUtils.lerp(-1.05, 0.48, t);
+        arc.group.scale.setScalar(THREE.MathUtils.lerp(1.08, 1.42, t));
       } else {
-        arc.mesh.rotation.y = arc.baseYaw - 0.75 + t * 1.6;
-        arc.mesh.rotation.x = THREE.MathUtils.lerp(0.55, -0.45, t);
-        arc.mesh.scale.setScalar(THREE.MathUtils.lerp(0.85, 1.34, t));
+        arc.group.rotation.y = arc.baseYaw - 0.75 + t * 1.6;
+        arc.group.rotation.x = THREE.MathUtils.lerp(0.55, -0.45, t);
+        arc.group.scale.setScalar(THREE.MathUtils.lerp(0.88, 1.36, t));
       }
-      arc.mat.opacity = (1 - t) * 0.94;
+      const fade = Math.pow(1 - t, 1.25);
+      arc.outerMat.opacity = fade * 0.94;
+      arc.coreMat.opacity = fade * 0.98;
     }
 
     for (const st of this.finisherStars) {
@@ -620,7 +1012,7 @@ export class VfxManager {
       st.mesh.rotation.x += st.rotSpeed.x * dt;
       st.mesh.rotation.y += st.rotSpeed.y * dt;
       st.mesh.rotation.z += st.rotSpeed.z * dt;
-      st.mesh.scale.setScalar(THREE.MathUtils.lerp(1.6, 0.15, t));
+      st.mesh.scale.setScalar(THREE.MathUtils.lerp(st.startScale, 0.15, t));
       st.mat.opacity = 1 - t * t;
     }
 
@@ -645,8 +1037,10 @@ export class VfxManager {
     if (this.confettiActive) {
       for (const c of this.confetti) {
         if (!c.active) continue;
+        c.phase += dt * 3.2;
         c.mesh.position.addScaledVector(c.vel, dt);
-        c.mesh.position.x += Math.sin(c.mesh.position.y * 2.2 + c.rotVel.x) * dt * 0.8;
+        c.mesh.position.x += Math.sin(c.phase) * dt * 0.95;
+        c.mesh.position.z += Math.cos(c.phase * 0.85) * dt * 0.65;
         c.mesh.rotation.x += c.rotVel.x * dt;
         c.mesh.rotation.y += c.rotVel.y * dt;
         c.mesh.rotation.z += c.rotVel.z * dt;
@@ -663,13 +1057,17 @@ export class VfxManager {
       p.active = false;
       p.mesh.visible = false;
     }
+    for (const fb of this.fireballs) {
+      fb.active = false;
+      fb.mesh.visible = false;
+    }
     for (const r of this.rings) {
       r.active = false;
       r.mesh.visible = false;
     }
     for (const arc of this.swingArcs) {
       arc.active = false;
-      arc.mesh.visible = false;
+      arc.group.visible = false;
     }
     for (const st of this.finisherStars) {
       st.active = false;
@@ -687,15 +1085,26 @@ export class VfxManager {
   public dispose(): void {
     this.clear();
     this.sparkGeo.dispose();
+    this.sparkStreakGeo.dispose();
     this.puffGeo.dispose();
+    this.dropGeo.dispose();
+    this.featherGeo.dispose();
+    this.fireballGeo.dispose();
     this.starGeo.dispose();
     this.ringGeo.dispose();
     this.swingArcGeo.dispose();
+    this.swingCoreGeo.dispose();
     this.batArcGeo.dispose();
+    this.batCoreGeo.dispose();
     this.confettiGeo.dispose();
+    this.starConfettiGeo.dispose();
     for (const p of this.particles) p.mat.dispose();
+    for (const fb of this.fireballs) fb.mat.dispose();
     for (const r of this.rings) r.mat.dispose();
-    for (const arc of this.swingArcs) arc.mat.dispose();
+    for (const arc of this.swingArcs) {
+      arc.outerMat.dispose();
+      arc.coreMat.dispose();
+    }
     for (const st of this.finisherStars) st.mat.dispose();
     for (const pop of this.popups) pop.mat.dispose();
     for (const c of this.confetti) (c.mesh.material as THREE.Material).dispose();
@@ -703,11 +1112,8 @@ export class VfxManager {
     this.textTextureCache.clear();
   }
 
-  private createStarGeometry(): THREE.BufferGeometry {
+  private createStarGeometry(outerR: number, innerR: number, spikes: number): THREE.BufferGeometry {
     const shape = new THREE.Shape();
-    const spikes = 4;
-    const outerR = 0.22;
-    const innerR = 0.085;
     for (let i = 0; i < spikes * 2; i++) {
       const r = i % 2 === 0 ? outerR : innerR;
       const a = (i / (spikes * 2)) * Math.PI * 2;
@@ -720,6 +1126,240 @@ export class VfxManager {
     return new THREE.ShapeGeometry(shape);
   }
 
+  private spawnMultiStageExplosion(x: number, y: number, z: number, intensity: number): void {
+    // Stage 1: Blinding white-gold flash core
+    this.spawnFireball(
+      x,
+      y + 0.35,
+      z,
+      0xfffdf0,
+      0xffe680,
+      0xff9f1c,
+      0.35,
+      2.35 * intensity,
+      0.16,
+      0,
+      new THREE.Vector3(0, 0.5, 0),
+      true,
+      0.95
+    );
+
+    // Stage 2: 3 staggered expanding fireball lobes
+    const lobeOffsets: Array<[number, number, number, number, number]> = [
+      [0, 0.38, 0, 0, 0.44],
+      [-0.45 * intensity, 0.52, 0.32 * intensity, 0.05, 0.5],
+      [0.42 * intensity, 0.48, -0.35 * intensity, 0.1, 0.54],
+    ];
+    for (const [ox, oy, oz, delay, maxLife] of lobeOffsets) {
+      this.spawnFireball(
+        x + ox,
+        y + oy,
+        z + oz,
+        0xfff2a6,
+        0xff6a00,
+        0xb81d13,
+        0.48 * intensity,
+        (2.05 + Math.random() * 0.45) * intensity,
+        maxLife,
+        delay,
+        new THREE.Vector3(ox * 2.2, 2.4 + Math.random() * 1.4, oz * 2.2),
+        false,
+        0.92
+      );
+    }
+
+    // Stage 3: Rising dark smoke plumes
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + Math.random() * 0.5;
+      const r = 0.25 + Math.random() * 0.55;
+      this.spawnSingleParticle({
+        x: x + Math.cos(a) * r,
+        y: y + 0.45 + Math.random() * 0.35,
+        z: z + Math.sin(a) * r,
+        vx: Math.cos(a) * (1.2 + Math.random() * 1.6),
+        vy: 2.2 + Math.random() * 1.8,
+        vz: Math.sin(a) * (1.2 + Math.random() * 1.6),
+        color: i % 2 === 0 ? 0x2b252c : 0x453b47,
+        maxLife: 0.78 + Math.random() * 0.34,
+        delay: 0.07 + i * 0.02,
+        gravity: 2.8,
+        drag: 1.8,
+        startScale: 1.15 * intensity,
+        endScale: 3.1 * intensity,
+        baseOpacity: 0.78,
+        shape: 'puff',
+      });
+    }
+
+    // Stage 4: Shooting glowing magma sparks
+    this.spawnDirectionalSparks(
+      x,
+      y + 0.42,
+      z,
+      0,
+      0,
+      18,
+      [0xfff2a6, 0xff9f1c, 0xff4500],
+      12.8 * intensity,
+      0.56
+    );
+
+    // Stage 5: Dark/amber ground scorch shockwave rings
+    this.spawnRing(x, y + 0.06, z, 0x211414, 0.55, 5.5 * intensity, 0.62, 0.72);
+    this.spawnRing(x, y + 0.1, z, 0xff7b00, 0.45, 6.2 * intensity, 0.46, 0.94);
+    this.spawnRing(x, y + 0.16, z, 0xffe66d, 0.32, 4.4 * intensity, 0.32, 0.96, 0.02);
+  }
+
+  private spawnFireball(
+    x: number,
+    y: number,
+    z: number,
+    colorStart: number,
+    colorMid: number,
+    colorEnd: number,
+    startScale: number,
+    endScale: number,
+    maxLife: number,
+    delay: number,
+    vel: THREE.Vector3,
+    additive: boolean,
+    baseOpacity: number
+  ): void {
+    for (const fb of this.fireballs) {
+      if (fb.active) continue;
+      fb.active = true;
+      fb.life = 0;
+      fb.maxLife = maxLife;
+      fb.delay = delay;
+      fb.startScale = startScale;
+      fb.endScale = endScale;
+      fb.baseOpacity = baseOpacity;
+      fb.colorStart.setHex(colorStart);
+      fb.colorMid.setHex(colorMid);
+      fb.colorEnd.setHex(colorEnd);
+      fb.vel.copy(vel);
+      fb.mesh.position.set(x, y, z);
+      fb.mesh.scale.setScalar(startScale);
+      fb.mat.color.copy(fb.colorStart);
+      fb.mat.opacity = baseOpacity;
+      fb.mat.blending = additive ? THREE.AdditiveBlending : THREE.NormalBlending;
+      fb.mat.needsUpdate = true;
+      fb.mesh.visible = delay <= 0;
+      break;
+    }
+  }
+
+  private spawnDirectionalSparks(
+    x: number,
+    y: number,
+    z: number,
+    dirX: number,
+    dirZ: number,
+    count: number,
+    colors: number[],
+    speed: number,
+    maxLife: number
+  ): void {
+    const hasDir = dirX !== 0 || dirZ !== 0;
+    const baseYaw = hasDir ? Math.atan2(dirZ, dirX) : 0;
+
+    for (let i = 0; i < count; i++) {
+      const spread = hasDir && i < Math.ceil(count * 0.72) ? (Math.random() - 0.5) * 1.15 : (Math.random() - 0.5) * Math.PI * 2;
+      const theta = baseYaw + spread;
+      const elev = (Math.random() * 0.75 + 0.05) * Math.PI * 0.45;
+      const spd = speed * (0.6 + Math.random() * 0.6);
+
+      this.spawnSingleParticle({
+        x,
+        y,
+        z,
+        vx: Math.cos(theta) * Math.cos(elev) * spd,
+        vy: Math.sin(elev) * spd + 1.4,
+        vz: Math.sin(theta) * Math.cos(elev) * spd,
+        color: colors[i % colors.length],
+        maxLife: maxLife * (0.75 + Math.random() * 0.45),
+        delay: 0,
+        gravity: -16,
+        drag: 1.4,
+        startScale: 0.95 + Math.random() * 0.45,
+        endScale: 0.14,
+        baseOpacity: 1,
+        shape: 'streak',
+        alignToVel: true,
+      });
+    }
+  }
+
+  private spawnSpiralAura(x: number, y: number, z: number, count: number, colors: number[]): void {
+    for (let i = 0; i < count; i++) {
+      const strandOffset = (i % 2) * Math.PI;
+      const initialAngle = strandOffset + (i / count) * Math.PI * 2;
+      const radius = 0.48 + (i % 3) * 0.14;
+      this.spawnSingleParticle({
+        x: x + Math.cos(initialAngle) * radius,
+        y: y + (i / count) * 0.4,
+        z: z + Math.sin(initialAngle) * radius,
+        vx: 0,
+        vy: 3.1 + Math.random() * 1.1,
+        vz: 0,
+        color: colors[i % colors.length],
+        maxLife: 0.62 + (i % 3) * 0.08,
+        delay: (i % 4) * 0.03,
+        gravity: 0,
+        drag: 0,
+        startScale: 0.95,
+        endScale: 0.15,
+        baseOpacity: 0.96,
+        shape: i % 2 === 0 ? 'streak' : 'spark',
+        alignToVel: true,
+        spiralSpeed: 8.5,
+        spiralAngle: initialAngle,
+        spiralRadius: radius,
+        spiralGrow: 0.65,
+        spiralCx: x,
+        spiralCz: z,
+      });
+    }
+  }
+
+  private spawnStarBurst(
+    x: number,
+    y: number,
+    z: number,
+    count: number,
+    colors: number[],
+    speed: number,
+    maxLife: number,
+    scale: number
+  ): void {
+    let spawned = 0;
+    for (const st of this.finisherStars) {
+      if (st.active) continue;
+      const angle = (spawned / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.3;
+      const elev = 0.25 + Math.random() * 0.85;
+      const spd = speed * (0.85 + Math.random() * 0.5);
+
+      st.active = true;
+      st.life = 0;
+      st.maxLife = maxLife + Math.random() * 0.16;
+      st.startScale = scale * (0.85 + Math.random() * 0.45);
+      st.mesh.position.set(x, y, z);
+      st.mesh.scale.setScalar(st.startScale);
+      st.vel.set(
+        Math.cos(angle) * Math.cos(elev) * spd,
+        Math.sin(elev) * spd + 1.6,
+        Math.sin(angle) * Math.cos(elev) * spd
+      );
+      st.rotSpeed.set(8 + Math.random() * 8, 8 + Math.random() * 8, 8 + Math.random() * 8);
+      st.mat.color.setHex(colors[spawned % colors.length]);
+      st.mat.opacity = 1;
+      st.mesh.visible = true;
+
+      spawned += 1;
+      if (spawned >= count) break;
+    }
+  }
+
   private spawnBurst(
     x: number,
     y: number,
@@ -729,35 +1369,106 @@ export class VfxManager {
     speed: number,
     maxLife: number,
     gravity: number,
-    scale = 1
+    scale = 1,
+    shape: 'spark' | 'puff' | 'drop' | 'feather' | 'streak' = 'spark'
   ): void {
-    let spawned = 0;
-    for (const p of this.particles) {
-      if (p.active) continue;
+    for (let i = 0; i < count; i++) {
       const theta = Math.random() * Math.PI * 2;
       const elev = (Math.random() * 0.75 + 0.15) * Math.PI * 0.5;
       const spd = speed * (0.45 + Math.random() * 0.65);
 
+      this.spawnSingleParticle({
+        x,
+        y,
+        z,
+        vx: Math.cos(theta) * Math.cos(elev) * spd,
+        vy: Math.sin(elev) * spd + 1.2,
+        vz: Math.sin(theta) * Math.cos(elev) * spd,
+        color: colors[i % colors.length],
+        maxLife: maxLife * (0.75 + Math.random() * 0.45),
+        delay: 0,
+        gravity,
+        drag: shape === 'feather' ? 2.4 : 0,
+        startScale: scale * (0.8 + Math.random() * 0.5),
+        endScale: shape === 'puff' ? scale * 1.45 : 0.08,
+        baseOpacity: shape === 'puff' ? 0.85 : 1,
+        shape,
+        alignToVel: shape === 'drop' || shape === 'streak',
+      });
+    }
+  }
+
+  private spawnSingleParticle(opts: {
+    x: number;
+    y: number;
+    z: number;
+    vx: number;
+    vy: number;
+    vz: number;
+    color: number;
+    maxLife: number;
+    delay: number;
+    gravity: number;
+    drag: number;
+    startScale: number;
+    endScale: number;
+    baseOpacity: number;
+    shape: 'spark' | 'puff' | 'drop' | 'feather' | 'streak';
+    alignToVel?: boolean;
+    spiralSpeed?: number;
+    spiralAngle?: number;
+    spiralRadius?: number;
+    spiralGrow?: number;
+    spiralCx?: number;
+    spiralCz?: number;
+  }): void {
+    for (const p of this.particles) {
+      if (p.active) continue;
       p.active = true;
       p.life = 0;
-      p.maxLife = maxLife * (0.75 + Math.random() * 0.45);
-      p.gravity = gravity;
-      p.startScale = scale * (0.8 + Math.random() * 0.5);
-      p.endScale = 0.08;
-      p.mesh.position.set(x, y, z);
-      p.mesh.scale.setScalar(p.startScale);
-      p.vel.set(
-        Math.cos(theta) * Math.cos(elev) * spd,
-        Math.sin(elev) * spd + 1.2,
-        Math.sin(theta) * Math.cos(elev) * spd
-      );
-      p.rotSpeed.set(Math.random() * 10, Math.random() * 10, Math.random() * 10);
-      p.mat.color.setHex(colors[spawned % colors.length]);
-      p.mat.opacity = 1;
-      p.mesh.visible = true;
+      p.maxLife = opts.maxLife;
+      p.delay = opts.delay;
+      p.gravity = opts.gravity;
+      p.drag = opts.drag;
+      p.startScale = opts.startScale;
+      p.endScale = opts.endScale;
+      p.baseOpacity = opts.baseOpacity;
+      p.alignToVel = Boolean(opts.alignToVel);
+      p.spiralSpeed = opts.spiralSpeed ?? 0;
+      p.spiralAngle = opts.spiralAngle ?? 0;
+      p.spiralRadius = opts.spiralRadius ?? 0;
+      p.spiralGrow = opts.spiralGrow ?? 0;
+      p.spiralCx = opts.spiralCx ?? opts.x;
+      p.spiralCz = opts.spiralCz ?? opts.z;
 
-      spawned += 1;
-      if (spawned >= count) break;
+      p.mesh.geometry =
+        opts.shape === 'puff'
+          ? this.puffGeo
+          : opts.shape === 'drop'
+          ? this.dropGeo
+          : opts.shape === 'feather'
+          ? this.featherGeo
+          : opts.shape === 'streak'
+          ? this.sparkStreakGeo
+          : this.sparkGeo;
+
+      p.mesh.position.set(opts.x, opts.y, opts.z);
+      p.mesh.scale.setScalar(opts.startScale);
+      p.vel.set(opts.vx, opts.vy, opts.vz);
+      p.rotSpeed.set(
+        (Math.random() - 0.5) * 14,
+        (Math.random() - 0.5) * 14,
+        (Math.random() - 0.5) * 14
+      );
+      if (p.alignToVel && p.vel.lengthSq() > 0.04) {
+        p.mesh.lookAt(opts.x + opts.vx, opts.y + opts.vy, opts.z + opts.vz);
+      } else {
+        p.mesh.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, 0);
+      }
+      p.mat.color.setHex(opts.color);
+      p.mat.opacity = opts.baseOpacity;
+      p.mesh.visible = opts.delay <= 0;
+      break;
     }
   }
 
@@ -768,20 +1479,29 @@ export class VfxManager {
     color: number,
     startScale: number,
     endScale: number,
-    maxLife: number
+    maxLife: number,
+    baseOpacity = 0.88,
+    delay = 0,
+    tiltX = 0,
+    yaw = 0,
+    riseSpeed = 0
   ): void {
     for (const r of this.rings) {
       if (r.active) continue;
       r.active = true;
       r.life = 0;
       r.maxLife = maxLife;
+      r.delay = delay;
       r.startScale = startScale;
       r.endScale = endScale;
+      r.baseOpacity = baseOpacity;
+      r.riseSpeed = riseSpeed;
       r.mesh.position.set(x, y, z);
+      r.mesh.rotation.set(tiltX, yaw, 0);
       r.mesh.scale.setScalar(startScale);
       r.mat.color.setHex(color);
-      r.mat.opacity = 0.9;
-      r.mesh.visible = true;
+      r.mat.opacity = baseOpacity;
+      r.mesh.visible = delay <= 0;
       break;
     }
   }
@@ -812,7 +1532,7 @@ export class VfxManager {
       pop.life = 0;
       pop.maxLife = 0.85;
       pop.velY = 1.55;
-      pop.baseScale = text.length > 6 ? 2.6 : 2.15;
+      pop.baseScale = text.length > 6 ? 2.65 : 2.2;
       pop.sprite.position.set(
         x + (Math.random() - 0.5) * 0.9,
         y + (priority ? 0.25 : 0),
@@ -830,39 +1550,44 @@ export class VfxManager {
     if (existing) return existing;
 
     const canvas = document.createElement('canvas');
-    canvas.width = 256;
-    canvas.height = 128;
+    canvas.width = 320;
+    canvas.height = 160;
     const ctx = canvas.getContext('2d')!;
 
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
+    // Expressive jagged comic starburst backing
     ctx.save();
-    ctx.translate(128, 64);
-    ctx.fillStyle = 'rgba(36, 27, 53, 0.42)';
+    ctx.translate(160, 80);
+    ctx.fillStyle = 'rgba(26, 18, 42, 0.56)';
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 4;
     ctx.beginPath();
-    const spikes = 10;
+    const spikes = 12;
     for (let i = 0; i < spikes * 2; i++) {
-      const r = i % 2 === 0 ? 54 : 36;
+      const r = i % 2 === 0 ? 68 : 42;
       const a = (i / (spikes * 2)) * Math.PI * 2;
-      const px = Math.cos(a) * r * 1.9;
-      const py = Math.sin(a) * r * 0.85;
+      const px = Math.cos(a) * r * 1.95;
+      const py = Math.sin(a) * r * 0.92;
       if (i === 0) ctx.moveTo(px, py);
       else ctx.lineTo(px, py);
     }
     ctx.closePath();
     ctx.fill();
+    ctx.globalAlpha = 0.45;
+    ctx.stroke();
     ctx.restore();
 
-    ctx.font = '900 44px Fredoka, Nunito, system-ui, sans-serif';
+    ctx.font = '900 54px Fredoka, Nunito, system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
-    ctx.lineWidth = 10;
-    ctx.strokeStyle = '#241b35';
-    ctx.strokeText(text, 128, 64, 232);
+    ctx.lineWidth = 14;
+    ctx.strokeStyle = '#1b132b';
+    ctx.strokeText(text, 160, 82, 286);
 
     ctx.fillStyle = color;
-    ctx.fillText(text, 128, 64, 232);
+    ctx.fillText(text, 160, 82, 286);
 
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -874,11 +1599,15 @@ export class VfxManager {
     c.active = true;
     c.mesh.visible = true;
     c.mesh.position.set(
-      this.confettiCenter.x + (Math.random() - 0.5) * 11,
-      randomY ? Math.random() * 8 : this.confettiCenter.y + Math.random() * 3,
-      this.confettiCenter.z + (Math.random() - 0.5) * 7
+      this.confettiCenter.x + (Math.random() - 0.5) * 12,
+      randomY ? Math.random() * 8.5 : this.confettiCenter.y + Math.random() * 3.2,
+      this.confettiCenter.z + (Math.random() - 0.5) * 7.5
     );
-    c.vel.set((Math.random() - 0.5) * 1.2, -(1.6 + Math.random() * 1.6), (Math.random() - 0.5) * 1.2);
+    c.vel.set(
+      (Math.random() - 0.5) * 1.4,
+      -(1.55 + Math.random() * 1.65),
+      (Math.random() - 0.5) * 1.4
+    );
     c.rotVel.set(3 + Math.random() * 5, 3 + Math.random() * 5, 3 + Math.random() * 5);
   }
 
