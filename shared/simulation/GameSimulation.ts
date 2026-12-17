@@ -1727,6 +1727,10 @@ export class GameSimulation {
     };
   }
 
+  getPhase(): GameSnapshot['phase'] {
+    return this.phase;
+  }
+
   getSnapshot(): GameSnapshot {
     return this.buildSnapshot([]);
   }

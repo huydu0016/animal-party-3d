@@ -19,6 +19,7 @@ import type {
   EmoteType,
   FighterSnapshot,
   GameSnapshot,
+  GraphicsQuality,
   LanInfo,
   LobbySettings,
   LobbyState,
@@ -67,6 +68,7 @@ export interface UIManagerCallbacks {
   onLobbyLeave: () => void;
   onToggleMute: () => void;
   onToggleBgm: () => void;
+  onToggleQuality: () => void;
   onToggleFullscreen: () => void;
   onEmote: (emote: EmoteType) => void;
   onTogglePause: () => void;
@@ -108,6 +110,7 @@ export class UIManager {
   private prefilledRoomCode = '';
   private muted = false;
   private bgmEnabled = true;
+  private quality: GraphicsQuality = 'high';
   private controlsCollapsed = false;
 
   // Active screen references
@@ -118,6 +121,7 @@ export class UIManager {
   private menuRoomCodeInput: HTMLInputElement | null = null;
   private menuMuteBtn: HTMLButtonElement | null = null;
   private menuBgmBtn: HTMLButtonElement | null = null;
+  private menuQualityBtn: HTMLButtonElement | null = null;
   private menuTaglineEl: HTMLElement | null = null;
   private menuGlbResetBtn: HTMLButtonElement | null = null;
   private menuGlbStatusEl: HTMLElement | null = null;
@@ -133,8 +137,15 @@ export class UIManager {
   private timerValueEl: HTMLElement | null = null;
   private hazardBannerEl: HTMLElement | null = null;
   private lastHazardWarning: string | null = null;
+  private lastRoundText = '';
+  private lastTimerText = '';
+  private lastTimerUrgent = false;
+  private lastRoundEndKey = '';
+  private lastPerfBadgeKey = '';
   private hudMuteBtn: HTMLButtonElement | null = null;
   private hudBgmBtn: HTMLButtonElement | null = null;
+  private hudQualityBtn: HTMLButtonElement | null = null;
+  private perfBadgeEl: HTMLElement | null = null;
   private controlsTextEl: HTMLElement | null = null;
   private controlsToggleBtn: HTMLButtonElement | null = null;
   private feedStackEl: HTMLElement | null = null;
@@ -168,6 +179,7 @@ export class UIManager {
     prefilledRoomCode?: string;
     muted: boolean;
     bgmEnabled: boolean;
+    quality?: GraphicsQuality;
   }): void {
     this.screenMode = 'menu';
     this.playerName = opts.name || 'Người Chơi';
@@ -193,6 +205,9 @@ export class UIManager {
     }
     this.muted = opts.muted;
     this.bgmEnabled = opts.bgmEnabled;
+    if (opts.quality !== undefined) {
+      this.quality = opts.quality;
+    }
     this.clearMatchRefs();
 
     this.screenEl.innerHTML = '';
@@ -218,13 +233,17 @@ export class UIManager {
 
     const headerActions = document.createElement('div');
     headerActions.className = 'ap-header-actions';
+    this.menuQualityBtn = this.makeQualityBtn((btn) => {
+      btn.blur();
+      this.callbacks.onToggleQuality();
+    });
     this.menuMuteBtn = this.makeIconBtn(this.muted ? '🔇' : '🔊', 'Âm thanh hiệu ứng', () =>
       this.callbacks.onToggleMute()
     );
     this.menuBgmBtn = this.makeIconBtn(this.bgmEnabled ? '🎵' : '🚫', 'Nhạc nền', () =>
       this.callbacks.onToggleBgm()
     );
-    headerActions.append(this.menuMuteBtn, this.menuBgmBtn);
+    headerActions.append(this.menuQualityBtn, this.menuMuteBtn, this.menuBgmBtn);
     header.append(brandWrap, headerActions);
     dock.appendChild(header);
 
@@ -599,6 +618,7 @@ export class UIManager {
     localPlayerId: string | null;
     muted: boolean;
     bgmEnabled: boolean;
+    quality?: GraphicsQuality;
     isMultiplayer: boolean;
     botDifficulty?: BotDifficulty;
   }): void {
@@ -607,10 +627,18 @@ export class UIManager {
     this.isMultiplayerMatch = opts.isMultiplayer;
     this.muted = opts.muted;
     this.bgmEnabled = opts.bgmEnabled;
+    if (opts.quality !== undefined) {
+      this.quality = opts.quality;
+    }
     if (opts.botDifficulty) {
       this.botDifficulty = opts.botDifficulty;
     }
     this.lastHazardWarning = null;
+    this.lastRoundText = 'Hiệp 1';
+    this.lastTimerText = '1:30';
+    this.lastTimerUrgent = false;
+    this.lastRoundEndKey = '';
+    this.lastPerfBadgeKey = '';
     this.renderedMatchEndPhase = false;
     this.fighterPillMap.clear();
 
@@ -648,6 +676,12 @@ export class UIManager {
 
     const topRight = document.createElement('div');
     topRight.className = 'ap-top-right';
+    const perfBadge = document.createElement('span');
+    perfBadge.className = 'ap-perf-badge';
+    perfBadge.textContent = '⚡ 60 FPS';
+    this.perfBadgeEl = perfBadge;
+    topRight.appendChild(perfBadge);
+
     if (!opts.isMultiplayer) {
       const pauseBtn = document.createElement('button');
       pauseBtn.type = 'button';
@@ -661,6 +695,10 @@ export class UIManager {
       });
       topRight.appendChild(pauseBtn);
     }
+    this.hudQualityBtn = this.makeQualityBtn((btn) => {
+      btn.blur();
+      this.callbacks.onToggleQuality();
+    });
     this.hudMuteBtn = this.makeIconBtn(this.muted ? '🔇' : '🔊', 'Tắt/Bật hiệu ứng', (btn) => {
       btn.blur();
       this.callbacks.onToggleMute();
@@ -681,7 +719,7 @@ export class UIManager {
       leaveBtn.blur();
       this.callbacks.onLeaveMatch();
     });
-    topRight.append(this.hudMuteBtn, this.hudBgmBtn, fsBtn, leaveBtn);
+    topRight.append(this.hudQualityBtn, this.hudMuteBtn, this.hudBgmBtn, fsBtn, leaveBtn);
 
     hudTop.append(scoreStrip, centerTop, topRight);
 
@@ -808,16 +846,28 @@ export class UIManager {
       }
     }
 
-    // 2. Round & Timer
+    // 2. Round & Timer (dirty-checked for zero DOM churn)
     if (this.roundBadgeEl) {
-      this.roundBadgeEl.textContent = `Hiệp ${snapshot.round}`;
+      const roundText = `Hiệp ${snapshot.round}`;
+      if (roundText !== this.lastRoundText) {
+        this.lastRoundText = roundText;
+        this.roundBadgeEl.textContent = roundText;
+      }
     }
     if (this.timerValueEl) {
       const secs = Math.max(0, Math.ceil(snapshot.roundTimer));
       const m = Math.floor(secs / 60);
       const s = secs % 60;
-      this.timerValueEl.textContent = `${m}:${String(s).padStart(2, '0')}`;
-      this.timerValueEl.classList.toggle('is-urgent', secs <= 15 && snapshot.phase === 'playing');
+      const timerText = `${m}:${String(s).padStart(2, '0')}`;
+      if (timerText !== this.lastTimerText) {
+        this.lastTimerText = timerText;
+        this.timerValueEl.textContent = timerText;
+      }
+      const urgent = secs <= 15 && snapshot.phase === 'playing';
+      if (urgent !== this.lastTimerUrgent) {
+        this.lastTimerUrgent = urgent;
+        this.timerValueEl.classList.toggle('is-urgent', urgent);
+      }
     }
 
     // 3. Hazard Warning
@@ -834,7 +884,7 @@ export class UIManager {
       }
     }
 
-    // 4. Round End Banner
+    // 4. Round End Banner (dirty-checked per second)
     if (this.roundEndEl) {
       if (snapshot.phase === 'round_end') {
         const countdown = Math.max(1, Math.ceil(snapshot.phaseTimer));
@@ -842,17 +892,22 @@ export class UIManager {
         const roundWinner =
           snapshot.winnerName ||
           (aliveFighters.length === 1 ? aliveFighters[0].name : null);
-        const headline = roundWinner
-          ? `🏆 ${this.escapeHtml(roundWinner)} thắng Hiệp ${snapshot.round}! +1 👑`
-          : snapshot.roundTimer <= 0
-            ? `⏰ Hết giờ! Hiệp ${snapshot.round} hòa!`
-            : `🤝 Hiệp ${snapshot.round} hòa!`;
-        this.roundEndEl.innerHTML = `
-          <div class="ap-round-end-title">${headline}</div>
-          <div class="ap-round-end-sub">Hiệp tiếp theo sau ${countdown}s...</div>
-        `;
-        this.roundEndEl.classList.remove('ap-hidden');
-      } else {
+        const roundEndKey = `${snapshot.round}|${roundWinner ?? ''}|${snapshot.roundTimer <= 0 ? 1 : 0}|${countdown}`;
+        if (roundEndKey !== this.lastRoundEndKey) {
+          this.lastRoundEndKey = roundEndKey;
+          const headline = roundWinner
+            ? `🏆 ${this.escapeHtml(roundWinner)} thắng Hiệp ${snapshot.round}! +1 👑`
+            : snapshot.roundTimer <= 0
+              ? `⏰ Hết giờ! Hiệp ${snapshot.round} hòa!`
+              : `🤝 Hiệp ${snapshot.round} hòa!`;
+          this.roundEndEl.innerHTML = `
+            <div class="ap-round-end-title">${headline}</div>
+            <div class="ap-round-end-sub">Hiệp tiếp theo sau ${countdown}s...</div>
+          `;
+          this.roundEndEl.classList.remove('ap-hidden');
+        }
+      } else if (this.lastRoundEndKey !== '') {
+        this.lastRoundEndKey = '';
         this.roundEndEl.classList.add('ap-hidden');
       }
     }
@@ -863,9 +918,9 @@ export class UIManager {
         if (!this.renderedMatchEndPhase) {
           this.renderedMatchEndPhase = true;
           this.renderMatchEndCard(snapshot, soloSummary);
+          this.matchEndEl.classList.remove('ap-hidden');
         }
-        this.matchEndEl.classList.remove('ap-hidden');
-      } else {
+      } else if (this.renderedMatchEndPhase) {
         this.renderedMatchEndPhase = false;
         this.matchEndEl.classList.add('ap-hidden');
       }
@@ -911,6 +966,40 @@ export class UIManager {
     }
     if (this.hudBgmBtn) {
       this.hudBgmBtn.textContent = bgmEnabled ? '🎵' : '🚫';
+    }
+  }
+
+  syncQualityButton(quality: GraphicsQuality): void {
+    this.quality = quality;
+    const label = this.formatQualityLabel(quality);
+    const title = this.formatQualityTitle(quality);
+    const isSmooth = quality === 'smooth';
+    for (const btn of [this.menuQualityBtn, this.hudQualityBtn]) {
+      if (!btn) continue;
+      btn.textContent = label;
+      btn.title = title;
+      btn.setAttribute('aria-label', title);
+      btn.classList.toggle('is-smooth', isSmooth);
+    }
+  }
+
+  updatePerfBadge(fps: number, pingMs: number | null): void {
+    if (this.screenMode !== 'match' || !this.perfBadgeEl) return;
+    const safeFps = Math.max(1, Math.round(fps));
+    const safePing = pingMs !== null ? Math.max(0, Math.round(pingMs)) : null;
+    const key = `${safeFps}|${safePing ?? ''}`;
+    if (key === this.lastPerfBadgeKey) return;
+    this.lastPerfBadgeKey = key;
+
+    if (safePing !== null) {
+      const dot = safePing < 70 ? '🟢' : safePing < 150 ? '🟡' : '🔴';
+      this.perfBadgeEl.textContent = `${dot} ${safePing}ms · ${safeFps} FPS`;
+      this.perfBadgeEl.classList.toggle('is-good', safePing < 70);
+      this.perfBadgeEl.classList.toggle('is-warn', safePing >= 70 && safePing < 150);
+      this.perfBadgeEl.classList.toggle('is-bad', safePing >= 150);
+    } else {
+      this.perfBadgeEl.textContent = `⚡ ${safeFps} FPS`;
+      this.perfBadgeEl.classList.remove('is-good', 'is-warn', 'is-bad');
     }
   }
 
@@ -1303,6 +1392,11 @@ export class UIManager {
     const isSelf = this.localPlayerId !== null && fighter.id === this.localPlayerId;
     const isKo = fighter.alive && fighter.action === 'ko';
     const isEliminated = !fighter.alive;
+    const roleKey =
+      !this.isMultiplayerMatch && fighter.isBot && fighter.personality ? fighter.personality : '';
+    const hudKey = `${isSelf ? 1 : 0}|${isKo ? 1 : 0}|${isEliminated ? 1 : 0}|${fighter.color}|${fighter.animal}|${roleKey}|${fighter.name}|${fighter.score}|${targetScore}|${fighter.weaponType ?? ''}`;
+    if (pill.dataset.hudKey === hudKey) return;
+    pill.dataset.hudKey = hudKey;
 
     pill.classList.toggle('is-self', isSelf);
     pill.classList.toggle('is-ko', isKo);
@@ -1524,6 +1618,28 @@ export class UIManager {
     return group;
   }
 
+  private formatQualityLabel(quality: GraphicsQuality): string {
+    return quality === 'smooth' ? '⚡ Mượt' : '✨ Cao';
+  }
+
+  private formatQualityTitle(quality: GraphicsQuality): string {
+    return quality === 'smooth'
+      ? 'Đồ họa Mượt (tối ưu FPS cao) — nhấn để chuyển Cao'
+      : 'Đồ họa Cao (bóng đổ & ánh sáng) — nhấn để chuyển Mượt';
+  }
+
+  private makeQualityBtn(onClick: (btn: HTMLButtonElement) => void): HTMLButtonElement {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `ap-btn ap-btn-sm ap-btn-quality${this.quality === 'smooth' ? ' is-smooth' : ''}`;
+    btn.textContent = this.formatQualityLabel(this.quality);
+    const title = this.formatQualityTitle(this.quality);
+    btn.title = title;
+    btn.setAttribute('aria-label', title);
+    btn.addEventListener('click', () => onClick(btn));
+    return btn;
+  }
+
   private makeIconBtn(
     label: string,
     title: string,
@@ -1622,6 +1738,7 @@ export class UIManager {
     this.menuRoomCodeInput = null;
     this.menuMuteBtn = null;
     this.menuBgmBtn = null;
+    this.menuQualityBtn = null;
     this.menuTaglineEl = null;
     this.menuGlbResetBtn = null;
     this.menuGlbStatusEl = null;
@@ -1632,8 +1749,16 @@ export class UIManager {
     this.roundBadgeEl = null;
     this.timerValueEl = null;
     this.hazardBannerEl = null;
+    this.lastHazardWarning = null;
+    this.lastRoundText = '';
+    this.lastTimerText = '';
+    this.lastTimerUrgent = false;
+    this.lastRoundEndKey = '';
+    this.lastPerfBadgeKey = '';
     this.hudMuteBtn = null;
     this.hudBgmBtn = null;
+    this.hudQualityBtn = null;
+    this.perfBadgeEl = null;
     this.controlsTextEl = null;
     this.controlsToggleBtn = null;
     this.feedStackEl = null;

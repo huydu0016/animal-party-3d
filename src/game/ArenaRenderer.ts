@@ -40,6 +40,7 @@ export class ArenaRenderer {
   private subPropeller: THREE.Group | null = null;
   private subBeacons: THREE.MeshStandardMaterial[] = [];
   private subSirenHalos: THREE.Mesh[] = [];
+  private waveAccum = 0;
 
   // Iceberg refs
   private iceOceanMesh: THREE.Mesh | null = null;
@@ -65,6 +66,54 @@ export class ArenaRenderer {
     } else {
       this.buildSkywing();
     }
+  }
+
+  public getGroundYAt(x: number, z: number, hazard: HazardSnapshot | null): number | null {
+    const map = hazard?.map ?? this.currentMap;
+    if (!map) return null;
+
+    if (map === 'submarine') {
+      const ax = Math.abs(x);
+      const az = Math.abs(z);
+      if (ax <= 2.05 && az <= 1.45) return 2.9;
+      if (ax >= 1.75 && ax <= 2.85 && az <= 1.25) return 1.9;
+      if (ax >= 2.55 && ax <= 3.85 && az <= 1.25) return 0.9;
+      if (ax <= 8.05 && az <= 3.25) return 0;
+      if (ax <= 10.85 && az <= 2.05) return 0;
+      return null;
+    }
+
+    if (map === 'iceberg') {
+      if (hazard?.map === 'iceberg') {
+        const tiles = hazard.tiles;
+        for (let i = 0; i < tiles.length; i++) {
+          const t = tiles[i];
+          if (t.state !== 'solid' && t.state !== 'shaking') continue;
+          const r = t.id === 0 ? 4.8 : 3.4;
+          const dx = x - t.x;
+          const dz = z - t.z;
+          if (dx * dx + dz * dz <= r * r) return 0;
+        }
+        return null;
+      }
+      if (x * x + z * z <= 4.8 * 4.8) return 0;
+      for (let k = 0; k < 6; k++) {
+        const a = (k * Math.PI) / 3;
+        const dx = x - Math.cos(a) * 7.6;
+        const dz = z - Math.sin(a) * 7.6;
+        if (dx * dx + dz * dz <= 3.4 * 3.4) return 0;
+      }
+      return null;
+    }
+
+    // skywing
+    const ax = Math.abs(x);
+    const az = Math.abs(z);
+    if (x >= 4.45 && x <= 7.15 && az <= 1.35) return 1.1;
+    if (x >= -8.55 && x <= -5.05 && az <= 3.75) return 0.2;
+    if (ax <= 8.05 && az <= 1.95) return 0;
+    if (ax <= 2.65 && az <= 8.65) return 0;
+    return null;
   }
 
   public getFloorMeshes(): THREE.Object3D[] {
@@ -125,6 +174,7 @@ export class ArenaRenderer {
     this.subPropeller = null;
     this.subBeacons = [];
     this.subSirenHalos = [];
+    this.waveAccum = 0;
 
     this.iceOceanMesh = null;
     this.iceTiles.clear();
@@ -685,8 +735,8 @@ export class ArenaRenderer {
       this.subSirenHalos.push(halo);
     }
 
-    // Glistening translucent ocean surface
-    const oceanGeo = new THREE.PlaneGeometry(130, 130, 44, 44);
+    // Glistening translucent ocean surface (20x20 optimized vertex wave grid)
+    const oceanGeo = new THREE.PlaneGeometry(130, 130, 20, 20);
     oceanGeo.rotateX(-Math.PI / 2);
     const posAttr = oceanGeo.attributes.position as THREE.BufferAttribute;
     this.subOceanBaseY = new Float32Array(posAttr.count);
@@ -733,7 +783,7 @@ export class ArenaRenderer {
     this.subFoamRing = foam;
   }
 
-  private updateSubmarine(hazard: HazardSnapshot | null, _dt: number, time: number): void {
+  private updateSubmarine(hazard: HazardSnapshot | null, dt: number, time: number): void {
     const waterLevel = hazard?.map === 'submarine' ? hazard.waterLevel : -1.2;
     const rising = hazard?.map === 'submarine' ? hazard.rising : false;
 
@@ -755,7 +805,9 @@ export class ArenaRenderer {
       this.subWakeRing.visible = this.subWaterPlane.position.y < -0.15;
     }
 
-    if (this.subOceanMesh && this.subOceanBaseY) {
+    this.waveAccum += dt;
+    if (this.waveAccum >= 0.033 && this.subOceanMesh && this.subOceanBaseY) {
+      this.waveAccum %= 0.033;
       const geo = this.subOceanMesh.geometry;
       const pos = geo.attributes.position as THREE.BufferAttribute;
       for (let i = 0; i < pos.count; i++) {

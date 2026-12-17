@@ -29,6 +29,8 @@ export type BotPersonality = 'brawler' | 'acrobat' | 'trickster' | 'grappler';
 
 export type SoloMode = 'classic' | 'weapons' | 'duel';
 
+export type GraphicsQuality = 'high' | 'smooth';
+
 export interface AccessoryMetadata {
   id: AccessoryId;
   name: string;
@@ -254,12 +256,14 @@ export type ClientMessage =
   | { type: 'start_game' }
   | { type: 'input'; input: PlayerInput }
   | { type: 'play_again' }
-  | { type: 'leave_room' };
+  | { type: 'leave_room' }
+  | { type: 'ping'; t: number };
 
 export type ServerMessage =
   | { type: 'room_joined'; roomCode: string; playerId: string; lobby: LobbyState }
   | { type: 'lobby_state'; lobby: LobbyState }
   | { type: 'game_snapshot'; snapshot: GameSnapshot }
+  | { type: 'pong'; t: number }
   | { type: 'error'; message: string };
 
 export interface AnimalMetadata {

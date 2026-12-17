@@ -16,6 +16,7 @@ import type {
   FighterSnapshot,
   GameEvent,
   GameSnapshot,
+  GraphicsQuality,
   LanInfo,
   LobbySettings,
   LobbyState,
@@ -53,6 +54,7 @@ export class GameController {
   private botDifficulty: BotDifficulty = 'normal';
   private soloWinStreak = 0;
   private soloOutcomeRecorded = false;
+  private graphicsQuality: GraphicsQuality = this.loadGraphicsQuality();
   private playerName = 'Người Chơi';
   private pointerDownPos: { x: number; y: number } | null = null;
   private pointerDragged = false;
@@ -67,6 +69,10 @@ export class GameController {
   private activeMap: MapId | null = null;
   private lastPhase: GameSnapshot['phase'] | null = null;
   private latestSnapshot: GameSnapshot | null = null;
+  private currentFps = 60;
+  private fpsAccumSec = 0;
+  private fpsFrameCount = 0;
+  private currentPingMs: number | null = null;
   private readonly lastAttackerByTarget = new Map<
     string,
     { actorId?: string; weaponType?: WeaponType; timeMs: number }
@@ -146,6 +152,7 @@ export class GameController {
     mount.append(canvasHost, uiHost);
 
     this.scene = new SceneManager(canvasHost);
+    this.scene.setGraphicsQuality(this.graphicsQuality);
     this.sound = new SoundManager();
     this.input = new InputManager(this.scene.getCanvas());
 
@@ -176,6 +183,7 @@ export class GameController {
       onLobbyLeave: () => this.leaveToMenu(),
       onToggleMute: () => this.toggleMute(),
       onToggleBgm: () => this.toggleBgm(),
+      onToggleQuality: () => this.toggleQuality(),
       onToggleFullscreen: () => this.toggleFullscreen(),
       onEmote: (emote) => this.triggerEmote(emote),
       onTogglePause: () => this.toggleSoloPause(),
@@ -198,6 +206,7 @@ export class GameController {
       prefilledRoomCode: prefilledRoom,
       muted: this.sound.isMuted(),
       bgmEnabled: this.sound.isBgmEnabled(),
+      quality: this.graphicsQuality,
     });
 
     void this.prefetchLanInfo();
@@ -241,6 +250,17 @@ export class GameController {
     this.lastFrameMs = now;
     const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
 
+    this.fpsAccumSec += Math.max(0, Math.min(rawDt, 0.5));
+    this.fpsFrameCount += 1;
+    if (this.fpsAccumSec >= 0.5) {
+      this.currentFps = Math.max(1, Math.round(this.fpsFrameCount / this.fpsAccumSec));
+      this.fpsAccumSec = 0;
+      this.fpsFrameCount = 0;
+      if (this.screen === 'match') {
+        this.ui.updatePerfBadge(this.currentFps, this.currentPingMs);
+      }
+    }
+
     const isPaused = Boolean(this.localClient?.isPaused());
 
     if (this.screen === 'match' && !isPaused) {
@@ -252,7 +272,12 @@ export class GameController {
         this.localClient.tick(dt);
       }
       if (this.latestSnapshot && this.latestSnapshot.phase !== 'match_end') {
-        this.scene.updateMatch(this.latestSnapshot, dt, this.localPlayerId);
+        this.scene.updateMatch(
+          this.latestSnapshot,
+          dt,
+          this.localPlayerId,
+          this.netClient ? playerInput : null
+        );
       }
     }
 
@@ -389,14 +414,17 @@ export class GameController {
     this.lastAttackerByTarget.clear();
 
     this.screen = 'match';
+    this.currentPingMs = null;
     this.input.setInMatch(true);
     this.ui.showMatch({
       localPlayerId: localId,
       muted: this.sound.isMuted(),
       bgmEnabled: this.sound.isBgmEnabled(),
+      quality: this.graphicsQuality,
       isMultiplayer: false,
       botDifficulty: this.botDifficulty,
     });
+    this.ui.updatePerfBadge(this.currentFps, this.currentPingMs);
 
     client.emitInitialSnapshot();
   }
@@ -538,10 +566,18 @@ export class GameController {
             localPlayerId: this.localPlayerId,
             muted: this.sound.isMuted(),
             bgmEnabled: this.sound.isBgmEnabled(),
+            quality: this.graphicsQuality,
             isMultiplayer: true,
           });
+          this.ui.updatePerfBadge(this.currentFps, this.currentPingMs);
         }
         this.handleSnapshot(snapshot);
+      },
+      onPing: (pingMs) => {
+        this.currentPingMs = pingMs;
+        if (this.screen === 'match') {
+          this.ui.updatePerfBadge(this.currentFps, this.currentPingMs);
+        }
       },
       onError: (message) => {
         this.ui.showErrorToast(message);
@@ -792,6 +828,7 @@ export class GameController {
       hasCustomModel: this.scene.hasCustomAnimalGlb(this.selectedAnimal),
       muted: this.sound.isMuted(),
       bgmEnabled: this.sound.isBgmEnabled(),
+      quality: this.graphicsQuality,
     });
   }
 
@@ -805,6 +842,34 @@ export class GameController {
     this.netClient = null;
     this.localPlayerId = null;
     this.currentLobby = null;
+    this.currentPingMs = null;
+  }
+
+  private loadGraphicsQuality(): GraphicsQuality {
+    try {
+      const saved = window.localStorage?.getItem('ap_quality');
+      return saved === 'smooth' ? 'smooth' : 'high';
+    } catch {
+      return 'high';
+    }
+  }
+
+  private toggleQuality(): void {
+    this.sound.unlock();
+    this.sound.playUiClick();
+    this.graphicsQuality = this.graphicsQuality === 'high' ? 'smooth' : 'high';
+    try {
+      window.localStorage?.setItem('ap_quality', this.graphicsQuality);
+    } catch {
+      // ignore storage failure
+    }
+    this.scene.setGraphicsQuality(this.graphicsQuality);
+    this.ui.syncQualityButton(this.graphicsQuality);
+    this.ui.showInfoToast(
+      this.graphicsQuality === 'smooth'
+        ? '⚡ Chế độ Mượt: tối ưu FPS tối đa'
+        : '✨ Chế độ Cao: bật bóng đổ & ánh sáng'
+    );
   }
 
   private toggleMute(): void {

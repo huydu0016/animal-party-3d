@@ -796,6 +796,22 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
     assertFiniteSnapshot(latest1, 'ws-c1-latest');
     assertFiniteSnapshot(latest2, 'ws-c2-latest');
 
+    // Verify WebSocket ping -> pong RTT response
+    const pingSentAt = 123456.75;
+    client1.send({ type: 'ping', t: pingSentAt });
+    const pongMsg = await client1.waitFor((m) => m.type === 'pong');
+    assert.equal(pongMsg.type, 'pong');
+    assert.equal(pongMsg.t, pingSentAt, 'Server pong must echo exact client ping timestamp');
+
+    // Verify compactSnapshot 2-decimal rounding on broadcasted snapshots from tickAllRooms
+    const isRounded2 = (n: number): boolean => Math.abs(n - Math.round(n * 100) / 100) < 1e-9;
+    assert.ok(isRounded2(latest1.roundTimer), `Expected rounded roundTimer, got ${latest1.roundTimer}`);
+    for (const f of latest1.fighters) {
+      for (const val of [f.x, f.y, f.z, f.vx, f.vy, f.vz, f.facing, f.stamina]) {
+        assert.ok(isRounded2(val), `Expected <=2 decimal rounded value on fighter ${f.id}, got ${val}`);
+      }
+    }
+
     const movedEnough = (f: FighterSnapshot): boolean => {
       const init = initialPos.get(f.id)!;
       return Math.hypot(f.x - init.x, f.z - init.z) > 0.4;
@@ -810,7 +826,7 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
     assert.ok(botsLatest.some(movedEnough), 'Bots should move in game_snapshot');
 
     console.log(
-      `   ✓ Server /api/lan-info, room ${roomCode}, animal switch, match start, and ${client1.snapshots.length}/${client2.snapshots.length} synced snapshots verified.`
+      `   ✓ Server /api/lan-info, room ${roomCode}, ping/pong, 2-decimal rounded 30Hz snapshots (${client1.snapshots.length}/${client2.snapshots.length}) verified.`
     );
   } catch (err) {
     console.error('Server stdout:', stdout);

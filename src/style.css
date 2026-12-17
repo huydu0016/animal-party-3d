@@ -914,8 +914,50 @@
 .ap-top-right {
   display: flex;
   justify-content: flex-end;
-  gap: 7px;
+  align-items: center;
+  gap: 6px;
   flex-wrap: wrap;
+}
+
+.ap-btn-quality {
+  background: linear-gradient(180deg, #fffdf4 0%, #e7f6ff 100%);
+  color: #163d66;
+}
+
+.ap-btn-quality.is-smooth {
+  background: linear-gradient(180deg, #eafff2 0%, #b7f5d0 100%);
+  color: #0e4724;
+}
+
+.ap-perf-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 12px;
+  border: 2.5px solid var(--ap-border);
+  background: rgba(255, 253, 246, 0.92);
+  box-shadow: 0 3px 0 rgba(44, 33, 64, 0.25);
+  font-family: var(--ap-font-display);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ap-ink);
+  white-space: nowrap;
+}
+
+.ap-perf-badge.is-good {
+  background: #e9fcf0;
+  color: #125c2f;
+}
+
+.ap-perf-badge.is-warn {
+  background: #fff8dc;
+  color: #6b4900;
+}
+
+.ap-perf-badge.is-bad {
+  background: #ffe6e6;
+  color: #8c1717;
 }
 
 .ap-bottom-left {

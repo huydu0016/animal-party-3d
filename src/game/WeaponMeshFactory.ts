@@ -11,6 +11,7 @@ export interface WeaponVisual {
   fuseSpark: THREE.Mesh | null;
   bombBodyMat: THREE.MeshStandardMaterial | null;
   candyGlowMat: THREE.MeshStandardMaterial | null;
+  renderPos: THREE.Vector3;
 }
 
 /**
@@ -289,17 +290,44 @@ export class WeaponMeshFactory {
       fuseSpark,
       bombBodyMat,
       candyGlowMat,
+      renderPos: new THREE.Vector3(snapshot.x, snapshot.y, snapshot.z),
     };
-    this.updateWeaponVisual(visual, snapshot, 0);
+    this.updateWeaponVisual(visual, snapshot, 0, 1 / 60, 0);
     return visual;
   }
 
-  public updateWeaponVisual(visual: WeaponVisual, snapshot: WeaponSnapshot, time: number): void {
+  public updateWeaponVisual(
+    visual: WeaponVisual,
+    snapshot: WeaponSnapshot,
+    time: number,
+    dt = 1 / 60,
+    leadTime = 0
+  ): void {
     const isHeld = snapshot.holderId !== null;
     visual.root.visible = !isHeld;
-    if (isHeld) return;
+    if (isHeld) {
+      visual.renderPos.set(snapshot.x, snapshot.y, snapshot.z);
+      return;
+    }
 
-    visual.bodyGroup.position.set(snapshot.x, snapshot.y, snapshot.z);
+    const targetX = snapshot.x + snapshot.vx * leadTime;
+    const targetY = snapshot.y + snapshot.vy * leadTime;
+    const targetZ = snapshot.z + snapshot.vz * leadTime;
+    const dx = targetX - visual.renderPos.x;
+    const dy = targetY - visual.renderPos.y;
+    const dz = targetZ - visual.renderPos.z;
+    const distSq = dx * dx + dy * dy + dz * dz;
+
+    if (distSq > 25) {
+      visual.renderPos.set(targetX, targetY, targetZ);
+    } else {
+      const alpha = 1 - Math.exp(-20 * dt);
+      visual.renderPos.x += dx * alpha;
+      visual.renderPos.y += dy * alpha;
+      visual.renderPos.z += dz * alpha;
+    }
+
+    visual.bodyGroup.position.copy(visual.renderPos);
     visual.bodyGroup.rotation.set(
       snapshot.dropping ? Math.sin(time * 3.2) * 0.12 : 0,
       snapshot.rotY + (snapshot.type === 'candy' ? time * 2.2 : 0),
@@ -309,7 +337,11 @@ export class WeaponMeshFactory {
     visual.parachuteGroup.visible = snapshot.dropping;
     visual.targetRing.visible = snapshot.dropping;
     if (snapshot.dropping) {
-      visual.targetRing.position.set(snapshot.x, snapshot.dropTargetY + 0.04, snapshot.z);
+      visual.targetRing.position.set(
+        visual.renderPos.x,
+        snapshot.dropTargetY + 0.04,
+        visual.renderPos.z
+      );
       const pulse = 0.88 + Math.sin(time * 7) * 0.14;
       visual.targetRing.scale.setScalar(pulse);
     }

@@ -184,8 +184,9 @@ const server = http.createServer((req, res) => {
   res.end(JSON.stringify({ error: 'Not Found' }));
 });
 
-const wss = new WebSocketServer({ server, path: '/ws' });
-wss.on('connection', (ws) => {
+const wss = new WebSocketServer({ server, path: '/ws', perMessageDeflate: false });
+wss.on('connection', (ws, req) => {
+  req?.socket?.setNoDelay?.(true);
   roomManager.handleConnection(ws);
 });
 

@@ -4,6 +4,8 @@ import type {
   AnimalId,
   BotDifficulty,
   ClientMessage,
+  GameSnapshot,
+  HazardSnapshot,
   LobbyPlayer,
   LobbySettings,
   LobbyState,
@@ -25,6 +27,84 @@ import {
 import { GameSimulation } from '../shared/simulation/GameSimulation';
 
 const ROOM_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const BROADCAST_INTERVAL = 1 / 30;
+
+function r2(n: number): number {
+  return Math.round(n * 100) / 100 || 0;
+}
+
+function compactHazard(h: HazardSnapshot): HazardSnapshot {
+  if (h.map === 'submarine') {
+    return { ...h, waterLevel: r2(h.waterLevel) };
+  }
+  if (h.map === 'iceberg') {
+    return {
+      ...h,
+      tiles: h.tiles.map((t) => ({
+        ...t,
+        x: r2(t.x),
+        z: r2(t.z),
+        sinkY: r2(t.sinkY),
+      })),
+    };
+  }
+  return {
+    ...h,
+    windX: r2(h.windX),
+    windZ: r2(h.windZ),
+    windStrength: r2(h.windStrength),
+    planeTiltZ: r2(h.planeTiltZ),
+  };
+}
+
+function compactSnapshot(s: GameSnapshot): GameSnapshot {
+  return {
+    ...s,
+    roundTimer: r2(s.roundTimer),
+    phaseTimer: r2(s.phaseTimer),
+    fighters: s.fighters.map((f) => ({
+      ...f,
+      x: r2(f.x),
+      y: r2(f.y),
+      z: r2(f.z),
+      vx: r2(f.vx),
+      vy: r2(f.vy),
+      vz: r2(f.vz),
+      facing: r2(f.facing),
+      tiltX: r2(f.tiltX),
+      tiltZ: r2(f.tiltZ),
+      spinY: r2(f.spinY),
+      stamina: r2(f.stamina),
+      hp: r2(f.hp),
+      koTimer: r2(f.koTimer),
+      actionTimer: r2(f.actionTimer),
+      powerTimer: r2(f.powerTimer),
+      emoteTimer: r2(f.emoteTimer),
+      invulnTimer: r2(f.invulnTimer),
+    })),
+    weapons: s.weapons.map((w) => ({
+      ...w,
+      x: r2(w.x),
+      y: r2(w.y),
+      z: r2(w.z),
+      vx: r2(w.vx),
+      vy: r2(w.vy),
+      vz: r2(w.vz),
+      rotY: r2(w.rotY),
+      fuseTimer: r2(w.fuseTimer),
+      maxFuse: r2(w.maxFuse),
+      dropTargetY: r2(w.dropTargetY),
+    })),
+    hazard: compactHazard(s.hazard),
+    events: s.events.map((e) => ({
+      ...e,
+      x: r2(e.x),
+      y: r2(e.y),
+      z: r2(e.z),
+      intensity: e.intensity !== undefined ? r2(e.intensity) : undefined,
+    })),
+  };
+}
 
 interface RoomPlayer extends LobbyPlayer {
   ws: WebSocket;
@@ -103,6 +183,14 @@ export class RoomManager {
   }
 
   private handleMessage(ws: WebSocket, msg: ClientMessage): void {
+    if (msg.type === 'ping') {
+      this.send(ws, {
+        type: 'pong',
+        t: typeof msg.t === 'number' && Number.isFinite(msg.t) ? msg.t : 0,
+      });
+      return;
+    }
+
     const session = this.sessions.get(ws);
     if (!session) return;
 
@@ -304,7 +392,7 @@ export class RoomManager {
         this.broadcastLobby(room);
         this.broadcastToRoom(room, {
           type: 'game_snapshot',
-          snapshot: room.simulation.flushSnapshot(),
+          snapshot: compactSnapshot(room.simulation.flushSnapshot()),
         });
         break;
       }
@@ -319,8 +407,8 @@ export class RoomManager {
       case 'play_again': {
         const room = this.getRoomForSession(session);
         if (!room || room.phase !== 'playing' || !room.simulation) return;
-        const snap = room.simulation.getSnapshot();
-        if (room.hostId !== session.playerId && snap.phase !== 'match_end') {
+        const phase = room.simulation.getPhase();
+        if (room.hostId !== session.playerId && phase !== 'match_end') {
           return;
         }
         room.simulation.resetMatch();
@@ -328,7 +416,7 @@ export class RoomManager {
         room.broadcastAccum = 0;
         this.broadcastToRoom(room, {
           type: 'game_snapshot',
-          snapshot: room.simulation.flushSnapshot(),
+          snapshot: compactSnapshot(room.simulation.flushSnapshot()),
         });
         break;
       }
@@ -384,14 +472,15 @@ export class RoomManager {
       const dt = Math.min(0.1, Math.max(0.001, (now - room.lastTickMs) / 1000));
       room.lastTickMs = now;
 
-      const prevPhase = room.simulation.getSnapshot().phase;
+      const prevPhase = room.simulation.getPhase();
       room.simulation.step(dt);
-      const currPhase = room.simulation.getSnapshot().phase;
+      const currPhase = room.simulation.getPhase();
 
       room.broadcastAccum += dt;
-      if (currPhase !== prevPhase || room.broadcastAccum >= 0.04) {
-        room.broadcastAccum = currPhase !== prevPhase ? 0 : room.broadcastAccum % 0.04;
-        const snapshot = room.simulation.flushSnapshot();
+      if (currPhase !== prevPhase || room.broadcastAccum >= BROADCAST_INTERVAL) {
+        room.broadcastAccum =
+          currPhase !== prevPhase ? 0 : room.broadcastAccum % BROADCAST_INTERVAL;
+        const snapshot = compactSnapshot(room.simulation.flushSnapshot());
         this.broadcastToRoom(room, { type: 'game_snapshot', snapshot });
       }
     }

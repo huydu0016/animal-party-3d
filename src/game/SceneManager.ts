@@ -6,8 +6,10 @@ import type {
   FighterSnapshot,
   GameEvent,
   GameSnapshot,
+  GraphicsQuality,
   HazardSnapshot,
   MapId,
+  PlayerInput,
 } from '../../shared/types';
 import { AnimalMeshFactory, type AnimalRig } from './AnimalMeshFactory';
 import { ArenaRenderer } from './ArenaRenderer';
@@ -45,6 +47,8 @@ export class SceneManager {
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
   private readonly envRenderTarget: THREE.WebGLRenderTarget;
+  private readonly envMapTex: THREE.Texture;
+  private graphicsQuality: GraphicsQuality = 'high';
 
   private readonly sunLight: THREE.DirectionalLight;
   private readonly hemiLight: THREE.HemisphereLight;
@@ -87,15 +91,20 @@ export class SceneManager {
   private readonly fighterInterp = new Map<string, FighterInterp>();
   private readonly weaponVisuals = new Map<string, WeaponVisual>();
   private latestHazard: HazardSnapshot | null = null;
+  private lastSnapshotRef: GameSnapshot | null = null;
+  private snapshotAge = 0;
 
-  // Dynamic camera, shake, hitstop & contact shadow raycaster
+  // Client-side local player prediction for zero-latency online feel
+  private prevPredInput: PlayerInput | null = null;
+  private localPredAction: FighterSnapshot['action'] | null = null;
+  private localPredTimer = 0;
+  private localPredHand: 'left' | 'right' = 'left';
+
+  // Dynamic camera, shake & hitstop state
   private readonly camTargetPos = new THREE.Vector3(0, 10.5, 16.5);
   private readonly camTargetLook = new THREE.Vector3(0, 0.5, 0);
   private readonly camCurrentLook = new THREE.Vector3(0, 0.5, 0);
   private readonly camBasePos = new THREE.Vector3(0, 10.5, 16.5);
-  private readonly shadowRaycaster = new THREE.Raycaster();
-  private readonly shadowRayOrigin = new THREE.Vector3();
-  private readonly shadowRayDown = new THREE.Vector3(0, -1, 0);
   private shakeIntensity = 0;
   private hitstopTimer = 0;
 
@@ -158,7 +167,7 @@ export class SceneManager {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.domElement.style.touchAction = 'none';
 
     this.container.appendChild(this.renderer.domElement);
@@ -171,7 +180,8 @@ export class SceneManager {
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     const roomEnv = new RoomEnvironment();
     this.envRenderTarget = pmrem.fromScene(roomEnv, 0.04);
-    this.scene.environment = this.envRenderTarget.texture;
+    this.envMapTex = this.envRenderTarget.texture;
+    this.scene.environment = this.envMapTex;
     this.scene.environmentIntensity = 0.42;
     roomEnv.dispose();
     pmrem.dispose();
@@ -216,7 +226,7 @@ export class SceneManager {
     this.sunLight = new THREE.DirectionalLight(0xfff6e5, 2.05);
     this.sunLight.position.set(12, 22, 14);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.mapSize.set(1024, 1024);
     this.sunLight.shadow.camera.near = 1;
     this.sunLight.shadow.camera.far = 65;
     this.sunLight.shadow.camera.left = -16;
@@ -235,8 +245,6 @@ export class SceneManager {
     this.matchGroup.add(this.arenaRenderer.root);
     this.scene.add(this.menuGroup, this.matchGroup, this.podiumGroup, this.vfx.root);
 
-    this.shadowRaycaster.far = 12;
-
     const canvas = this.renderer.domElement;
     canvas.addEventListener('pointerdown', this.onPointerDown);
     window.addEventListener('pointermove', this.onPointerMove);
@@ -250,6 +258,27 @@ export class SceneManager {
     });
 
     this.resize();
+  }
+
+  public setGraphicsQuality(quality: GraphicsQuality): void {
+    this.graphicsQuality = quality;
+    if (quality === 'high') {
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+      this.renderer.shadowMap.enabled = true;
+      this.renderer.shadowMap.needsUpdate = true;
+      this.sunLight.castShadow = true;
+      this.scene.environment = this.envMapTex;
+    } else {
+      this.renderer.setPixelRatio(1);
+      this.renderer.shadowMap.enabled = false;
+      this.sunLight.castShadow = false;
+      this.scene.environment = null;
+    }
+    this.resize();
+  }
+
+  public getGraphicsQuality(): GraphicsQuality {
+    return this.graphicsQuality;
   }
 
   public setModeMenu(animal: AnimalId, accessory?: AccessoryId): void {
@@ -428,16 +457,34 @@ export class SceneManager {
     this.snapPodiumCamera();
   }
 
-  public updateMatch(snapshot: GameSnapshot, dt: number, localPlayerId?: string | null): void {
+  public updateMatch(
+    snapshot: GameSnapshot,
+    dt: number,
+    localPlayerId?: string | null,
+    localInput?: PlayerInput | null
+  ): void {
     if (this.mode !== 'match') return;
 
     this.latestHazard = snapshot.hazard;
+    if (snapshot !== this.lastSnapshotRef) {
+      this.lastSnapshotRef = snapshot;
+      this.snapshotAge = 0;
+    } else {
+      this.snapshotAge = Math.min(0.12, this.snapshotAge + dt);
+    }
+    const lead = Math.min(this.snapshotAge, 0.085);
+
     const frozenByHitstop = this.hitstopTimer > 0;
     if (!frozenByHitstop) {
       this.arenaRenderer.update(snapshot.hazard, dt, this.elapsedTime);
     }
-    this.arenaRenderer.root.updateMatrixWorld(true);
-    const floorMeshes = this.arenaRenderer.getFloorMeshes();
+
+    if (this.localPredTimer > 0 && !frozenByHitstop) {
+      this.localPredTimer = Math.max(0, this.localPredTimer - dt);
+      if (this.localPredTimer === 0) {
+        this.localPredAction = null;
+      }
+    }
 
     let maxScore = 0;
     for (const f of snapshot.fighters) {
@@ -470,44 +517,158 @@ export class SceneManager {
         this.matchGroup.add(rig.root);
       }
 
+      const isLocal = Boolean(localPlayerId && f.id === localPlayerId);
+
+      // Velocity-extrapolated continuous target for smooth 60-144 FPS networked rendering
+      let predX = f.x;
+      let predY = f.y;
+      let predZ = f.z;
+      if (f.grabbedById === null && f.alive) {
+        predX += f.vx * lead;
+        predZ += f.vz * lead;
+        predY += f.vy * lead;
+        if (!f.grounded) {
+          predY = Math.max(f.y - 0.8, predY - 13 * lead * lead);
+        }
+      }
+
+      const canPredictLocal =
+        isLocal &&
+        Boolean(localInput) &&
+        f.alive &&
+        f.action !== 'ko' &&
+        !f.grabbedById &&
+        snapshot.phase === 'playing';
+
+      let rigSnapshot = f;
+
       let interp = this.fighterInterp.get(f.id);
       const isNewInterp = !interp;
       if (!interp) {
         interp = {
-          pos: new THREE.Vector3(f.x, f.y, f.z),
+          pos: new THREE.Vector3(predX, predY, predZ),
           facing: f.facing,
           lastDustAt: 0,
         };
         this.fighterInterp.set(f.id, interp);
       } else if (!frozenByHitstop) {
-        const distSq =
-          (f.x - interp.pos.x) ** 2 + (f.y - interp.pos.y) ** 2 + (f.z - interp.pos.z) ** 2;
-        if (distSq > 20) {
-          interp.pos.set(f.x, f.y, f.z);
-          interp.facing = f.facing;
+        if (canPredictLocal && localInput) {
+          const moveMag = Math.hypot(localInput.moveX, localInput.moveZ);
+          let mx = 0;
+          let mz = 0;
+          if (moveMag > 0.1) {
+            const norm = moveMag > 1 ? moveMag : 1;
+            mx = localInput.moveX / norm;
+            mz = localInput.moveZ / norm;
+          }
+
+          // Instant facing steering
+          if (moveMag > 0.1 && f.action !== 'dropkick' && f.action !== 'headbutt') {
+            const targetFacing = Math.atan2(mx, mz);
+            interp.facing += shortestAngleDiff(interp.facing, targetFacing) * (1 - Math.exp(-26 * dt));
+          } else {
+            interp.facing += shortestAngleDiff(interp.facing, f.facing) * (1 - Math.exp(-18 * dt));
+          }
+
+          // Instant movement prediction + soft server reconciliation
+          const predSpeed =
+            localInput.sprint && f.stamina > 2 && f.action !== 'carrying' ? 8.8 : 6.4;
+          interp.pos.x += mx * predSpeed * dt;
+          interp.pos.z += mz * predSpeed * dt;
+
+          const errX = predX - interp.pos.x;
+          const errZ = predZ - interp.pos.z;
+          const errDist = Math.hypot(errX, errZ);
+          if (errDist > 5.0 || Math.abs(predY - interp.pos.y) > 4.0) {
+            interp.pos.set(predX, predY, predZ);
+          } else {
+            const recRate = errDist > 2.2 || moveMag <= 0.1 ? 18 : 7;
+            const recAlpha = 1 - Math.exp(-recRate * dt);
+            interp.pos.x += errX * recAlpha;
+            interp.pos.z += errZ * recAlpha;
+            interp.pos.y += (predY - interp.pos.y) * (1 - Math.exp(-22 * dt));
+          }
+
+          // Instant action pose prediction on rising edges
+          const punchRising = Boolean(localInput.punch && !this.prevPredInput?.punch);
+          const headbuttRising = Boolean(localInput.headbutt && !this.prevPredInput?.headbutt);
+          const dropkickRising = Boolean(localInput.dropkick && !this.prevPredInput?.dropkick);
+          const jumpRising = Boolean(localInput.jump && !this.prevPredInput?.jump);
+
+          if (this.localPredTimer <= 0) {
+            if (dropkickRising) {
+              this.localPredAction = 'dropkick';
+              this.localPredTimer = 0.32;
+            } else if (headbuttRising) {
+              this.localPredAction = 'headbutt';
+              this.localPredTimer = 0.32;
+            } else if (punchRising) {
+              this.localPredHand =
+                f.weaponType === 'pan' || f.weaponType === 'bat' || f.weaponType === 'mallet'
+                  ? 'right'
+                  : this.localPredHand === 'left'
+                  ? 'right'
+                  : 'left';
+              this.localPredAction = 'punch';
+              this.localPredTimer = 0.24;
+            } else if (jumpRising && f.grounded) {
+              this.localPredAction = 'jump';
+              this.localPredTimer = 0.24;
+            }
+          }
+
+          if (this.localPredTimer > 0 && this.localPredAction && (f.action === 'idle' || f.action === 'run')) {
+            rigSnapshot = {
+              ...f,
+              action: this.localPredAction,
+              actionTimer: this.localPredTimer,
+              punchHand: this.localPredHand,
+            };
+          } else if (moveMag > 0.1 && f.grounded && f.action === 'idle') {
+            rigSnapshot = {
+              ...f,
+              action: 'run',
+              vx: mx * predSpeed,
+              vz: mz * predSpeed,
+            };
+          }
+
+          this.prevPredInput = { ...localInput };
         } else {
-          const alpha = 1 - Math.exp(-20 * dt);
-          interp.pos.x += (f.x - interp.pos.x) * alpha;
-          interp.pos.y += (f.y - interp.pos.y) * alpha;
-          interp.pos.z += (f.z - interp.pos.z) * alpha;
-          interp.facing += shortestAngleDiff(interp.facing, f.facing) * alpha;
+          if (isLocal && !localInput) {
+            this.prevPredInput = null;
+          }
+          const dx = predX - interp.pos.x;
+          const dy = predY - interp.pos.y;
+          const dz = predZ - interp.pos.z;
+          const distSq = dx * dx + dy * dy + dz * dz;
+          if (distSq > 25) {
+            interp.pos.set(predX, predY, predZ);
+            interp.facing = f.facing;
+          } else {
+            const blendRate = isLocal ? 22 : 16;
+            const alpha = 1 - Math.exp(-blendRate * dt);
+            interp.pos.x += dx * alpha;
+            interp.pos.y += dy * alpha;
+            interp.pos.z += dz * alpha;
+            interp.facing += shortestAngleDiff(interp.facing, f.facing) * alpha;
+          }
         }
       }
 
       if (
         !frozenByHitstop &&
-        f.alive &&
-        f.grounded &&
-        f.action === 'run' &&
+        rigSnapshot.alive &&
+        rigSnapshot.grounded &&
+        rigSnapshot.action === 'run' &&
         this.elapsedTime - interp.lastDustAt > 0.22
       ) {
         interp.lastDustAt = this.elapsedTime;
         this.vfx.spawnDust(interp.pos.x, interp.pos.y - 0.52, interp.pos.z);
       }
 
-      const isLocal = Boolean(localPlayerId && f.id === localPlayerId);
       if (!frozenByHitstop || isNewInterp) {
-        this.animalFactory.updateRig(rig, f, dt, this.elapsedTime, {
+        this.animalFactory.updateRig(rig, rigSnapshot, dt, this.elapsedTime, {
           isLeader: maxScore > 0 && f.score === maxScore,
           isLocalPlayer: isLocal,
           showHud: true,
@@ -516,16 +677,10 @@ export class SceneManager {
         });
       }
 
-      // Raycast down onto active arena floor meshes for soft contact shadow & local ring
-      let groundY: number | null = null;
-      if (rig.root.visible && floorMeshes.length > 0) {
-        this.shadowRayOrigin.set(interp.pos.x, interp.pos.y + 0.35, interp.pos.z);
-        this.shadowRaycaster.set(this.shadowRayOrigin, this.shadowRayDown);
-        const hits = this.shadowRaycaster.intersectObjects(floorMeshes, false);
-        if (hits.length > 0) {
-          groundY = hits[0].point.y;
-        }
-      }
+      // O(1) analytical ground height lookup for soft contact shadow & local ring
+      const groundY = rig.root.visible
+        ? this.arenaRenderer.getGroundYAt(interp.pos.x, interp.pos.z, snapshot.hazard)
+        : null;
       this.animalFactory.updateRigShadow(
         rig,
         groundY,
@@ -564,7 +719,7 @@ export class SceneManager {
         this.weaponVisuals.set(w.id, visual);
         this.matchGroup.add(visual.root);
       }
-      this.weaponFactory.updateWeaponVisual(visual, w, this.elapsedTime);
+      this.weaponFactory.updateWeaponVisual(visual, w, this.elapsedTime, dt, lead);
     }
 
     for (const [id, visual] of this.weaponVisuals.entries()) {
@@ -658,8 +813,6 @@ export class SceneManager {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-
-    this.shadowRaycaster.far = 12;
 
     const canvas = this.renderer.domElement;
     canvas.removeEventListener('pointerdown', this.onPointerDown);
@@ -1071,6 +1224,11 @@ export class SceneManager {
     }
     this.weaponVisuals.clear();
     this.latestHazard = null;
+    this.lastSnapshotRef = null;
+    this.snapshotAge = 0;
+    this.prevPredInput = null;
+    this.localPredAction = null;
+    this.localPredTimer = 0;
     this.shakeIntensity = 0;
     this.hitstopTimer = 0;
   }

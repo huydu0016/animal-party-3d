@@ -18,11 +18,13 @@ export interface NetworkCallbacks {
   onRoomJoined?: (payload: { roomCode: string; playerId: string; lobby: LobbyState }) => void;
   onLobbyState?: (lobby: LobbyState) => void;
   onSnapshot?: (snapshot: GameSnapshot) => void;
+  onPing?: (pingMs: number) => void;
   onError?: (message: string) => void;
   onDisconnect?: (reason?: string) => void;
 }
 
-const MOVE_THROTTLE_MS = 33;
+const MOVE_THROTTLE_MS = 16;
+const PING_INTERVAL_MS = 2500;
 
 export class NetworkClient implements IGameSession {
   private readonly callbacks: NetworkCallbacks;
@@ -36,6 +38,8 @@ export class NetworkClient implements IGameSession {
   private lastSendTime = 0;
   private pendingMoveInput: PlayerInput | null = null;
   private pendingTimer: number | null = null;
+  private pingTimer: number | null = null;
+  private smoothedRttMs: number | null = null;
 
   constructor(callbacks: NetworkCallbacks) {
     this.callbacks = callbacks;
@@ -87,6 +91,7 @@ export class NetworkClient implements IGameSession {
       if (this.disposed || this.ws !== ws) return;
       this.hasOpened = true;
       this.flushQueue();
+      this.startPingLoop();
       this.callbacks.onOpen?.();
     };
 
@@ -112,6 +117,7 @@ export class NetworkClient implements IGameSession {
         this.ws = null;
       }
       this.clearPendingInput();
+      this.stopPingLoop();
       if (!this.disposed && !this.intentionalClose) {
         const fallback = this.hasOpened
           ? 'Mất kết nối tới máy chủ.'
@@ -240,6 +246,7 @@ export class NetworkClient implements IGameSession {
   leave(): void {
     this.intentionalClose = true;
     this.clearPendingInput();
+    this.stopPingLoop();
     this.queue.length = 0;
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       try {
@@ -256,6 +263,7 @@ export class NetworkClient implements IGameSession {
     this.disposed = true;
     this.intentionalClose = true;
     this.clearPendingInput();
+    this.stopPingLoop();
     this.queue.length = 0;
     this.closeSocket();
   }
@@ -264,6 +272,27 @@ export class NetworkClient implements IGameSession {
     this.lastSendTime = performance.now();
     this.lastSentInput = { ...input, emote: null };
     this.send({ type: 'input', input });
+  }
+
+  private startPingLoop(): void {
+    this.stopPingLoop();
+    this.sendPing();
+    this.pingTimer = window.setInterval(() => {
+      this.sendPing();
+    }, PING_INTERVAL_MS);
+  }
+
+  private sendPing(): void {
+    if (this.disposed || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.send({ type: 'ping', t: performance.now() });
+  }
+
+  private stopPingLoop(): void {
+    if (this.pingTimer !== null) {
+      window.clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    this.smoothedRttMs = null;
   }
 
   private clearPendingInput(): void {
@@ -319,6 +348,13 @@ export class NetworkClient implements IGameSession {
       case 'game_snapshot':
         this.callbacks.onSnapshot?.(msg.snapshot);
         break;
+      case 'pong': {
+        const sample = Math.max(0, performance.now() - msg.t);
+        this.smoothedRttMs =
+          this.smoothedRttMs === null ? sample : this.smoothedRttMs * 0.7 + sample * 0.3;
+        this.callbacks.onPing?.(Math.round(this.smoothedRttMs));
+        break;
+      }
       case 'error':
         this.callbacks.onError?.(msg.message);
         break;
