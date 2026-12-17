@@ -34,6 +34,7 @@ import type {
   RosterEntry,
   SkinId,
   SoloMode,
+  SpectatorItemType,
   TeamId,
   TransportMode,
   WeaponType,
@@ -73,6 +74,10 @@ const WEAPON_EMOJI: Record<WeaponType, string> = {
   taser: '⚡',
   plunger: '🪠',
   banana: '🍌',
+  nunchucks: '🥋',
+  shovel: '⛏️',
+  sticky_bomb: '🧲',
+  leaf_blower: '🌬️',
 };
 
 export class GameController {
@@ -127,6 +132,9 @@ export class GameController {
     string,
     { actorId?: string; weaponType?: WeaponType; timeMs: number }
   >();
+  private readonly feedRateLimitMs = new Map<string, number>();
+  private mapVoteWinnerHandled: MapId | null = null;
+  private mapVoteTransitionTimer: number | null = null;
 
   private rafId = 0;
   private lastFrameMs = 0;
@@ -229,6 +237,9 @@ export class GameController {
     this.scene.setGraphicsQuality(this.graphicsQuality);
     this.sound = new SoundManager();
     this.input = new InputManager(this.scene.getCanvas());
+    this.input.setOnSpectatorItemChange((item) => {
+      this.ui.syncSpectatorItem(item);
+    });
 
     this.ui = new UIManager(uiHost, {
       onSelectAnimal: (animal) => this.handleSelectMenuAnimal(animal),
@@ -268,6 +279,9 @@ export class GameController {
       onToggleQuality: () => this.toggleQuality(),
       onToggleFullscreen: () => this.toggleFullscreen(),
       onEmote: (emote) => this.triggerEmote(emote),
+      onSelectSpectatorItem: (item) => this.handleSelectSpectatorItem(item),
+      onVoteMap: (map) => this.handleVoteMap(map),
+      onLaunchVotedMap: (map) => this.launchNextMapMatch(map),
       onTouchMove: (x, z, sprint) => this.input.setTouchMove(x, z, sprint),
       onTouchAction: (action: ActionKey, pressed: boolean) =>
         this.input.setTouchAction(action, pressed),
@@ -558,7 +572,16 @@ export class GameController {
     if (mode === 'soccer') return 'soccer';
     if (mode === 'koth') return 'koth';
     if (mode === 'party_cup') return 'party_cup';
+    if (mode === 'candy_heist') return 'candy_heist';
+    if (mode === 'hockey') return 'hockey';
     return 'brawl';
+  }
+
+  private resolveSignatureMap(gameMode: GameMode, chosen: MapChoice): MapChoice {
+    if (gameMode === 'soccer') return 'stadium';
+    if (gameMode === 'candy_heist') return 'candy_factory';
+    if (gameMode === 'hockey') return 'ice_rink';
+    return chosen;
   }
 
   private startSoloMatch(opts: {
@@ -600,7 +623,7 @@ export class GameController {
     this.saveProfile();
 
     const gameMode = this.soloModeToGameMode(opts.soloMode);
-    const resolvedMap: MapChoice = gameMode === 'soccer' ? 'stadium' : opts.map;
+    const resolvedMap: MapChoice = this.resolveSignatureMap(gameMode, opts.map);
     const roster = this.buildSoloRoster(
       opts.name,
       opts.animal,
@@ -630,11 +653,15 @@ export class GameController {
     this.lastPhase = null;
     this.latestSnapshot = null;
     this.lastAttackerByTarget.clear();
+    this.feedRateLimitMs.clear();
+    this.clearMapVoteTimer();
+    this.mapVoteWinnerHandled = null;
 
     this.screen = 'match';
     this.transportMode = 'solo';
     this.currentPingMs = null;
     this.input.setInMatch(true);
+    this.input.setSpectatorMode(false);
     this.ui.showMatch({
       localPlayerId: localId,
       muted: this.sound.isMuted(),
@@ -643,6 +670,7 @@ export class GameController {
       isMultiplayer: false,
       botDifficulty: this.botDifficulty,
     });
+    this.ui.syncSpectatorItem(this.input.getSpectatorItem());
     this.ui.updatePerfBadge(this.currentFps, this.currentPingMs, this.transportMode);
 
     client.emitInitialSnapshot();
@@ -656,7 +684,11 @@ export class GameController {
     soloMode: SoloMode,
     botCount: number
   ): RosterEntry[] {
-    const isTeamMode = soloMode === 'teams' || soloMode === 'soccer';
+    const isTeamMode =
+      soloMode === 'teams' ||
+      soloMode === 'soccer' ||
+      soloMode === 'candy_heist' ||
+      soloMode === 'hockey';
     const roster: RosterEntry[] = [
       {
         id: 'local-player',
@@ -885,7 +917,11 @@ export class GameController {
           this.matchOutcomeRecorded = false;
           this.matchLocalKos = 0;
           this.polaroidDataUrl = null;
+          this.feedRateLimitMs.clear();
+          this.clearMapVoteTimer();
+          this.mapVoteWinnerHandled = null;
           this.input.setInMatch(true);
+          this.input.setSpectatorMode(false);
           this.ui.showMatch({
             localPlayerId: this.localPlayerId,
             muted: this.sound.isMuted(),
@@ -893,6 +929,7 @@ export class GameController {
             quality: this.graphicsQuality,
             isMultiplayer: true,
           });
+          this.ui.syncSpectatorItem(this.input.getSpectatorItem());
           this.ui.updatePerfBadge(this.currentFps, this.currentPingMs, this.transportMode);
         }
         this.handleSnapshot(snapshot);
@@ -935,8 +972,18 @@ export class GameController {
       this.matchOutcomeRecorded = false;
       this.matchLocalKos = 0;
       this.polaroidDataUrl = null;
+      this.clearMapVoteTimer();
+      this.mapVoteWinnerHandled = null;
       this.input.setInMatch(true);
     }
+
+    const localFighterSnap = this.localPlayerId
+      ? snapshot.fighters.find((f) => f.id === this.localPlayerId)
+      : undefined;
+    const isSpectator = Boolean(
+      localFighterSnap && !localFighterSnap.alive && snapshot.phase === 'playing'
+    );
+    this.input.setSpectatorMode(isSpectator);
 
     const isUrgent = snapshot.phase === 'playing' && snapshot.roundTimer <= 15;
     this.sound.setUrgentBgm(isUrgent);
@@ -963,7 +1010,10 @@ export class GameController {
           ? snapshot.fighters.find((f) => f.id === this.localPlayerId)
           : undefined;
         const isTeamMode =
-          snapshot.gameMode === 'teams' || snapshot.gameMode === 'soccer';
+          snapshot.gameMode === 'teams' ||
+          snapshot.gameMode === 'soccer' ||
+          snapshot.gameMode === 'candy_heist' ||
+          snapshot.gameMode === 'hockey';
         const wonMatch = Boolean(
           localFighter &&
             (snapshot.winnerId === localFighter.id ||
@@ -1006,6 +1056,18 @@ export class GameController {
       !this.polaroidDataUrl
     ) {
       this.captureAndPublishPolaroid(snapshot);
+    }
+
+    const winnerMap =
+      snapshot.phase === 'match_end' ? snapshot.mapVote?.winnerMap ?? null : null;
+    if (winnerMap && this.mapVoteWinnerHandled !== winnerMap) {
+      this.mapVoteWinnerHandled = winnerMap;
+      if (this.localClient || (this.transportMode === 'p2p-host' && this.p2pHostSim)) {
+        this.clearMapVoteTimer();
+        this.mapVoteTransitionTimer = window.setTimeout(() => {
+          this.launchNextMapMatch(winnerMap);
+        }, 1100);
+      }
     }
   }
 
@@ -1285,9 +1347,74 @@ export class GameController {
           tone: 'power',
         };
       }
+      case 'selfBonk': {
+        if (!actor) return null;
+        return {
+          text: `🤪 ${actor.name} tự vả Côn Nhị Khúc vào mặt mình!`,
+          tone: 'ko',
+        };
+      }
+      case 'disarm': {
+        const victim = target ?? actor;
+        if (!victim) return null;
+        return {
+          text: `💥 ${victim.name} bị đánh rớt vũ khí khỏi tay!`,
+          tone: 'ko',
+        };
+      }
+      case 'fogCough': {
+        if (!actor || !this.allowRateLimitedFeed(`fogCough:${actor.id}`, nowMs, 2600)) {
+          return null;
+        }
+        return {
+          text: `☠️ ${actor.name} hít phải Khí Độc! Mau chạy vào tâm!`,
+          tone: 'danger',
+        };
+      }
+      case 'candyScore': {
+        return {
+          text: `🍬 ${ev.text || `${actor?.name ?? 'Đội'} ghi điểm Kẹo Ngọt!`}`,
+          tone: 'power',
+        };
+      }
+      case 'exhausted': {
+        if (!actor || !this.allowRateLimitedFeed(`exhausted:${actor.id}`, nowMs, 2800)) {
+          return null;
+        }
+        return {
+          text: `🥵 ${actor.name} kiệt sức hụt hơi!`,
+          tone: 'info',
+        };
+      }
+      case 'swimSplash': {
+        if (!actor || !this.allowRateLimitedFeed(`swimSplash:${actor.id}`, nowMs, 2400)) {
+          return null;
+        }
+        return {
+          text: `🏊 ${actor.name} rơi xuống nước lạnh — Bám mép leo lên ngay!`,
+          tone: 'danger',
+        };
+      }
+      case 'mapVoteWin': {
+        return {
+          text: `🗺️ ${ev.text || 'Bản đồ tiếp theo đã được chốt!'}`,
+          tone: 'power',
+        };
+      }
+      case 'gust':
+      case 'scream':
+      case 'blackholePull':
+        return null;
       default:
         return null;
     }
+  }
+
+  private allowRateLimitedFeed(key: string, nowMs: number, cooldownMs: number): boolean {
+    const prev = this.feedRateLimitMs.get(key) ?? 0;
+    if (nowMs - prev < cooldownMs) return false;
+    this.feedRateLimitMs.set(key, nowMs);
+    return true;
   }
 
   private toggleSoloPause(): void {
@@ -1329,8 +1456,11 @@ export class GameController {
     this.matchOutcomeRecorded = false;
     this.matchLocalKos = 0;
     this.polaroidDataUrl = null;
+    this.clearMapVoteTimer();
+    this.mapVoteWinnerHandled = null;
     this.ui.showSoloPause(false, this.botDifficulty);
     this.input.setInMatch(true);
+    this.input.setSpectatorMode(false);
     this.localClient.requestPlayAgain();
   }
 
@@ -1340,6 +1470,8 @@ export class GameController {
     this.matchOutcomeRecorded = false;
     this.matchLocalKos = 0;
     this.polaroidDataUrl = null;
+    this.clearMapVoteTimer();
+    this.mapVoteWinnerHandled = null;
     this.ui.showSoloPause(false, this.botDifficulty);
     if (this.transportMode === 'p2p-host' && this.p2pHostSim) {
       this.resetP2PHostMatch();
@@ -1347,8 +1479,62 @@ export class GameController {
     }
     if (this.localClient) {
       this.input.setInMatch(true);
+      this.input.setSpectatorMode(false);
     }
     this.session?.requestPlayAgain();
+  }
+
+  private handleSelectSpectatorItem(item: SpectatorItemType): void {
+    this.sound.unlock();
+    this.sound.playUiClick();
+    this.input.setSpectatorItem(item);
+    this.ui.syncSpectatorItem(item);
+  }
+
+  private handleVoteMap(map: MapId): void {
+    this.sound.unlock();
+    this.sound.playUiClick();
+    if (this.transportMode === 'p2p-host' && this.p2pHostSim && this.localPlayerId) {
+      const simWithVote = this.p2pHostSim as GameSimulation & {
+        castMapVote?: (playerId: string, chosen: MapId) => void;
+      };
+      simWithVote.castMapVote?.(this.localPlayerId, map);
+      return;
+    }
+    if (this.localClient) {
+      this.localClient.voteMap(map);
+      return;
+    }
+    this.netClient?.voteMap(map);
+  }
+
+  private launchNextMapMatch(map: MapId): void {
+    this.clearMapVoteTimer();
+    this.mapVoteWinnerHandled = null;
+    if (this.screen !== 'match') return;
+    if (!this.localClient && !(this.transportMode === 'p2p-host' && this.p2pHostSim)) {
+      return;
+    }
+    this.sound.unlock();
+    this.sound.playUiClick();
+    this.matchOutcomeRecorded = false;
+    this.matchLocalKos = 0;
+    this.polaroidDataUrl = null;
+    this.feedRateLimitMs.clear();
+    this.input.setInMatch(true);
+    this.input.setSpectatorMode(false);
+    if (this.transportMode === 'p2p-host' && this.p2pHostSim) {
+      this.resetP2PHostMatch(map);
+      return;
+    }
+    this.localClient?.requestPlayAgain(map);
+  }
+
+  private clearMapVoteTimer(): void {
+    if (this.mapVoteTransitionTimer !== null) {
+      window.clearTimeout(this.mapVoteTransitionTimer);
+      this.mapVoteTransitionTimer = null;
+    }
   }
 
   private leaveToMenu(): void {
@@ -1372,6 +1558,9 @@ export class GameController {
     this.polaroidDataUrl = null;
     this.lobbyChatMessages = [];
     this.lastAttackerByTarget.clear();
+    this.feedRateLimitMs.clear();
+    this.clearMapVoteTimer();
+    this.mapVoteWinnerHandled = null;
     this.scene.setModeMenu(this.selectedAnimal, this.selectedAccessory);
     this.scene.setMenuLoadout(this.selectedLoadout);
     this.setMenuSkinIfAvailable(this.selectedSkin);
@@ -1399,6 +1588,9 @@ export class GameController {
   private cleanupSession(): void {
     this.sound.setAmbientMap(null);
     this.sound.setUrgentBgm(false);
+    this.clearMapVoteTimer();
+    this.mapVoteWinnerHandled = null;
+    this.feedRateLimitMs.clear();
     if (this.transportMode === 'p2p-host' && this.netClient) {
       this.netClient.broadcastP2PHostBye();
       this.netClient.notifyP2PMatchEnded();
@@ -1430,7 +1622,11 @@ export class GameController {
     this.matchLocalKos = 0;
     this.polaroidDataUrl = null;
     this.lastAttackerByTarget.clear();
+    this.feedRateLimitMs.clear();
+    this.clearMapVoteTimer();
+    this.mapVoteWinnerHandled = null;
     this.input.setInMatch(true);
+    this.input.setSpectatorMode(false);
 
     if (isHost) {
       this.transportMode = 'p2p-host';
@@ -1439,7 +1635,7 @@ export class GameController {
       this.hostBroadcastAccum = 0;
       const gameMode = settings.gameMode ?? 'brawl';
       this.p2pHostSim = new GameSimulation({
-        map: gameMode === 'soccer' ? 'stadium' : settings.map,
+        map: this.resolveSignatureMap(gameMode, settings.map),
         targetScore: settings.targetScore,
         roster,
         botDifficulty: settings.botDifficulty ?? 'normal',
@@ -1453,6 +1649,7 @@ export class GameController {
         quality: this.graphicsQuality,
         isMultiplayer: true,
       });
+      this.ui.syncSpectatorItem(this.input.getSpectatorItem());
       this.ui.updatePerfBadge(this.currentFps, 0, 'p2p-host');
 
       const initialSnap = this.p2pHostSim.flushSnapshot();
@@ -1479,6 +1676,7 @@ export class GameController {
       quality: this.graphicsQuality,
       isMultiplayer: true,
     });
+    this.ui.syncSpectatorItem(this.input.getSpectatorItem());
     this.ui.updatePerfBadge(this.currentFps, this.currentPingMs, 'p2p-guest');
   }
 
@@ -1510,9 +1708,9 @@ export class GameController {
     }
   }
 
-  private resetP2PHostMatch(): void {
+  private resetP2PHostMatch(nextMap?: MapChoice): void {
     if (!this.p2pHostSim) return;
-    this.p2pHostSim.resetMatch();
+    this.p2pHostSim.resetMatch(nextMap ? { map: nextMap } : undefined);
     this.hostBroadcastAccum = 0;
     const snap = this.p2pHostSim.flushSnapshot();
     this.hostPrevPhase = snap.phase;
@@ -1588,13 +1786,32 @@ export class GameController {
                         waveRoll: r2(snap.hazard.waveRoll),
                         cannonCooldown: r2(snap.hazard.cannonCooldown),
                       }
-                    : {
-                        ...snap.hazard,
-                        windX: r2(snap.hazard.windX),
-                        windZ: r2(snap.hazard.windZ),
-                        windStrength: r2(snap.hazard.windStrength),
-                        planeTiltZ: r2(snap.hazard.planeTiltZ),
-                      };
+                    : snap.hazard.map === 'blackhole'
+                      ? {
+                          ...snap.hazard,
+                          time: r2(snap.hazard.time),
+                          pullStrength: r2(snap.hazard.pullStrength),
+                          timeToNext: r2(snap.hazard.timeToNext),
+                        }
+                      : snap.hazard.map === 'candy_factory'
+                        ? {
+                            ...snap.hazard,
+                            time: r2(snap.hazard.time),
+                            beltOffset: r2(snap.hazard.beltOffset),
+                          }
+                        : snap.hazard.map === 'ice_rink'
+                          ? {
+                              ...snap.hazard,
+                              time: r2(snap.hazard.time),
+                              goalFlashTimer: r2(snap.hazard.goalFlashTimer),
+                            }
+                          : {
+                              ...snap.hazard,
+                              windX: r2(snap.hazard.windX),
+                              windZ: r2(snap.hazard.windZ),
+                              windStrength: r2(snap.hazard.windStrength),
+                              planeTiltZ: r2(snap.hazard.planeTiltZ),
+                            };
 
     return {
       ...snap,
@@ -1603,12 +1820,29 @@ export class GameController {
       slowMoTimer: snap.slowMoTimer !== undefined ? r2(snap.slowMoTimer) : undefined,
       podiumBrawlTimer:
         snap.podiumBrawlTimer !== undefined ? r2(snap.podiumBrawlTimer) : undefined,
+      fogRadius: snap.fogRadius !== undefined && snap.fogRadius !== null ? r2(snap.fogRadius) : snap.fogRadius,
       activeMutator: snap.activeMutator
         ? {
             ...snap.activeMutator,
             timeLeft: r2(snap.activeMutator.timeLeft),
           }
         : snap.activeMutator,
+      mapVote: snap.mapVote
+        ? {
+            ...snap.mapVote,
+            countdown: r2(snap.mapVote.countdown),
+          }
+        : snap.mapVote,
+      candies: snap.candies?.map((c) => ({
+        ...c,
+        x: r2(c.x),
+        y: r2(c.y),
+        z: r2(c.z),
+        vx: r2(c.vx),
+        vy: r2(c.vy),
+        vz: r2(c.vz),
+        yaw: r2(c.yaw),
+      })),
       tick: ++this.p2pBroadcastTick,
       events: [],
       hazard,
@@ -1639,6 +1873,8 @@ export class GameController {
         guardHp: f.guardHp !== undefined ? r2(f.guardHp) : undefined,
         dodgeTimer: f.dodgeTimer !== undefined ? r2(f.dodgeTimer) : undefined,
         sizeScale: f.sizeScale !== undefined ? r2(f.sizeScale) : undefined,
+        stumbleTimer: f.stumbleTimer !== undefined ? r2(f.stumbleTimer) : undefined,
+        chillProgress: f.chillProgress !== undefined ? r2(f.chillProgress) : undefined,
       })),
       weapons: snap.weapons.map((w) => ({
         ...w,
@@ -1661,6 +1897,7 @@ export class GameController {
         vy: r2(p.vy),
         vz: r2(p.vz),
         rotY: r2(p.rotY),
+        fuseTimer: p.fuseTimer !== undefined ? r2(p.fuseTimer) : undefined,
       })),
       crates: snap.crates?.map((c) => ({
         ...c,

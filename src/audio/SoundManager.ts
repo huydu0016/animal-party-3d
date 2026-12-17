@@ -28,6 +28,10 @@ export class SoundManager {
 
   private readonly seenEventIds = new Set<string>();
   private readonly seenEventOrder: string[] = [];
+  private lastScreamMs = 0;
+  private lastGustMs = 0;
+  private lastBlackholePullMs = 0;
+  private lastExhaustedMs = 0;
 
   public unlock(): void {
     if (this.disposed) return;
@@ -369,6 +373,47 @@ export class SoundManager {
           this.playPhotoSnap(ctx);
           break;
         }
+        case 'scream': {
+          const actor = ev.actorId ? fighterMap.get(ev.actorId) : undefined;
+          this.playFallScream(ctx, ev.animal ?? actor?.animal, intensity);
+          break;
+        }
+        case 'selfBonk': {
+          this.playSelfBonk(ctx);
+          break;
+        }
+        case 'disarm': {
+          this.playDisarm(ctx);
+          break;
+        }
+        case 'gust': {
+          this.playGust(ctx, intensity);
+          break;
+        }
+        case 'fogCough': {
+          this.playFogCough(ctx);
+          break;
+        }
+        case 'candyScore': {
+          this.playCandyScore(ctx);
+          break;
+        }
+        case 'blackholePull': {
+          this.playBlackholePull(ctx, intensity);
+          break;
+        }
+        case 'exhausted': {
+          this.playExhausted(ctx);
+          break;
+        }
+        case 'swimSplash': {
+          this.playSwimSplash(ctx);
+          break;
+        }
+        case 'mapVoteWin': {
+          this.playMapVoteWin(ctx);
+          break;
+        }
       }
     }
   }
@@ -653,6 +698,31 @@ export class SoundManager {
         );
         this.tone(ctx, t, 'sine', 165, 52, 0.2, 0.36 * intensity);
         this.noiseBurst(ctx, t, 0.07, 700, 'lowpass', 0.22 * intensity);
+        break;
+      }
+      case 'nunchucks': {
+        // Rapid martial-arts wood clack + snapping whip
+        this.noiseBurst(ctx, t, 0.04, 2400, 'bandpass', 0.26 * intensity, 1200);
+        this.tone(ctx, t, 'triangle', 680, 320, 0.07, 0.26 * intensity);
+        this.tone(ctx, t + 0.055, 'triangle', 820, 390, 0.07, 0.24 * intensity);
+        break;
+      }
+      case 'shovel': {
+        // Metallic flat steel CLANG-SHING scoop!
+        this.tone(ctx, t, 'triangle', 460, 290, 0.24, 0.28 * intensity);
+        this.tone(ctx, t + 0.01, 'sine', 1180, 980, 0.22, 0.16 * intensity);
+        this.noiseBurst(ctx, t, 0.06, 2800, 'highpass', 0.2 * intensity, 1400);
+        break;
+      }
+      case 'sticky_bomb': {
+        // Squishy suction splat + lock beep
+        this.tone(ctx, t, 'sine', 240, 520, 0.08, 0.22 * intensity);
+        this.tone(ctx, t + 0.06, 'square', 1320, 1320, 0.05, 0.1 * intensity);
+        break;
+      }
+      case 'leaf_blower': {
+        // Puffy wind air thump
+        this.noiseBurst(ctx, t, 0.09, 1300, 'bandpass', 0.18 * intensity, 650);
         break;
       }
       default: {
@@ -963,6 +1033,142 @@ export class SoundManager {
     this.tone(ctx, t + 0.06, 'sine', 1567.98, 2093.0, 0.16, 0.14);
   }
 
+  private getAnimalPitchScale(animal?: AnimalId): number {
+    switch (animal) {
+      case 'bunny':
+      case 'otter':
+        return 1.38;
+      case 'cat':
+      case 'penguin':
+      case 'duck':
+        return 1.24;
+      case 'fox':
+      case 'shiba':
+      case 'corgi':
+        return 1.08;
+      case 'pig':
+        return 0.94;
+      case 'panda':
+        return 0.84;
+      case 'croc':
+      case 'dino':
+        return 0.72;
+      default:
+        return 1.0;
+    }
+  }
+
+  private playFallScream(ctx: AudioContext, animal: AnimalId | undefined, intensity: number): void {
+    const now = performance.now();
+    if (now - this.lastScreamMs < 240) return;
+    this.lastScreamMs = now;
+
+    const t = ctx.currentTime;
+    const scale = this.getAnimalPitchScale(animal);
+    const dur = 0.56;
+    const osc = ctx.createOscillator();
+    const filter = ctx.createBiquadFilter();
+    const g = ctx.createGain();
+
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(640 * scale, t);
+    osc.frequency.linearRampToValueAtTime(840 * scale, t + 0.07);
+    osc.frequency.linearRampToValueAtTime(690 * scale, t + 0.2);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(120, 220 * scale), t + dur);
+
+    filter.type = 'bandpass';
+    filter.Q.setValueAtTime(3.1, t);
+    filter.frequency.setValueAtTime(1450 * scale, t);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(360, 620 * scale), t + dur);
+
+    const vol = Math.min(0.26, 0.19 * Math.max(0.7, intensity));
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(vol, t + 0.045);
+    g.gain.setValueAtTime(vol * 0.85, t + 0.22);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+
+    osc.connect(filter);
+    filter.connect(g);
+    if (this.sfxGain) g.connect(this.sfxGain);
+    osc.start(t);
+    osc.stop(t + dur + 0.02);
+
+    this.tone(ctx, t + 0.01, 'sine', 920 * scale, 260 * scale, dur * 0.9, vol * 0.36);
+  }
+
+  private playSelfBonk(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    this.tone(ctx, t, 'triangle', 480, 190, 0.11, 0.28);
+    this.tone(ctx, t + 0.09, 'sine', 640, 260, 0.16, 0.22);
+    this.noiseBurst(ctx, t, 0.05, 1600, 'bandpass', 0.2);
+  }
+
+  private playDisarm(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    this.noiseBurst(ctx, t, 0.08, 2800, 'highpass', 0.24, 1500);
+    this.tone(ctx, t, 'triangle', 840, 1380, 0.11, 0.2);
+    this.tone(ctx, t + 0.06, 'sine', 1120, 620, 0.14, 0.16);
+  }
+
+  private playGust(ctx: AudioContext, intensity: number): void {
+    const now = performance.now();
+    if (now - this.lastGustMs < 85) return;
+    this.lastGustMs = now;
+    const t = ctx.currentTime;
+    this.noiseBurst(ctx, t, 0.14, 1750, 'bandpass', 0.2 * intensity, 680);
+  }
+
+  private playFogCough(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    this.noiseBurst(ctx, t, 0.055, 1100, 'bandpass', 0.22, 520);
+    this.noiseBurst(ctx, t + 0.085, 0.07, 980, 'bandpass', 0.2, 460);
+    this.tone(ctx, t, 'sawtooth', 260, 150, 0.06, 0.12);
+    this.tone(ctx, t + 0.085, 'sawtooth', 230, 135, 0.07, 0.11);
+  }
+
+  private playCandyScore(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    const arp = [587.33, 739.99, 880, 1174.66, 1479.98];
+    arp.forEach((f, idx) => {
+      this.tone(ctx, t + idx * 0.05, 'triangle', f, f * 1.03, 0.18, 0.22);
+    });
+    this.noiseBurst(ctx, t + 0.04, 0.16, 2600, 'highpass', 0.14);
+  }
+
+  private playBlackholePull(ctx: AudioContext, intensity: number): void {
+    const now = performance.now();
+    if (now - this.lastBlackholePullMs < 550) return;
+    this.lastBlackholePullMs = now;
+    const t = ctx.currentTime;
+    this.tone(ctx, t, 'sine', 160, 48, 0.42, 0.28 * intensity);
+    this.tone(ctx, t + 0.03, 'triangle', 420, 120, 0.38, 0.14 * intensity);
+    this.noiseBurst(ctx, t, 0.36, 780, 'bandpass', 0.2 * intensity, 220);
+  }
+
+  private playExhausted(ctx: AudioContext): void {
+    const now = performance.now();
+    if (now - this.lastExhaustedMs < 700) return;
+    this.lastExhaustedMs = now;
+    const t = ctx.currentTime;
+    this.noiseBurst(ctx, t, 0.18, 900, 'bandpass', 0.18, 320);
+    this.tone(ctx, t, 'sine', 340, 140, 0.22, 0.16);
+  }
+
+  private playSwimSplash(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    this.noiseBurst(ctx, t, 0.22, 1600, 'bandpass', 0.22, 520);
+    this.tone(ctx, t + 0.03, 'sine', 380, 740, 0.08, 0.12);
+    this.tone(ctx, t + 0.09, 'sine', 520, 960, 0.07, 0.1);
+  }
+
+  private playMapVoteWin(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((f, idx) => {
+      this.tone(ctx, t + idx * 0.06, 'triangle', f, f, 0.2, 0.22);
+    });
+  }
+
   private syncAmbient(): void {
     const shouldPlay =
       !this.disposed &&
@@ -1125,6 +1331,22 @@ export class SoundManager {
         addNoiseLoop('lowpass', 380, 0.9, 0.048, 0.16, 140);
         addNoiseLoop('bandpass', 620, 1.4, 0.022, 0.24, 160);
         addDrone('triangle', 84, 0.01, 180);
+        break;
+      }
+      case 'blackhole': {
+        addNoiseLoop('bandpass', 310, 1.9, 0.04, 0.12, 130);
+        addDrone('sine', 48, 0.022);
+        addDrone('triangle', 96, 0.01, 160);
+        break;
+      }
+      case 'candy_factory': {
+        addNoiseLoop('lowpass', 260, 1.4, 0.04, 2.2, 95);
+        addNoiseLoop('bandpass', 1650, 1.6, 0.012, 0.45, 280);
+        break;
+      }
+      case 'ice_rink': {
+        addNoiseLoop('bandpass', 420, 1.6, 0.026, 0.18, 90);
+        addDrone('sine', 1180, 0.003);
         break;
       }
     }

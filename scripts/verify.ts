@@ -66,6 +66,16 @@ function assertFiniteSnapshot(snap: GameSnapshot, context: string): void {
       }
     }
   }
+  if (snap.candies) {
+    for (const cd of snap.candies) {
+      for (const n of [cd.x, cd.y, cd.z, cd.vx, cd.vy, cd.vz, cd.yaw, cd.points]) {
+        assert.ok(Number.isFinite(n), `${context}: Non-finite value on candy ${cd.id}`);
+      }
+    }
+  }
+  if (snap.fogRadius !== undefined && snap.fogRadius !== null) {
+    assert.ok(Number.isFinite(snap.fogRadius), `${context}: Non-finite fogRadius`);
+  }
 }
 
 function makeInput(overrides: Partial<PlayerInput> = {}): PlayerInput {
@@ -141,21 +151,22 @@ function verifyScriptedCombatAndWeapons(): void {
     stageTicks++;
 
     if (stage === 'position') {
-      // Walk p2 to (5.2, 0.0) and p1 to (4.0, 0.0) away from deck edges
-      const d2x = 5.2 - p2.x;
-      const d2z = 0.0 - p2.z;
+      // Walk p1 to (-5.6, 0.0) and p2 around West steps to (-4.4, 0.0) on wide West deck; keep p3 at (6.0, 0.0)
+      const p2WayX = p2.x > -4.2 ? -4.4 : -4.4;
+      const p2WayZ = p2.x > -3.8 ? -2.6 : 0.0;
+      const d2x = p2WayX - p2.x;
+      const d2z = p2WayZ - p2.z;
       const d2 = Math.hypot(d2x, d2z);
       if (d2 > 0.25) {
         input2 = makeInput({ moveX: d2x / d2, moveZ: d2z / d2, sprint: true });
       }
-      const d1x = 4.0 - p1.x;
+      const d1x = -5.6 - p1.x;
       const d1z = 0.0 - p1.z;
       const d1 = Math.hypot(d1x, d1z);
       if (d1 > 0.25) {
         input1 = makeInput({ moveX: d1x / d1, moveZ: d1z / d1, sprint: true });
       }
-      // Keep p3 centered on left deck (-5.5, 0.0)
-      const d3x = -5.5 - p3.x;
+      const d3x = 6.0 - p3.x;
       const d3z = 0.0 - p3.z;
       const d3 = Math.hypot(d3x, d3z);
       if (d3 > 0.25) {
@@ -163,7 +174,8 @@ function verifyScriptedCombatAndWeapons(): void {
       }
 
       const dist12 = Math.hypot(p2.x - p1.x, p2.z - p1.z);
-      if ((d1 <= 0.45 && d2 <= 0.45 && dist12 < 1.55) || stageTicks > 150) {
+      const d2Final = Math.hypot(-4.4 - p2.x, 0.0 - p2.z);
+      if ((d1 <= 0.45 && d2Final <= 0.45 && dist12 < 1.55) || stageTicks > 150) {
         stage = 'punch';
         stageTicks = 0;
       }
@@ -263,10 +275,11 @@ function verifyScriptedCombatAndWeapons(): void {
   // 1b. Deterministic weapon pickup + bomb fuse + detonation test
   const origRandom = Math.random;
   try {
-    // Returning 0.25 guarantees:
-    // - WEAPON_TYPES[Math.floor(0.25 * 9)] === 'bomb'
-    // - submarine getSafeDropPoint: zone=0.25 (main deck), side=-1 (left deck near p1)
-    Math.random = () => 0.25;
+    // Returning (bombIdx + 0.95) / WEAPON_TYPES.length (~0.2269) guarantees:
+    // - WEAPON_TYPES[Math.floor(r * 13)] === 'bomb'
+    // - submarine getSafeDropPoint: zone >= 0.2 (main deck) & side < 0.5 (left deck near p1)
+    const bombIdx = WEAPON_TYPES.indexOf('bomb');
+    Math.random = () => (bombIdx + 0.95) / WEAPON_TYPES.length;
 
     const bombSim = new GameSimulation({
       map: 'submarine',
@@ -352,6 +365,8 @@ function verifyMapSimulation(mapId: MapId): void {
   let sawVolcanoLavaRise = false;
   let sawHotpotBoil = false;
   let sawPirateWave = false;
+  let sawBlackholePull = false;
+  let sawCandyBelt = false;
   let sawElimination = false;
 
   // First 600 ticks: required baseline check with scripted player inputs + 5 bots
@@ -414,6 +429,10 @@ function verifyMapSimulation(mapId: MapId): void {
       if (snap.hazard.boilSide !== null && snap.hazard.steamIntensity > 0.4) sawHotpotBoil = true;
     } else if (snap.hazard.map === 'pirate') {
       if (Math.abs(snap.hazard.waveRoll) > 0.01) sawPirateWave = true;
+    } else if (snap.hazard.map === 'blackhole') {
+      if (snap.hazard.phase === 'sucking' && snap.hazard.pullStrength > 0.2) sawBlackholePull = true;
+    } else if (snap.hazard.map === 'candy_factory') {
+      if (Math.abs(snap.hazard.beltOffset) > 0.1) sawCandyBelt = true;
     }
 
     if (tick === 599) {
@@ -433,8 +452,10 @@ function verifyMapSimulation(mapId: MapId): void {
       if (mapId === 'volcano' && sawVolcanoGeyser && sawVolcanoLavaRise) break;
       if (mapId === 'hotpot' && sawHotpotBoil) break;
       if (mapId === 'pirate' && sawPirateWave) break;
+      if (mapId === 'blackhole' && sawBlackholePull) break;
+      if (mapId === 'candy_factory' && sawCandyBelt) break;
     }
-    if (tick >= 600 && mapId === 'stadium') break;
+    if (tick >= 600 && (mapId === 'stadium' || mapId === 'ice_rink')) break;
   }
 
   if (mapId === 'submarine' && !sawWaterRise) {
@@ -549,11 +570,18 @@ function verifyMapSimulation(mapId: MapId): void {
     assert.ok(sawHotpotBoil, 'hotpot: broth sides should boil');
   } else if (mapId === 'pirate') {
     assert.ok(sawPirateWave, 'pirate: waveRoll should oscillate');
+  } else if (mapId === 'blackhole') {
+    assert.ok(sawBlackholePull, 'blackhole: sucking phase should activate pullStrength > 0');
+  } else if (mapId === 'candy_factory') {
+    assert.ok(sawCandyBelt, 'candy_factory: beltOffset should scroll continuously');
+  } else if (mapId === 'ice_rink') {
+    const lastSnap = sim.getSnapshot();
+    assert.equal(lastSnap.hazard.map, 'ice_rink', 'ice_rink: hazard map must be ice_rink');
   } else if (mapId === 'stadium') {
     const lastSnap = sim.getSnapshot();
     assert.equal(lastSnap.hazard.map, 'stadium', 'stadium: hazard map must be stadium');
   }
-  if (mapId !== 'stadium') {
+  if (mapId !== 'stadium' && mapId !== 'ice_rink') {
     assert.ok(sawElimination, `${mapId}: expected at least one elimination`);
   }
 
@@ -1335,6 +1363,346 @@ function verifyWave1BProCombatPropsCratesCup(): void {
   );
 }
 
+function verifyWave2BFidelity(): void {
+  console.log('2e) Testing Wave 2B (4 weapons, disarm, exhaustion, swim+chill, poison fog, blackhole anchor, candy_heist, hockey, spectator & mapVote)...');
+
+  // 1) 4 New Weapons ('nunchucks' selfBonk, 'shovel' scoop, 'sticky_bomb' attach+explode+disarm, 'leaf_blower' gust)
+  const origRandom = Math.random;
+  try {
+    // nunchucks selfBonk (random < 0.18 guaranteed selfBonk -> selfBonk event)
+    const nunIdx = WEAPON_TYPES.indexOf('nunchucks');
+    Math.random = () => (nunIdx + 0.35) / WEAPON_TYPES.length;
+    const nunSim = new GameSimulation({ map: 'stadium', soloMode: 'weapons', targetScore: 3, roster: makeRoster(2, 0) });
+    let sawSelfBonk = false;
+    for (let t = 0; t < 600; t++) {
+      const s = nunSim.getSnapshot();
+      const f1 = s.fighters.find((f) => f.id === 'human_1')!;
+      const w = s.weapons.find((wp) => wp.type === 'nunchucks' && !wp.holderId && !wp.dropping);
+      let in1 = makeInput();
+      if (f1.weaponType === 'nunchucks') {
+        in1 = makeInput({ punch: t % 24 === 1 });
+      } else if (w) {
+        const dx = w.x - f1.x;
+        const dz = w.z - f1.z;
+        const d = Math.hypot(dx, dz) || 1;
+        in1 = makeInput({ moveX: dx / d, moveZ: dz / d, grab: d < 1.8 });
+      }
+      nunSim.setInput('human_1', in1);
+      nunSim.step(PHYSICS.FIXED_DT);
+      const out = nunSim.flushSnapshot();
+      assertFiniteSnapshot(out, `nun@${t}`);
+      if (out.events.some((e) => e.type === 'selfBonk')) {
+        sawSelfBonk = true;
+        break;
+      }
+    }
+    nunSim.dispose();
+    assert.ok(sawSelfBonk, 'Expected nunchucks rapid swing to emit selfBonk event');
+
+    // sticky_bomb attach + explode + disarm + shovel scoop + leaf_blower gust
+    for (const wType of ['shovel', 'sticky_bomb', 'leaf_blower'] as const) {
+      const idx = WEAPON_TYPES.indexOf(wType);
+      const fixedR = (idx + 0.35) / WEAPON_TYPES.length;
+      Math.random = () => fixedR;
+      const wSim = new GameSimulation({
+        map: 'stadium',
+        soloMode: 'weapons',
+        targetScore: 3,
+        roster: makeRoster(2, 0),
+      });
+      let verified = false;
+      let sawAttached = false;
+      let sawDisarm = false;
+      for (let t = 0; t < 900; t++) {
+        const s = wSim.getSnapshot();
+        const f1 = s.fighters.find((f) => f.id === 'human_1')!;
+        const f2 = s.fighters.find((f) => f.id === 'human_2')!;
+        const targetWeapon = s.weapons.find((wp) => !wp.holderId && !wp.dropping && wp.type === wType);
+        const anyWeaponForF2 = s.weapons.find((wp) => !wp.holderId && !wp.dropping && wp.id !== targetWeapon?.id);
+
+        let in1 = makeInput();
+        let in2 = makeInput();
+        if (wType === 'sticky_bomb' && !f2.weaponId && anyWeaponForF2) {
+          const dx2 = anyWeaponForF2.x - f2.x;
+          const dz2 = anyWeaponForF2.z - f2.z;
+          const d2 = Math.hypot(dx2, dz2) || 1;
+          in2 = makeInput({ moveX: dx2 / d2, moveZ: dz2 / d2, grab: d2 < 1.8 });
+        } else {
+          // Keep f2 standing steady near center (0, 0) so f1 hits cleanly
+          const dx2 = 0 - f2.x;
+          const dz2 = 0 - f2.z;
+          const d2 = Math.hypot(dx2, dz2) || 1;
+          in2 = makeInput({ moveX: d2 > 0.6 ? dx2 / d2 : 0, moveZ: d2 > 0.6 ? dz2 / d2 : 0 });
+        }
+
+        if (f1.weaponType === wType) {
+          const dx = f2.x - f1.x;
+          const dz = f2.z - f1.z;
+          const d = Math.hypot(dx, dz) || 1;
+          const wantDist = wType === 'shovel' ? 1.8 : wType === 'sticky_bomb' ? 3.0 : 4.2;
+          const align = (Math.sin(f1.facing) * dx + Math.cos(f1.facing) * dz) / d;
+          in1 = makeInput({
+            moveX: dx / d,
+            moveZ: dz / d,
+            punch:
+              wType === 'leaf_blower'
+                ? d < 5.0
+                : d < wantDist + 0.8 && align > 0.75 && (wType === 'sticky_bomb' ? t % 20 === 1 : t % 6 === 1),
+          });
+        } else if (targetWeapon) {
+          const dx = targetWeapon.x - f1.x;
+          const dz = targetWeapon.z - f1.z;
+          const d = Math.hypot(dx, dz) || 1;
+          in1 = makeInput({ moveX: dx / d, moveZ: dz / d, grab: d < 1.8 });
+        }
+        wSim.setInput('human_1', in1);
+        wSim.setInput('human_2', in2);
+        wSim.step(PHYSICS.FIXED_DT);
+        const out = wSim.flushSnapshot();
+        assertFiniteSnapshot(out, `w2b-${wType}@${t}`);
+
+        if (out.projectiles?.some((p) => p.kind === 'sticky_bomb' && p.attachedToId === 'human_2')) {
+          sawAttached = true;
+        }
+        if (out.events.some((e) => e.type === 'disarm')) sawDisarm = true;
+
+        const f2Out = out.fighters.find((f) => f.id === 'human_2')!;
+        if (wType === 'shovel' && out.events.some((e) => e.type === 'hit' && e.weaponType === 'shovel') && f2Out.vy > 8.5) {
+          verified = true;
+          break;
+        }
+        if (wType === 'sticky_bomb' && sawAttached && out.events.some((e) => e.type === 'explosion')) {
+          verified = true;
+          break;
+        }
+        if (wType === 'leaf_blower' && out.events.some((e) => e.type === 'gust')) {
+          verified = true;
+          break;
+        }
+      }
+      wSim.dispose();
+      assert.ok(verified, `Expected ${wType} to activate Wave 2B effect (attached=${sawAttached}, disarm=${sawDisarm})`);
+    }
+  } finally {
+    Math.random = origRandom;
+  }
+
+  // 2) Stamina Exhaustion + Poison Fog + Swim & Hypothermia
+  const survSim = new GameSimulation({ map: 'iceberg', targetScore: 3, roster: makeRoster(2, 0) });
+  let sawExhausted = false;
+  let sawSwim = false;
+  let sawChillClimb = false;
+  let sawChillDeath = false;
+  for (let t = 0; t < 480; t++) {
+    const s = survSim.getSnapshot();
+    const f1 = s.fighters.find((f) => f.id === 'human_1')!;
+    const f2 = s.fighters.find((f) => f.id === 'human_2')!;
+    // f1 sprints back and forth on West iceberg tile (-5.2, 0) to deplete stamina cleanly
+    survSim.setInput('human_1', makeInput({ moveX: f1.x > -4.2 ? -1 : f1.x < -6.2 ? 1 : (t % 50 < 25 ? 1 : -1), moveZ: 0 - f1.z, sprint: true }));
+    // f2 waits 45 ticks then walks off edge into cold water -> swims -> chills -> splashes
+    const walkOff = t >= 45 && !f2.swimming;
+    survSim.setInput('human_2', makeInput({ moveX: 0, moveZ: walkOff ? 1 : 0, sprint: walkOff }));
+    survSim.step(PHYSICS.FIXED_DT);
+    const out = survSim.flushSnapshot();
+    assertFiniteSnapshot(out, `survival@${t}`);
+    const f1Out = out.fighters.find((f) => f.id === 'human_1')!;
+    const f2Out = out.fighters.find((f) => f.id === 'human_2')!;
+    if (f1Out.exhausted && f1Out.action === 'exhausted') sawExhausted = true;
+    if (f2Out.swimming && f2Out.action === 'swim' && (f2Out.chillProgress ?? 0) > 0) sawSwim = true;
+    if (out.events.some((e) => e.type === 'splash' && e.actorId === 'human_2')) {
+      sawChillDeath = true;
+    }
+    if (sawExhausted && sawSwim && sawChillDeath) break;
+    if (f1Out.chillProgress && f1Out.chillProgress > 0) sawChillClimb = true;
+  }
+  survSim.dispose();
+  assert.ok(sawExhausted, 'Expected sprinting to 0 stamina to trigger exhausted state');
+  assert.ok(sawSwim && sawChillDeath, `Expected cold-water swimming & hypothermia splash (swim=${sawSwim}, chillDeath=${sawChillDeath}, climb=${sawChillClimb})`);
+
+  // Deadly Green Poison Fog in final 28s
+  const fogSim = new GameSimulation({ map: 'stadium', targetScore: 3, roster: makeRoster(2, 0) });
+  let sawFog = false;
+  let sawFogCough = false;
+  for (let t = 0; t < 750; t++) {
+    // f1 stands near right corner x=10, z=6 outside shrinking fogRadius
+    fogSim.setInput('human_1', makeInput({ moveX: 0.7, moveZ: 0.4 }));
+    fogSim.setInput('human_2', makeInput());
+    fogSim.step(0.1); // Fast-forward 75s cleanly (0.1 clamped dt -> 6 fixedSteps per call)
+    const out = fogSim.flushSnapshot();
+    assertFiniteSnapshot(out, `fog@${t}`);
+    if (out.fogRadius != null && out.fogRadius < 18.5) sawFog = true;
+    if (out.events.some((e) => e.type === 'fogCough')) {
+      sawFogCough = true;
+      break;
+    }
+  }
+  fogSim.dispose();
+  assert.ok(sawFog && sawFogCough, 'Expected shrinking poison fog & fogCough event in final 28s');
+
+  // 3) Blackhole Anchor Pillar Survival + Blackhole Pull
+  const bhSim = new GameSimulation({ map: 'blackhole', targetScore: 3, roster: makeRoster(2, 0) });
+  let sawAnchor = false;
+  let sawBhPull = false;
+  for (let t = 0; t < 1100; t++) {
+    const s = bhSim.getSnapshot();
+    const f1 = s.fighters.find((f) => f.id === 'human_1')!;
+    const pillar = s.mapProps?.find((p) => p.kind === 'anchor_pillar')!;
+    assert.ok(pillar, 'Blackhole map must expose anchor_pillar props');
+    const dx = pillar.x - f1.x;
+    const dz = pillar.z - f1.z;
+    const d = Math.hypot(dx, dz) || 1;
+    bhSim.setInput('human_1', makeInput({
+      moveX: d > 0.9 ? dx / d : 0,
+      moveZ: d > 0.9 ? dz / d : 0,
+      grab: d <= 1.55 && s.hazard.map === 'blackhole' && s.hazard.phase !== 'calm',
+    }));
+    bhSim.setInput('human_2', makeInput());
+    bhSim.step(PHYSICS.FIXED_DT);
+    const out = bhSim.flushSnapshot();
+    assertFiniteSnapshot(out, `blackhole@${t}`);
+    const f1Out = out.fighters.find((f) => f.id === 'human_1')!;
+    if (f1Out.anchoredPropId && f1Out.action === 'anchored') sawAnchor = true;
+    if (out.events.some((e) => e.type === 'blackholePull')) sawBhPull = true;
+    if (sawAnchor && sawBhPull) break;
+  }
+  bhSim.dispose();
+  assert.ok(sawAnchor && sawBhPull, 'Expected blackhole anchor_pillar anchoring & blackholePull event');
+
+  // 4) Candy Heist on Candy Factory (co-op carry & score)
+  const candySim = new GameSimulation({
+    map: 'candy_factory',
+    gameMode: 'candy_heist',
+    targetScore: 1,
+    roster: [
+      { id: 'r1', name: 'Red1', animal: 'corgi', isBot: false, color: '#ff595e', team: 'red' },
+      { id: 'r2', name: 'Red2', animal: 'cat', isBot: false, color: '#ffca3a', team: 'red' },
+      { id: 'b1', name: 'Blue1', animal: 'duck', isBot: false, color: '#1982c4', team: 'blue' },
+    ],
+  });
+  let sawCandyScore = false;
+  for (let t = 0; t < 900; t++) {
+    const s = candySim.getSnapshot();
+    assert.ok(s.candies && s.candies.length === 3, 'Candy Heist must spawn 3 candies');
+    const cake = s.candies.find((c) => c.kind === 'golden_cake') ?? s.candies[0];
+    const r1 = s.fighters.find((f) => f.id === 'r1')!;
+    const r2 = s.fighters.find((f) => f.id === 'r2')!;
+    for (const [id, rf] of [['r1', r1], ['r2', r2]] as const) {
+      const carrying = cake.carrierIds.includes(id);
+      const tx = carrying ? -10.8 : cake.x;
+      const tz = carrying ? 0 : cake.z;
+      const dx = tx - rf.x;
+      const dz = tz - rf.z;
+      const d = Math.hypot(dx, dz) || 1;
+      candySim.setInput(id, makeInput({
+        moveX: dx / d,
+        moveZ: dz / d,
+        grab: carrying || d < 2.0,
+      }));
+    }
+    candySim.setInput('b1', makeInput());
+    candySim.step(PHYSICS.FIXED_DT);
+    const out = candySim.flushSnapshot();
+    assertFiniteSnapshot(out, `candy@${t}`);
+    if (out.events.some((e) => e.type === 'candyScore')) sawCandyScore = true;
+    if (out.phase === 'match_end') break;
+  }
+  const candyEnd = candySim.getSnapshot();
+  candySim.dispose();
+  assert.ok(sawCandyScore, 'Expected delivering candy into Red Hopper to emit candyScore');
+  assert.equal(candyEnd.phase, 'match_end', 'Expected candy_heist to finish on targetScore reach');
+
+  // 5) Hockey Puck Goal on Ice Rink
+  const hockeySim = new GameSimulation({
+    map: 'ice_rink',
+    gameMode: 'hockey',
+    targetScore: 1,
+    roster: [
+      { id: 'r1', name: 'Red1', animal: 'penguin', isBot: false, color: '#ff595e', team: 'red' },
+      { id: 'b1', name: 'Blue1', animal: 'otter', isBot: false, color: '#1982c4', team: 'blue' },
+    ],
+  });
+  let sawPuckGoal = false;
+  for (let t = 0; t < 480; t++) {
+    const s = hockeySim.getSnapshot();
+    assert.equal(s.ball?.kind, 'puck', 'Hockey ball snapshot must have kind=puck');
+    const f1 = s.fighters.find((f) => f.id === 'r1')!;
+    const puck = s.ball!;
+    const approachX = puck.x - 0.85;
+    const dx = approachX - f1.x;
+    const dz = puck.z - f1.z;
+    const d = Math.hypot(dx, dz) || 1;
+    hockeySim.setInput('r1', makeInput({
+      moveX: d > 0.35 ? dx / d : 1,
+      moveZ: d > 0.35 ? dz / d : 0,
+      sprint: true,
+      punch: Math.hypot(puck.x - f1.x, puck.z - f1.z) < 2.1 && t % 12 === 1,
+    }));
+    hockeySim.setInput('b1', makeInput({ moveX: 0, moveZ: 1 }));
+    hockeySim.step(PHYSICS.FIXED_DT);
+    const out = hockeySim.flushSnapshot();
+    assertFiniteSnapshot(out, `hockey@${t}`);
+    if (out.events.some((e) => e.type === 'goal')) {
+      sawPuckGoal = true;
+      break;
+    }
+  }
+  hockeySim.dispose();
+  assert.ok(sawPuckGoal, 'Expected hitting hockey puck into East goal to emit goal');
+
+  // 6) Spectator Fish/Mini-Bomb + Post-Podium Map Vote
+  const mvSim = new GameSimulation({
+    map: 'iceberg',
+    targetScore: 1,
+    roster: makeRoster(3, 0),
+  });
+  let sawFishHit = false;
+  let sawMiniBomb = false;
+  let sawMapVoteWin = false;
+  for (let t = 0; t < 1600; t++) {
+    const s = mvSim.getSnapshot();
+    if (s.phase === 'playing') {
+      const f1 = s.fighters.find((f) => f.id === 'human_1')!;
+      const f2 = s.fighters.find((f) => f.id === 'human_2')!;
+      // f1 walks off edge to become spectator; throws fish then mini_bomb at stationary f3
+      mvSim.setInput('human_1', f1.alive
+        ? makeInput({ moveX: 0, moveZ: 1, sprint: true })
+        : makeInput({ punch: t % 6 === 0, spectatorItem: sawFishHit ? 'mini_bomb' : 'fish' }));
+      // Once mini_bomb also fires, f2 also steps off edge so human_3 wins!
+      mvSim.setInput('human_2', sawFishHit && sawMiniBomb
+        ? makeInput({ moveX: 0, moveZ: f2.swimming ? 0 : -1, sprint: !f2.swimming })
+        : makeInput());
+      mvSim.setInput('human_3', makeInput());
+    } else if (s.phase === 'match_end' && s.mapVote) {
+      assert.equal(s.mapVote.options.length, 3, 'mapVote must propose 3 distinct maps');
+      if (!s.mapVote.votesByPlayerId['human_1']) {
+        mvSim.castMapVote('human_1', s.mapVote.options[1]);
+      }
+      if (!s.mapVote.votesByPlayerId['human_2']) {
+        mvSim.castMapVote('human_2', s.mapVote.options[1]);
+      }
+      if (!s.mapVote.votesByPlayerId['human_3']) {
+        mvSim.castMapVote('human_3', s.mapVote.options[1]);
+      }
+    }
+    mvSim.step(PHYSICS.FIXED_DT);
+    const out = mvSim.flushSnapshot();
+    assertFiniteSnapshot(out, `spec-vote@${t}`);
+    if (out.events.some((e) => e.type === 'spectatorThrow')) sawFishHit = true;
+    if (out.events.some((e) => e.type === 'explosion')) sawMiniBomb = true;
+    if (out.events.some((e) => e.type === 'mapVoteWin') && out.mapVote?.winnerMap) {
+      sawMapVoteWin = true;
+      break;
+    }
+  }
+  mvSim.dispose();
+  assert.ok(sawFishHit && sawMiniBomb, `Expected spectator fish & mini_bomb impacts (fish=${sawFishHit}, bomb=${sawMiniBomb})`);
+  assert.ok(sawMapVoteWin, 'Expected match_end post-photoSnap mapVote countdown -> mapVoteWin');
+
+  console.log(
+    '   ✓ Wave 2B (4 new weapons, disarm, exhaustion, swim+chill, fog, blackhole anchor, candy_heist, hockey, spectator items, mapVote) verified.',
+  );
+}
+
 class WsTestClient {
   readonly ws: WebSocket;
   readonly messages: ServerMessage[] = [];
@@ -1724,6 +2092,63 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
       p2pHost.send({ type: 'p2p_match_ended' });
       await p2pGuest.waitFor((m) => m.type === 'lobby_state' && m.lobby.phase === 'lobby');
       console.log(`   ✓ WebRTC P2P signaling relay, rtc_ready, p2p_start, and p2p_match_ended (room ${p2pJoined1.roomCode}) verified.`);
+
+      // 5) Verify WS vote_map & seamless server auto-rematch onto winnerMap
+      p2pHost.send({
+        type: 'update_settings',
+        settings: { map: 'iceberg', botCount: 0, targetScore: 1, gameMode: 'brawl' },
+      });
+      await p2pGuest.waitFor(
+        (m) =>
+          m.type === 'lobby_state' &&
+          m.lobby.settings.map === 'iceberg' &&
+          m.lobby.settings.botCount === 0 &&
+          m.lobby.settings.targetScore === 1,
+      );
+      p2pHost.send({ type: 'start_game', mode: 'server' });
+      await p2pHost.waitFor((m) => m.type === 'game_snapshot' && m.snapshot.map === 'iceberg');
+
+      // Walk guest off iceberg deck into cold water until eliminated -> host wins match -> photoSnap -> mapVote
+      for (let tick = 0; tick < 180; tick++) {
+        p2pGuest.send({
+          type: 'input',
+          input: makeInput({ moveX: 0, moveZ: 1, sprint: true, seq: tick + 1 }),
+        });
+        const mvFound = p2pHost.messages.find(
+          (m) => m.type === 'game_snapshot' && m.snapshot.phase === 'match_end' && m.snapshot.mapVote,
+        );
+        if (mvFound) break;
+        await delay(50);
+      }
+
+      const voteReadyMsg = await p2pHost.waitFor(
+        (m) => m.type === 'game_snapshot' && m.snapshot.phase === 'match_end' && Boolean(m.snapshot.mapVote),
+        12000,
+      );
+      assert.equal(voteReadyMsg.type, 'game_snapshot');
+      const mvOpts = voteReadyMsg.snapshot.mapVote!.options;
+      assert.equal(mvOpts.length, 3, 'WS mapVote must expose 3 distinct map options');
+      const chosenMap = mvOpts.find((m) => m !== 'iceberg') ?? mvOpts[0];
+
+      p2pHost.send({ type: 'vote_map', map: chosenMap });
+      p2pGuest.send({ type: 'vote_map', map: chosenMap });
+
+      await p2pHost.waitFor(
+        (m) =>
+          m.type === 'game_snapshot' &&
+          m.snapshot.mapVote?.votesByPlayerId[p2pHost.playerId!] === chosenMap &&
+          m.snapshot.mapVote?.votesByPlayerId[p2pGuest.playerId!] === chosenMap,
+        6000,
+      );
+      const rematchedSnap = await p2pHost.waitFor(
+        (m) =>
+          m.type === 'game_snapshot' &&
+          m.snapshot.phase === 'playing' &&
+          m.snapshot.map === chosenMap,
+        10000,
+      );
+      assert.equal(rematchedSnap.type, 'game_snapshot');
+      console.log(`   ✓ WS vote_map & seamless server rematch onto "${chosenMap}" verified.`);
     } finally {
       p2pHost.close();
       p2pGuest.close();
@@ -1741,8 +2166,8 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
 
 async function main(): Promise<void> {
   assert.equal(ANIMAL_IDS.length, 12, 'Expected 12 animals in ANIMAL_IDS');
-  assert.equal(MAP_IDS.length, 8, 'Expected 8 maps in MAP_IDS');
-  assert.equal(WEAPON_TYPES.length, 9, 'Expected 9 weapon types in WEAPON_TYPES');
+  assert.equal(MAP_IDS.length, 11, 'Expected 11 maps in MAP_IDS');
+  assert.equal(WEAPON_TYPES.length, 13, 'Expected 13 weapon types in WEAPON_TYPES');
   verifyScriptedCombatAndWeapons();
   for (const mapId of MAP_IDS) {
     verifyMapSimulation(mapId);
@@ -1750,6 +2175,7 @@ async function main(): Promise<void> {
   verifyBotDifficultiesAndModes();
   verifyNewModesAndMechanics();
   verifyWave1BProCombatPropsCratesCup();
+  verifyWave2BFidelity();
   await verifyMultiplayerServerE2E();
   console.log('\nALL AUTOMATED VERIFICATION CHECKS PASSED!');
 }

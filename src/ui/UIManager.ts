@@ -21,6 +21,7 @@ import {
   SKINS,
   SOLO_MODE_IDS,
   SOLO_MODES,
+  SPECTATOR_ITEMS,
 } from '../../shared/constants';
 import type {
   AccessoryId,
@@ -37,8 +38,11 @@ import type {
   LobbySettings,
   LobbyState,
   MapChoice,
+  MapId,
+  MapVoteSnapshot,
   SkinId,
   SoloMode,
+  SpectatorItemType,
   TeamId,
   TransportMode,
   WeaponType,
@@ -148,6 +152,9 @@ export interface UIManagerCallbacks {
   onToggleQuality: () => void;
   onToggleFullscreen: () => void;
   onEmote: (emote: EmoteType) => void;
+  onSelectSpectatorItem?: (item: SpectatorItemType) => void;
+  onVoteMap?: (map: MapId) => void;
+  onLaunchVotedMap?: (map: MapId) => void;
   onTouchMove?: (x: number, z: number, sprint: boolean) => void;
   onTouchAction?: (action: ActionKey, pressed: boolean) => void;
   onTogglePause: () => void;
@@ -168,11 +175,36 @@ const WEAPON_ICONS: Record<WeaponType, string> = {
   taser: '⚡',
   plunger: '🪠',
   banana: '🍌',
+  nunchucks: '🥋',
+  shovel: '⛏️',
+  sticky_bomb: '🧲',
+  leaf_blower: '🌬️',
+};
+
+const MAP_EMOJI: Record<MapId, string> = {
+  submarine: '🚢',
+  iceberg: '🧊',
+  skywing: '✈️',
+  train: '🚂',
+  volcano: '🌋',
+  stadium: '⚽',
+  hotpot: '🍲',
+  pirate: '🏴‍☠️',
+  blackhole: '🕳️',
+  candy_factory: '🍬',
+  ice_rink: '🏒',
+};
+
+const SPECTATOR_LABELS: Record<SpectatorItemType, string> = {
+  tomato: '1 🍅 Cà Chua',
+  fish: '2 🐟 Cá Trơn',
+  banana: '3 🍌 Vỏ Chuối',
+  mini_bomb: '4 💣 Bom Mini',
 };
 
 const MAP_OPTIONS: Array<{ value: MapChoice; label: string }> = [
   { value: 'random', label: '🎲 Ngẫu nhiên' },
-  ...MAP_IDS.map((id) => ({ value: id, label: MAPS[id].name })),
+  ...MAP_IDS.map((id) => ({ value: id, label: `${MAP_EMOJI[id]} ${MAPS[id].name}` })),
 ];
 
 export class UIManager {
@@ -216,7 +248,7 @@ export class UIManager {
   private menuGlbStatusEl: HTMLElement | null = null;
   private soloBotCountPillsEl: HTMLElement | null = null;
   private soloBossBadgeEl: HTMLElement | null = null;
-  private soloMapButtons: HTMLButtonElement[] = [];
+  private soloMapSelectEl: HTMLSelectElement | null = null;
   private lobbyChatMessages: LobbyChatMessage[] = [];
   private lobbyChatFeedEl: HTMLElement | null = null;
 
@@ -233,13 +265,22 @@ export class UIManager {
   private chaosBannerEl: HTMLElement | null = null;
   private kothBarEl: HTMLElement | null = null;
   private spectatorBannerEl: HTMLElement | null = null;
+  private spectatorItemButtons = new Map<SpectatorItemType, HTMLButtonElement>();
+  private selectedSpectatorItem: SpectatorItemType = 'tomato';
   private hazardBannerEl: HTMLElement | null = null;
+  private fogVignetteEl: HTMLElement | null = null;
+  private lastFogVignetteState = '';
   private combatHudEl: HTMLElement | null = null;
   private comboPillEl: HTMLElement | null = null;
   private chargeMeterEl: HTMLElement | null = null;
   private chargeFillEl: HTMLElement | null = null;
   private guardMeterEl: HTMLElement | null = null;
   private guardFillEl: HTMLElement | null = null;
+  private exhaustMeterEl: HTMLElement | null = null;
+  private exhaustLblEl: HTMLElement | null = null;
+  private exhaustFillEl: HTMLElement | null = null;
+  private chillMeterEl: HTMLElement | null = null;
+  private chillFillEl: HTMLElement | null = null;
   private lastHazardWarning: string | null = null;
   private lastRoundText = '';
   private lastTimerText = '';
@@ -258,6 +299,16 @@ export class UIManager {
   private polaroidImgEl: HTMLImageElement | null = null;
   private polaroidDownloadEl: HTMLAnchorElement | null = null;
   private lastPolaroidStatus = '';
+  private mapVoteBoxEl: HTMLElement | null = null;
+  private mapVoteHeadEl: HTMLElement | null = null;
+  private mapVoteCards = new Map<
+    MapId,
+    { btn: HTMLButtonElement; votesEl: HTMLElement }
+  >();
+  private mapVoteQuickBtn: HTMLButtonElement | null = null;
+  private mapVoteCurrentWinner: MapId | null = null;
+  private lastMapVoteOptionsKey = '';
+  private lastMapVoteKey = '';
   private hudMuteBtn: HTMLButtonElement | null = null;
   private hudBgmBtn: HTMLButtonElement | null = null;
   private hudQualityBtn: HTMLButtonElement | null = null;
@@ -531,12 +582,14 @@ export class UIManager {
     soloTitle.innerHTML = '<span>⚡ Chơi Ngay (Solo + AI Bots)</span>';
     soloCard.appendChild(soloTitle);
 
-    const modeRow = document.createElement('div');
-    modeRow.className = 'ap-inline-row';
-    const modeLabel = document.createElement('span');
+    const selectGrid = document.createElement('div');
+    selectGrid.className = 'ap-select-grid';
+
+    const modeCol = document.createElement('div');
+    const modeLabel = document.createElement('label');
     modeLabel.className = 'ap-label';
     modeLabel.textContent = 'Chế độ';
-    const modePills = this.makePillSelector<SoloMode>(
+    const modeSelect = this.makeSelectControl<SoloMode>(
       SOLO_MODE_IDS.map((id) => ({
         value: id,
         label: `${SOLO_MODES[id].emoji} ${SOLO_MODES[id].name}`,
@@ -544,15 +597,36 @@ export class UIManager {
       this.soloMode,
       (val) => {
         this.soloMode = val;
-        if (val === 'soccer') {
-          this.soloMap = 'stadium';
-          this.syncSoloMapButtons();
+        const sigMap = this.getSignatureMapForMode(val);
+        if (sigMap) {
+          this.soloMap = sigMap;
+          if (this.soloMapSelectEl) {
+            this.soloMapSelectEl.value = sigMap;
+          }
         }
         this.syncSoloBotCountUI();
       }
     );
-    modeRow.append(modeLabel, modePills);
-    soloCard.appendChild(modeRow);
+    modeCol.append(modeLabel, modeSelect);
+
+    const mapCol = document.createElement('div');
+    const mapLabel = document.createElement('label');
+    mapLabel.className = 'ap-label';
+    mapLabel.textContent = 'Đấu trường';
+    const initialSoloMap = this.getSignatureMapForMode(this.soloMode) ?? this.soloMap;
+    this.soloMap = initialSoloMap;
+    const mapSelect = this.makeSelectControl<MapChoice>(
+      MAP_OPTIONS,
+      initialSoloMap,
+      (val) => {
+        this.soloMap = val;
+      }
+    );
+    this.soloMapSelectEl = mapSelect;
+    mapCol.append(mapLabel, mapSelect);
+
+    selectGrid.append(modeCol, mapCol);
+    soloCard.appendChild(selectGrid);
 
     const diffRow = document.createElement('div');
     diffRow.className = 'ap-inline-row';
@@ -571,22 +645,6 @@ export class UIManager {
     );
     diffRow.append(diffLabel, diffPills);
     soloCard.appendChild(diffRow);
-
-    const mapGroupWrap = document.createElement('div');
-    const mapLabel = document.createElement('span');
-    mapLabel.className = 'ap-label';
-    mapLabel.textContent = 'Đấu trường';
-    this.soloMapButtons = [];
-    const mapPills = this.makePillSelector<MapChoice>(
-      MAP_OPTIONS,
-      this.soloMode === 'soccer' ? 'stadium' : this.soloMap,
-      (val) => {
-        this.soloMap = val;
-      },
-      this.soloMapButtons
-    );
-    mapGroupWrap.append(mapLabel, mapPills);
-    soloCard.appendChild(mapGroupWrap);
 
     const soloGrid = document.createElement('div');
     soloGrid.className = 'ap-solo-grid';
@@ -651,7 +709,7 @@ export class UIManager {
         skin: this.selectedSkin,
         soloMode: this.soloMode,
         botDifficulty: this.botDifficulty,
-        map: this.soloMode === 'soccer' ? 'stadium' : this.soloMap,
+        map: this.getSignatureMapForMode(this.soloMode) ?? this.soloMap,
         botCount: this.soloMode === 'duel' ? 1 : this.soloBotCount,
         targetScore: this.soloTargetScore,
       });
@@ -841,18 +899,29 @@ export class UIManager {
     this.lastCombatKey = '';
     this.lastKothKey = '';
     this.lastSpectatorActive = false;
+    this.lastFogVignetteState = '';
     this.lastRoundEndKey = '';
     this.lastPerfBadgeKey = '';
     this.polaroidDataUrl = null;
     this.lastPolaroidStatus = '';
+    this.lastMapVoteOptionsKey = '';
+    this.lastMapVoteKey = '';
+    this.mapVoteCurrentWinner = null;
+    this.mapVoteCards.clear();
     this.renderedMatchEndPhase = false;
     this.soloPaused = false;
     this.fighterPillMap.clear();
+    this.spectatorItemButtons.clear();
 
     this.screenEl.innerHTML = '';
     const wrapper = document.createElement('div');
     wrapper.className = 'ap-match-screen';
     this.matchScreenEl = wrapper;
+
+    const fogVignette = document.createElement('div');
+    fogVignette.className = 'ap-fog-vignette ap-hidden';
+    this.fogVignetteEl = fogVignette;
+    wrapper.appendChild(fogVignette);
 
     // Top bar
     const hudTop = document.createElement('div');
@@ -901,7 +970,25 @@ export class UIManager {
 
     const spectatorBanner = document.createElement('div');
     spectatorBanner.className = 'ap-spectator-banner ap-hidden';
-    spectatorBanner.textContent = '🍅 ĐÃ BỊ LOẠI — Nhấn J / Chuột trái để ném cà chua phá!';
+    const specHint = document.createElement('div');
+    specHint.className = 'ap-spectator-hint';
+    specHint.textContent = '👀 ĐÃ BỊ LOẠI — Chọn đồ phá & nhấn J / Chuột trái ném:';
+    const specItemsRow = document.createElement('div');
+    specItemsRow.className = 'ap-spectator-items';
+    for (const item of SPECTATOR_ITEMS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `ap-pill-choice ap-spec-item-btn${item.id === this.selectedSpectatorItem ? ' is-active' : ''}`;
+      btn.textContent = SPECTATOR_LABELS[item.id];
+      btn.addEventListener('click', () => {
+        btn.blur();
+        this.syncSpectatorItem(item.id);
+        this.callbacks.onSelectSpectatorItem?.(item.id);
+      });
+      this.spectatorItemButtons.set(item.id, btn);
+      specItemsRow.appendChild(btn);
+    }
+    spectatorBanner.append(specHint, specItemsRow);
     this.spectatorBannerEl = spectatorBanner;
 
     const hazardBanner = document.createElement('div');
@@ -994,13 +1081,40 @@ export class UIManager {
     guardTrack.appendChild(guardFill);
     guardMeter.append(guardLbl, guardTrack);
 
-    combatHud.append(comboPill, chargeMeter, guardMeter);
+    const exhaustMeter = document.createElement('div');
+    exhaustMeter.className = 'ap-combat-meter is-stamina ap-hidden';
+    const exhaustLbl = document.createElement('span');
+    exhaustLbl.textContent = '🥵 Hụt hơi!';
+    const exhaustTrack = document.createElement('div');
+    exhaustTrack.className = 'ap-combat-track';
+    const exhaustFill = document.createElement('div');
+    exhaustFill.className = 'ap-combat-fill';
+    exhaustTrack.appendChild(exhaustFill);
+    exhaustMeter.append(exhaustLbl, exhaustTrack);
+
+    const chillMeter = document.createElement('div');
+    chillMeter.className = 'ap-combat-meter is-chill ap-hidden';
+    const chillLbl = document.createElement('span');
+    chillLbl.textContent = '❄️ Thân nhiệt';
+    const chillTrack = document.createElement('div');
+    chillTrack.className = 'ap-combat-track';
+    const chillFill = document.createElement('div');
+    chillFill.className = 'ap-combat-fill';
+    chillTrack.appendChild(chillFill);
+    chillMeter.append(chillLbl, chillTrack);
+
+    combatHud.append(comboPill, chargeMeter, guardMeter, exhaustMeter, chillMeter);
     this.combatHudEl = combatHud;
     this.comboPillEl = comboPill;
     this.chargeMeterEl = chargeMeter;
     this.chargeFillEl = chargeFill;
     this.guardMeterEl = guardMeter;
     this.guardFillEl = guardFill;
+    this.exhaustMeterEl = exhaustMeter;
+    this.exhaustLblEl = exhaustLbl;
+    this.exhaustFillEl = exhaustFill;
+    this.chillMeterEl = chillMeter;
+    this.chillFillEl = chillFill;
 
     const emoteBar = document.createElement('div');
     emoteBar.className = 'ap-emote-bar';
@@ -1157,16 +1271,32 @@ export class UIManager {
       }
     }
 
-    // 2b. Team Scoreboard, Photo Finish, KOTH Progress & Spectator Tomato Banner
-    const isTeamMode = snapshot.gameMode === 'teams' || snapshot.gameMode === 'soccer';
+    // 2b. Team Scoreboard, Photo Finish, KOTH Progress & Spectator Sabotage Bar
+    const activeMode =
+      snapshot.gameMode === 'party_cup' && snapshot.cupRoundMode
+        ? snapshot.cupRoundMode
+        : snapshot.gameMode;
+    const isTeamMode =
+      activeMode === 'teams' ||
+      activeMode === 'soccer' ||
+      activeMode === 'candy_heist' ||
+      activeMode === 'hockey';
     if (this.teamScoreEl) {
       if (isTeamMode && snapshot.teamScores) {
         const red = snapshot.teamScores.red;
         const blue = snapshot.teamScores.blue;
-        const key = `${red}|${blue}`;
+        const modeIcon =
+          activeMode === 'candy_heist'
+            ? '🍬 '
+            : activeMode === 'hockey'
+              ? '🏒 '
+              : activeMode === 'soccer'
+                ? '⚽ '
+                : '';
+        const key = `${modeIcon}|${red}|${blue}`;
         if (key !== this.lastTeamScoreKey) {
           this.lastTeamScoreKey = key;
-          this.teamScoreEl.innerHTML = `<span class="is-red">🔴 ĐỎ ${red}</span><span class="ap-team-vs">-</span><span class="is-blue">${blue} XANH 🔵</span>`;
+          this.teamScoreEl.innerHTML = `${modeIcon ? `<span class="ap-team-mode-icon">${modeIcon}</span>` : ''}<span class="is-red">🔴 ĐỎ ${red}</span><span class="ap-team-vs">-</span><span class="is-blue">${blue} XANH 🔵</span>`;
           this.teamScoreEl.classList.remove('ap-hidden');
         }
       } else if (this.lastTeamScoreKey !== '') {
@@ -1206,7 +1336,7 @@ export class UIManager {
     }
 
     if (this.kothBarEl) {
-      if (snapshot.gameMode === 'koth' && snapshot.koth && snapshot.phase === 'playing') {
+      if (activeMode === 'koth' && snapshot.koth && snapshot.phase === 'playing') {
         const koth = snapshot.koth;
         let topKey = '';
         let topPct = 0;
@@ -1265,8 +1395,42 @@ export class UIManager {
       if (this.spectatorBannerEl) {
         this.spectatorBannerEl.classList.toggle('ap-hidden', !isSpectator);
       }
-      if (this.touchPunchBtn) {
-        this.touchPunchBtn.textContent = isSpectator ? '🍅' : '🥊';
+      this.syncSpectatorPunchIcon();
+    }
+
+    // 2c. Deadly Green Poison Fog vignette + proximity alert
+    let fogWarn: string | null = null;
+    const fogRadius = snapshot.phase === 'playing' ? snapshot.fogRadius ?? null : null;
+    if (fogRadius !== null) {
+      const centerX = snapshot.koth?.x ?? 0;
+      const centerZ = snapshot.koth?.z ?? 0;
+      const dist = localFighter
+        ? Math.hypot(localFighter.x - centerX, localFighter.z - centerZ)
+        : 0;
+      const inFog = Boolean(localFighter?.alive && dist > fogRadius);
+      const nearFog = Boolean(localFighter?.alive && !inFog && dist >= fogRadius - 1.7);
+      const fogState = inFog ? 'danger' : nearFog ? 'near' : 'active';
+      if (fogState !== this.lastFogVignetteState) {
+        this.lastFogVignetteState = fogState;
+        if (this.fogVignetteEl) {
+          this.fogVignetteEl.classList.remove('ap-hidden', 'is-near', 'is-danger');
+          if (fogState === 'danger') {
+            this.fogVignetteEl.classList.add('is-danger');
+          } else if (fogState === 'near') {
+            this.fogVignetteEl.classList.add('is-near');
+          }
+        }
+      }
+      if (inFog) {
+        fogWarn = '☠️ BẠN ĐANG TRONG KHÍ ĐỘC — Mau chạy vào giữa!';
+      } else if (nearFog) {
+        fogWarn = '☠️ Khí Độc đang khép lại — Di chuyển vào tâm!';
+      }
+    } else if (this.lastFogVignetteState !== '') {
+      this.lastFogVignetteState = '';
+      if (this.fogVignetteEl) {
+        this.fogVignetteEl.classList.add('ap-hidden');
+        this.fogVignetteEl.classList.remove('is-near', 'is-danger');
       }
     }
 
@@ -1284,8 +1448,27 @@ export class UIManager {
         Boolean(localFighter?.alive) &&
         snapshot.phase === 'playing' &&
         (Boolean(localFighter?.guarding) || guardHp < 99.5);
-      const showAny = snapshot.phase === 'playing' && (combo >= 2 || showCharge || showGuard);
-      const combatKey = `${showAny ? 1 : 0}|${combo}|${showCharge ? Math.round(chargeRatio * 100) : -1}|${showGuard ? Math.round(guardHp) : -1}`;
+      const isExhausted = Boolean(
+        localFighter?.alive && (localFighter.exhausted || localFighter.action === 'exhausted')
+      );
+      const staminaPct = localFighter
+        ? Math.min(100, Math.max(0, Math.round((localFighter.stamina / Math.max(1, localFighter.maxStamina)) * 100)))
+        : 100;
+      const showExhaust =
+        Boolean(localFighter?.alive) &&
+        snapshot.phase === 'playing' &&
+        (isExhausted || staminaPct < 45);
+      const chillPct = localFighter
+        ? Math.min(100, Math.max(0, Math.round((localFighter.chillProgress ?? 0) * 100)))
+        : 0;
+      const showChill =
+        Boolean(localFighter?.alive) &&
+        snapshot.phase === 'playing' &&
+        (Boolean(localFighter?.swimming) || chillPct >= 2);
+      const showAny =
+        snapshot.phase === 'playing' &&
+        (combo >= 2 || showCharge || showGuard || showExhaust || showChill);
+      const combatKey = `${showAny ? 1 : 0}|${combo}|${showCharge ? Math.round(chargeRatio * 100) : -1}|${showGuard ? Math.round(guardHp) : -1}|${showExhaust ? (isExhausted ? 1 : 0) : -1}:${staminaPct}|${showChill ? chillPct : -1}`;
       if (combatKey !== this.lastCombatKey) {
         this.lastCombatKey = combatKey;
         this.combatHudEl.classList.toggle('ap-hidden', !showAny);
@@ -1307,12 +1490,27 @@ export class UIManager {
             this.guardFillEl.style.width = `${Math.round(guardHp)}%`;
           }
         }
+        if (this.exhaustMeterEl && this.exhaustLblEl && this.exhaustFillEl) {
+          this.exhaustMeterEl.classList.toggle('ap-hidden', !showExhaust);
+          this.exhaustMeterEl.classList.toggle('is-exhausted', isExhausted);
+          if (showExhaust) {
+            this.exhaustLblEl.textContent = isExhausted ? '🥵 Hụt hơi!' : '⚡ Thể lực';
+            this.exhaustFillEl.style.width = `${staminaPct}%`;
+          }
+        }
+        if (this.chillMeterEl && this.chillFillEl) {
+          this.chillMeterEl.classList.toggle('ap-hidden', !showChill);
+          this.chillMeterEl.classList.toggle('is-freezing', chillPct >= 65);
+          if (showChill) {
+            this.chillFillEl.style.width = `${chillPct}%`;
+          }
+        }
       }
     }
 
     // 3. Hazard Warning
     if (this.hazardBannerEl) {
-      const warn = snapshot.hazard.warning ?? null;
+      const warn = snapshot.hazard.warning ?? fogWarn ?? null;
       if (warn !== this.lastHazardWarning) {
         this.lastHazardWarning = warn;
         if (warn) {
@@ -1371,10 +1569,15 @@ export class UIManager {
             this.polaroidStatusEl.textContent = status;
           }
         }
+        this.syncMapVoteUI(snapshot.mapVote);
       } else if (this.renderedMatchEndPhase) {
         this.renderedMatchEndPhase = false;
         this.polaroidDataUrl = null;
         this.lastPolaroidStatus = '';
+        this.lastMapVoteOptionsKey = '';
+        this.lastMapVoteKey = '';
+        this.mapVoteCurrentWinner = null;
+        this.mapVoteCards.clear();
         this.matchEndEl.classList.add('ap-hidden');
         this.syncTouchOverlayVisibility();
       }
@@ -1515,7 +1718,11 @@ export class UIManager {
     const localSkin: SkinId = localPlayer?.skin ?? this.selectedSkin;
     const localTeam: TeamId = localPlayer?.team ?? 'red';
     const activeGameMode: GameMode = lobby.settings.gameMode ?? 'brawl';
-    const isTeamMode = activeGameMode === 'teams' || activeGameMode === 'soccer';
+    const isTeamMode =
+      activeGameMode === 'teams' ||
+      activeGameMode === 'soccer' ||
+      activeGameMode === 'candy_heist' ||
+      activeGameMode === 'hockey';
 
     this.selectedAnimal = localAnimal;
     this.selectedLoadout = localLoadout;
@@ -1847,29 +2054,41 @@ export class UIManager {
     settingsBox.appendChild(settingsTitle);
 
     if (isHost) {
-      const modeLabel = document.createElement('span');
+      const lobbySelectGrid = document.createElement('div');
+      lobbySelectGrid.className = 'ap-select-grid';
+
+      const modeCol = document.createElement('div');
+      const modeLabel = document.createElement('label');
       modeLabel.className = 'ap-label';
       modeLabel.textContent = 'Chế độ chơi';
-      const modePills = this.makePillSelector<GameMode>(
+      const modeSelect = this.makeSelectControl<GameMode>(
         GAME_MODE_IDS.map((id) => ({
           value: id,
           label: `${GAME_MODES[id].emoji} ${GAME_MODES[id].name}`,
         })),
         activeGameMode,
-        (gameMode) =>
+        (gameMode) => {
+          const sigMap = this.getSignatureMapForMode(gameMode);
           this.callbacks.onLobbyUpdateSettings(
-            gameMode === 'soccer' ? { gameMode, map: 'stadium' } : { gameMode }
-          )
+            sigMap ? { gameMode, map: sigMap } : { gameMode }
+          );
+        }
       );
+      modeCol.append(modeLabel, modeSelect);
 
-      const mapLabel = document.createElement('span');
+      const mapCol = document.createElement('div');
+      const mapLabel = document.createElement('label');
       mapLabel.className = 'ap-label';
       mapLabel.textContent = 'Đấu trường';
-      const mapPills = this.makePillSelector<MapChoice>(
+      const selectedLobbyMap = this.getSignatureMapForMode(activeGameMode) ?? lobby.settings.map;
+      const mapSelect = this.makeSelectControl<MapChoice>(
         MAP_OPTIONS,
-        activeGameMode === 'soccer' ? 'stadium' : lobby.settings.map,
+        selectedLobbyMap,
         (map) => this.callbacks.onLobbyUpdateSettings({ map })
       );
+      mapCol.append(mapLabel, mapSelect);
+
+      lobbySelectGrid.append(modeCol, mapCol);
 
       const botLabel = document.createElement('span');
       botLabel.className = 'ap-label';
@@ -1919,22 +2138,19 @@ export class UIManager {
       botCrownRow.append(botWrap, crownWrap);
 
       settingsBox.append(
-        modeLabel,
-        modePills,
-        mapLabel,
-        mapPills,
+        lobbySelectGrid,
         botCrownRow,
         lobbyDiffLabel,
         lobbyDiffPills
       );
     } else {
       const modeMeta = GAME_MODES[activeGameMode];
-      const mapName =
-        activeGameMode === 'soccer'
-          ? MAPS.stadium.name
-          : lobby.settings.map === 'random'
-            ? 'Ngẫu nhiên'
-            : MAPS[lobby.settings.map].name;
+      const sigMap = this.getSignatureMapForMode(activeGameMode);
+      const mapName = sigMap
+        ? MAPS[sigMap].name
+        : lobby.settings.map === 'random'
+          ? 'Ngẫu nhiên'
+          : MAPS[lobby.settings.map].name;
       const diffMeta = BOT_DIFFICULTIES[lobby.settings.botDifficulty ?? 'normal'];
       const summary = document.createElement('div');
       summary.style.fontSize = '13.5px';
@@ -2095,7 +2311,11 @@ export class UIManager {
       return b.hp - a.hp;
     });
 
-    const isTeamMode = snapshot.gameMode === 'teams' || snapshot.gameMode === 'soccer';
+    const isTeamMode =
+      snapshot.gameMode === 'teams' ||
+      snapshot.gameMode === 'soccer' ||
+      snapshot.gameMode === 'candy_heist' ||
+      snapshot.gameMode === 'hockey';
     const champion =
       ranked.find((f) => f.id === snapshot.winnerId) ??
       (isTeamMode ? null : ranked[0]);
@@ -2208,6 +2428,17 @@ export class UIManager {
     polaroidBox.append(polaroidStatus, polaroidImg, polaroidDownload);
     this.matchEndEl.appendChild(polaroidBox);
 
+    const mapVoteBox = document.createElement('div');
+    mapVoteBox.className = 'ap-mapvote-box ap-hidden';
+    this.mapVoteBoxEl = mapVoteBox;
+    this.mapVoteHeadEl = null;
+    this.mapVoteQuickBtn = null;
+    this.mapVoteCards.clear();
+    this.lastMapVoteOptionsKey = '';
+    this.lastMapVoteKey = '';
+    this.matchEndEl.appendChild(mapVoteBox);
+    this.syncMapVoteUI(snapshot.mapVote);
+
     const actions = document.createElement('div');
     actions.className = 'ap-match-end-actions';
 
@@ -2284,6 +2515,174 @@ export class UIManager {
     return overlay;
   }
 
+  syncSpectatorItem(item: SpectatorItemType): void {
+    this.selectedSpectatorItem = item;
+    for (const [id, btn] of this.spectatorItemButtons.entries()) {
+      btn.classList.toggle('is-active', id === item);
+    }
+    this.syncSpectatorPunchIcon();
+  }
+
+  private syncSpectatorPunchIcon(): void {
+    if (!this.touchPunchBtn) return;
+    if (!this.lastSpectatorActive) {
+      this.touchPunchBtn.textContent = '🥊';
+      return;
+    }
+    const meta = SPECTATOR_ITEMS.find((s) => s.id === this.selectedSpectatorItem);
+    this.touchPunchBtn.textContent = meta?.emoji ?? '🍅';
+  }
+
+  private syncMapVoteUI(mapVote: MapVoteSnapshot | null | undefined): void {
+    const box = this.mapVoteBoxEl;
+    if (!box) return;
+    if (!mapVote || !mapVote.options || mapVote.options.length === 0) {
+      if (this.lastMapVoteKey !== '') {
+        this.lastMapVoteOptionsKey = '';
+        this.lastMapVoteKey = '';
+        this.mapVoteCurrentWinner = null;
+        box.classList.add('ap-hidden');
+      }
+      return;
+    }
+
+    const optionsKey = mapVote.options.join('|');
+    if (optionsKey !== this.lastMapVoteOptionsKey) {
+      this.lastMapVoteOptionsKey = optionsKey;
+      this.lastMapVoteKey = '';
+      this.mapVoteCards.clear();
+      box.innerHTML = '';
+
+      const head = document.createElement('div');
+      head.className = 'ap-mapvote-head';
+      this.mapVoteHeadEl = head;
+
+      const grid = document.createElement('div');
+      grid.className = 'ap-mapvote-grid';
+
+      for (const mapId of mapVote.options) {
+        const meta = MAPS[mapId];
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ap-mapvote-card';
+
+        const emojiEl = document.createElement('span');
+        emojiEl.className = 'ap-mapvote-emoji';
+        emojiEl.textContent = MAP_EMOJI[mapId];
+
+        const nameEl = document.createElement('span');
+        nameEl.className = 'ap-mapvote-name';
+        nameEl.textContent = meta.name;
+
+        const votesEl = document.createElement('span');
+        votesEl.className = 'ap-mapvote-votes';
+        votesEl.textContent = 'Chọn';
+
+        btn.append(emojiEl, nameEl, votesEl);
+        btn.addEventListener('click', () => {
+          btn.blur();
+          this.callbacks.onVoteMap?.(mapId);
+        });
+        this.mapVoteCards.set(mapId, { btn, votesEl });
+        grid.appendChild(btn);
+      }
+
+      const quickBtn = document.createElement('button');
+      quickBtn.type = 'button';
+      quickBtn.className = 'ap-btn ap-btn-blue ap-btn-sm ap-mapvote-quick ap-hidden';
+      quickBtn.addEventListener('click', () => {
+        quickBtn.blur();
+        if (this.mapVoteCurrentWinner) {
+          this.callbacks.onLaunchVotedMap?.(this.mapVoteCurrentWinner);
+        }
+      });
+      this.mapVoteQuickBtn = quickBtn;
+
+      box.append(head, grid, quickBtn);
+      box.classList.remove('ap-hidden');
+    }
+
+    const secs = Math.max(0, Math.ceil(mapVote.countdown));
+    const voteEntries = Object.entries(mapVote.votesByPlayerId)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => `${k}:${v}`)
+      .join(',');
+    const mvKey = `${optionsKey}|${voteEntries}|${secs}|${mapVote.winnerMap ?? ''}`;
+    if (mvKey === this.lastMapVoteKey) return;
+    this.lastMapVoteKey = mvKey;
+    this.mapVoteCurrentWinner = mapVote.winnerMap;
+
+    const counts = new Map<MapId, number>();
+    for (const mapId of mapVote.options) counts.set(mapId, 0);
+    for (const votedMap of Object.values(mapVote.votesByPlayerId)) {
+      counts.set(votedMap, (counts.get(votedMap) ?? 0) + 1);
+    }
+    let maxVotes = 0;
+    for (const count of counts.values()) {
+      if (count > maxVotes) maxVotes = count;
+    }
+    const localVote = this.localPlayerId ? mapVote.votesByPlayerId[this.localPlayerId] : undefined;
+
+    if (this.mapVoteHeadEl) {
+      this.mapVoteHeadEl.textContent = mapVote.winnerMap
+        ? `🏆 Đã chọn: ${MAP_EMOJI[mapVote.winnerMap]} ${MAPS[mapVote.winnerMap].name}!`
+        : `🗺️ Chọn đấu trường tiếp theo (${secs}s)`;
+    }
+
+    for (const [mapId, card] of this.mapVoteCards.entries()) {
+      const votes = counts.get(mapId) ?? 0;
+      const isWinner = mapVote.winnerMap === mapId;
+      const isLeading = !mapVote.winnerMap && maxVotes > 0 && votes === maxVotes;
+      card.btn.classList.toggle('is-voted', localVote === mapId);
+      card.btn.classList.toggle('is-leading', isLeading);
+      card.btn.classList.toggle('is-winner', isWinner);
+      card.btn.disabled = Boolean(mapVote.winnerMap);
+      card.votesEl.textContent = isWinner
+        ? `🏆 Thắng (${votes})`
+        : votes > 0
+          ? `${votes} phiếu`
+          : 'Chọn';
+    }
+
+    if (this.mapVoteQuickBtn) {
+      const showQuick = Boolean(mapVote.winnerMap && !this.isMultiplayerMatch);
+      this.mapVoteQuickBtn.classList.toggle('ap-hidden', !showQuick);
+      if (showQuick && mapVote.winnerMap) {
+        this.mapVoteQuickBtn.textContent = `🚀 Đấu ngay: ${MAPS[mapVote.winnerMap].name}!`;
+      }
+    }
+  }
+
+  private getSignatureMapForMode(mode: GameMode | SoloMode): MapId | null {
+    if (mode === 'soccer') return 'stadium';
+    if (mode === 'candy_heist') return 'candy_factory';
+    if (mode === 'hockey') return 'ice_rink';
+    return null;
+  }
+
+  private makeSelectControl<T extends string>(
+    options: Array<{ value: T; label: string }>,
+    current: T,
+    onChange: (value: T) => void
+  ): HTMLSelectElement {
+    const select = document.createElement('select');
+    select.className = 'ap-select';
+    for (const opt of options) {
+      const optionEl = document.createElement('option');
+      optionEl.value = opt.value;
+      optionEl.textContent = opt.label;
+      if (opt.value === current) {
+        optionEl.selected = true;
+      }
+      select.appendChild(optionEl);
+    }
+    select.value = current;
+    select.addEventListener('change', () => {
+      onChange(select.value as T);
+    });
+    return select;
+  }
+
   private syncSoloBotCountUI(): void {
     const isDuel = this.soloMode === 'duel';
     if (this.soloBotCountPillsEl) {
@@ -2292,16 +2691,6 @@ export class UIManager {
     if (this.soloBossBadgeEl) {
       this.soloBossBadgeEl.classList.toggle('ap-hidden', !isDuel);
     }
-  }
-
-  private syncSoloMapButtons(): void {
-    const target = this.soloMode === 'soccer' ? 'stadium' : this.soloMap;
-    this.soloMapButtons.forEach((btn, idx) => {
-      const opt = MAP_OPTIONS[idx];
-      if (opt) {
-        btn.classList.toggle('is-active', opt.value === target);
-      }
-    });
   }
 
   private makeSkinSelector(
@@ -2748,7 +3137,7 @@ export class UIManager {
     this.menuGlbStatusEl = null;
     this.soloBotCountPillsEl = null;
     this.soloBossBadgeEl = null;
-    this.soloMapButtons = [];
+    this.soloMapSelectEl = null;
     this.lobbyChatFeedEl = null;
     this.matchScreenEl = null;
     this.scoreStripEl = null;
@@ -2760,13 +3149,21 @@ export class UIManager {
     this.chaosBannerEl = null;
     this.kothBarEl = null;
     this.spectatorBannerEl = null;
+    this.spectatorItemButtons.clear();
     this.hazardBannerEl = null;
+    this.fogVignetteEl = null;
+    this.lastFogVignetteState = '';
     this.combatHudEl = null;
     this.comboPillEl = null;
     this.chargeMeterEl = null;
     this.chargeFillEl = null;
     this.guardMeterEl = null;
     this.guardFillEl = null;
+    this.exhaustMeterEl = null;
+    this.exhaustLblEl = null;
+    this.exhaustFillEl = null;
+    this.chillMeterEl = null;
+    this.chillFillEl = null;
     this.lastHazardWarning = null;
     this.lastRoundText = '';
     this.lastTimerText = '';
@@ -2785,6 +3182,13 @@ export class UIManager {
     this.polaroidImgEl = null;
     this.polaroidDownloadEl = null;
     this.lastPolaroidStatus = '';
+    this.mapVoteBoxEl = null;
+    this.mapVoteHeadEl = null;
+    this.mapVoteQuickBtn = null;
+    this.mapVoteCards.clear();
+    this.mapVoteCurrentWinner = null;
+    this.lastMapVoteOptionsKey = '';
+    this.lastMapVoteKey = '';
     this.hudMuteBtn = null;
     this.hudBgmBtn = null;
     this.hudQualityBtn = null;

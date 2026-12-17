@@ -9,6 +9,8 @@ import type {
   LobbyChatMessage,
   LobbySettings,
   LobbyState,
+  MapChoice,
+  MapId,
   PlayerInput,
   RosterEntry,
   ServerMessage,
@@ -305,6 +307,7 @@ export class NetworkClient implements IGameSession {
       dodge: Boolean(input.dodge),
       guard: Boolean(input.guard),
       emote: input.emote ?? null,
+      spectatorItem: input.spectatorItem ?? 'tomato',
     };
 
     const prev = this.lastSentInput;
@@ -318,7 +321,8 @@ export class NetworkClient implements IGameSession {
       prev.dropkick !== quantized.dropkick ||
       prev.headbutt !== quantized.headbutt ||
       Boolean(prev.dodge) !== Boolean(quantized.dodge) ||
-      Boolean(prev.guard) !== Boolean(quantized.guard);
+      Boolean(prev.guard) !== Boolean(quantized.guard) ||
+      (prev.spectatorItem ?? 'tomato') !== quantized.spectatorItem;
 
     const stoppedMoving =
       Boolean(prev) &&
@@ -375,7 +379,11 @@ export class NetworkClient implements IGameSession {
     }
   }
 
-  requestPlayAgain(): void {
+  voteMap(map: MapId): void {
+    this.send({ type: 'vote_map', map });
+  }
+
+  requestPlayAgain(_nextMap?: MapChoice): void {
     if (this.transportMode === 'p2p-guest') {
       this.lastP2PTick = 0;
       this.bufferedP2PEvents = [];

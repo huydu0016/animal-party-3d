@@ -22,6 +22,7 @@ import type {
   SkinMetadata,
   SoloMode,
   SoloModeMetadata,
+  SpectatorItemMetadata,
   WeaponMetadata,
   WeaponType,
 } from './types';
@@ -322,6 +323,9 @@ export const MAP_IDS: MapId[] = [
   'stadium',
   'hotpot',
   'pirate',
+  'blackhole',
+  'candy_factory',
+  'ice_rink',
 ];
 
 export const MAPS: Record<MapId, MapMetadata> = {
@@ -461,6 +465,57 @@ export const MAPS: Record<MapId, MapMetadata> = {
       [4.6, 1.2, 0],
     ],
   },
+  blackhole: {
+    id: 'blackhole',
+    name: 'Phòng Thí Nghiệm Hố Đen',
+    description: 'Đấu trường đĩa tròn khoa học viễn tưởng — bám trụ cột khi hố đen trung tâm hút xoáy!',
+    hazardLabel: 'Lực hút hố đen định kỳ',
+    friction: 0.58,
+    killY: -5.5,
+    roundDuration: 90,
+    spawnPoints: [
+      [-5.5, 1.2, 0],
+      [5.5, 1.2, 0],
+      [-2.75, 1.2, -4.76],
+      [2.75, 1.2, -4.76],
+      [-2.75, 1.2, 4.76],
+      [2.75, 1.2, 4.76],
+    ],
+  },
+  candy_factory: {
+    id: 'candy_factory',
+    name: 'Xưởng Kẹo Ngọt',
+    description: 'Băng chuyền khổng lồ chạy ngược chiều — cùng đồng đội khiêng kẹo khổng lồ về kho!',
+    hazardLabel: 'Băng chuyền đổi chiều liên tục',
+    friction: 0.56,
+    killY: -5.5,
+    roundDuration: 90,
+    spawnPoints: [
+      [-6.0, 1.2, 0],
+      [6.0, 1.2, 0],
+      [-4.5, 1.2, -3.5],
+      [4.5, 1.2, -3.5],
+      [-4.5, 1.2, 3.5],
+      [4.5, 1.2, 3.5],
+    ],
+  },
+  ice_rink: {
+    id: 'ice_rink',
+    name: 'Sân Khúc Côn Cầu',
+    description: 'Sân băng trơn láng tốc độ cao — tranh gậy & vả đĩa puck xuyên cầu môn đối thủ!',
+    hazardLabel: 'Mặt băng siêu trơn & Đĩa puck tốc độ',
+    friction: 0.08,
+    killY: -5.5,
+    roundDuration: 90,
+    spawnPoints: [
+      [-6.0, 1.2, 0],
+      [6.0, 1.2, 0],
+      [-4.2, 1.2, -3.5],
+      [4.2, 1.2, -3.5],
+      [-4.2, 1.2, 3.5],
+      [4.2, 1.2, 3.5],
+    ],
+  },
 };
 
 export const WEAPON_TYPES: WeaponType[] = [
@@ -473,6 +528,10 @@ export const WEAPON_TYPES: WeaponType[] = [
   'taser',
   'plunger',
   'banana',
+  'nunchucks',
+  'shovel',
+  'sticky_bomb',
+  'leaf_blower',
 ];
 
 export const WEAPONS: Record<WeaponType, WeaponMetadata> = {
@@ -576,6 +635,50 @@ export const WEAPONS: Record<WeaponType, WeaponMetadata> = {
     cooldown: 0.45,
     fuseTime: 0,
   },
+  nunchucks: {
+    type: 'nunchucks',
+    name: 'Côn Nhị Khúc',
+    range: 2.35,
+    damage: 34,
+    knockback: 13.5,
+    stunDuration: 1.5,
+    uses: 6,
+    cooldown: 0.34,
+    fuseTime: 0,
+  },
+  shovel: {
+    type: 'shovel',
+    name: 'Xẻng Sắt',
+    range: 2.55,
+    damage: 24,
+    knockback: 15.0,
+    stunDuration: 1.4,
+    uses: 6,
+    cooldown: 0.5,
+    fuseTime: 0,
+  },
+  sticky_bomb: {
+    type: 'sticky_bomb',
+    name: 'Mìn Dính',
+    range: 2.0,
+    damage: 38,
+    knockback: 17.5,
+    stunDuration: 1.1,
+    uses: 1,
+    cooldown: 0.4,
+    fuseTime: 2.6,
+  },
+  leaf_blower: {
+    type: 'leaf_blower',
+    name: 'Súng Thổi Gió',
+    range: 5.5,
+    damage: 2,
+    knockback: 9.0,
+    stunDuration: 0.4,
+    uses: 35,
+    cooldown: 0.1,
+    fuseTime: 0,
+  },
 };
 
 export const BOT_DIFFICULTY_IDS: BotDifficulty[] = ['chill', 'normal', 'chaos'];
@@ -631,7 +734,15 @@ export const BOT_PERSONALITIES: Record<BotPersonality, BotPersonalityMetadata> =
   },
 };
 
-export const GAME_MODE_IDS: GameMode[] = ['brawl', 'teams', 'soccer', 'koth', 'party_cup'];
+export const GAME_MODE_IDS: GameMode[] = [
+  'brawl',
+  'teams',
+  'soccer',
+  'koth',
+  'party_cup',
+  'candy_heist',
+  'hockey',
+];
 
 export const GAME_MODES: Record<GameMode, GameModeMetadata> = {
   brawl: {
@@ -664,6 +775,18 @@ export const GAME_MODES: Record<GameMode, GameModeMetadata> = {
     emoji: '🏆',
     description: 'Đấu 3 hiệp luân phiên chế độ + hiệu ứng Hỗn Loạn bất ngờ!',
   },
+  candy_heist: {
+    id: 'candy_heist',
+    name: 'Khiêng Kẹo Về Đội',
+    emoji: '🍬',
+    description: 'Tranh kẹo khổng lồ & bánh vàng trên băng chuyền về căn cứ đội!',
+  },
+  hockey: {
+    id: 'hockey',
+    name: 'Khúc Côn Cầu',
+    emoji: '🏒',
+    description: 'Trượt băng cực gắt, vả đĩa puck xuyên cầu môn đối phương!',
+  },
 };
 
 export const SOLO_MODE_IDS: SoloMode[] = [
@@ -674,6 +797,8 @@ export const SOLO_MODE_IDS: SoloMode[] = [
   'soccer',
   'koth',
   'party_cup',
+  'candy_heist',
+  'hockey',
 ];
 
 export const SOLO_MODES: Record<SoloMode, SoloModeMetadata> = {
@@ -719,7 +844,26 @@ export const SOLO_MODES: Record<SoloMode, SoloModeMetadata> = {
     emoji: '🏆',
     description: 'Xoay vòng chế độ mỗi hiệp kèm biến cố Hỗn Loạn!',
   },
+  candy_heist: {
+    id: 'candy_heist',
+    name: 'Khiêng Kẹo Về Đội',
+    emoji: '🍬',
+    description: 'Hợp sức khiêng kẹo dẻo & bánh vàng về sạp đội mình!',
+  },
+  hockey: {
+    id: 'hockey',
+    name: 'Khúc Côn Cầu',
+    emoji: '🏒',
+    description: 'Đẩy đĩa puck siêu trượt trên sân băng đối kháng!',
+  },
 };
+
+export const SPECTATOR_ITEMS: SpectatorItemMetadata[] = [
+  { id: 'tomato', emoji: '🍅', name: 'Cà Chua' },
+  { id: 'fish', emoji: '🐟', name: 'Cá Trơn' },
+  { id: 'banana', emoji: '🍌', name: 'Vỏ Chuối' },
+  { id: 'mini_bomb', emoji: '💣', name: 'Bom Tí Hon' },
+];
 
 export const CALLOUT_BUBBLES: Record<EmoteType, CalloutBubble> = {
   wave: { emoji: '👋', text: '👋 Chào nha!' },

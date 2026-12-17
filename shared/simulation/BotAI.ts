@@ -478,6 +478,66 @@ export class BotAI {
           sprint = bot.stamina > 18;
         }
       }
+    } else if (snapshot.hazard.map === 'blackhole') {
+      const bh = snapshot.hazard;
+      if ((bh.phase === 'warning' || bh.phase === 'sucking') && snapshot.mapProps) {
+        let bestPillar = null;
+        let bestDist = Infinity;
+        for (const p of snapshot.mapProps) {
+          if (p.kind !== 'anchor_pillar') continue;
+          const d = Math.hypot(p.x - bot.x, p.z - bot.z);
+          if (d < bestDist) {
+            bestDist = d;
+            bestPillar = p;
+          }
+        }
+        if (bestPillar) {
+          hazardUrgent = true;
+          if (bestDist <= 1.55 && !bot.exhausted && bot.stamina > 3) {
+            grab = true;
+            moveX = (bestPillar.x - bot.x) * 0.25;
+            moveZ = (bestPillar.z - bot.z) * 0.25;
+          } else {
+            const dx = bestPillar.x - bot.x;
+            const dz = bestPillar.z - bot.z;
+            const len = Math.hypot(dx, dz) || 1;
+            moveX = dx / len;
+            moveZ = dz / len;
+            sprint = bot.stamina > 14 && !bot.exhausted;
+          }
+        }
+      }
+    }
+
+    // 5a-2. Cold-water swim climb-out & Deadly Green Poison Fog retreat
+    if (bot.swimming) {
+      hazardUrgent = true;
+      const dx = safeAnchor.x - bot.x;
+      const dz = safeAnchor.z - bot.z;
+      const len = Math.hypot(dx, dz) || 1;
+      moveX = dx / len;
+      moveZ = dz / len;
+      const nearDeck = arena.isOverSafeGround(
+        bot.x + (dx / len) * 1.85,
+        bot.z + (dz / len) * 1.85,
+        0,
+      );
+      if (nearDeck) {
+        grab = true;
+        jump = true;
+      }
+    } else if (snapshot.fogRadius != null) {
+      const kCenter = arena.getKothCenter();
+      const distC = Math.hypot(bot.x - kCenter.x, bot.z - kCenter.z);
+      if (distC > snapshot.fogRadius - 1.35) {
+        hazardUrgent = true;
+        const dx = kCenter.x - bot.x;
+        const dz = kCenter.z - bot.z;
+        const len = Math.hypot(dx, dz) || 1;
+        moveX = dx / len;
+        moveZ = dz / len;
+        sprint = bot.stamina > 16 && !bot.exhausted;
+      }
     }
 
     // 5b. Ticking Bomb & Armed Banana Trap Evasion
@@ -526,14 +586,18 @@ export class BotAI {
       }
     }
 
-    // 6. Mode-specific Goals: Soccer / KOTH / KO toss / weapon pickup / combat
+    // 6. Mode-specific Goals: Soccer / Hockey / Candy Heist / KOTH / KO toss / weapon pickup / combat
     const activeMode = snapshot.cupRoundMode ?? snapshot.gameMode;
     if (!hazardUrgent && !bombDanger) {
-      const ball = activeMode === 'soccer' ? snapshot.ball : null;
+      const ball =
+        activeMode === 'soccer' || activeMode === 'hockey' ? snapshot.ball : null;
+      const candies = activeMode === 'candy_heist' ? snapshot.candies : null;
       const koth = activeMode === 'koth' ? snapshot.koth : null;
 
       if (ball) {
-        const oppGoalX = bot.team === 'blue' ? -12.8 : 12.8;
+        const isHockey = activeMode === 'hockey';
+        const oppGoalX =
+          bot.team === 'blue' ? (isHockey ? -13.2 : -12.8) : isHockey ? 13.2 : 12.8;
         const bGx = oppGoalX - ball.x;
         const bGz = 0 - ball.z;
         const bGLen = Math.hypot(bGx, bGz) || 1;
@@ -588,6 +652,43 @@ export class BotAI {
         ) {
           punch = true;
           mem.actionCooldown = tuning.attackMin + 0.25;
+        }
+      } else if (candies && candies.length > 0 && !bot.weaponId) {
+        const myCandy = candies.find((cd) => cd.carrierIds.includes(bot.id));
+        if (myCandy) {
+          const hopperX = bot.team === 'blue' ? 10.8 : -10.8;
+          const dx = hopperX - bot.x;
+          const dz = 0 - bot.z;
+          const dist = Math.hypot(dx, dz) || 1;
+          moveX = dx / dist;
+          moveZ = dz / dist;
+          grab = true;
+          sprint = false;
+        } else {
+          // Prioritize golden_cake or candy already carried by a teammate for 1.30x co-op speed
+          let bestCandy = candies[0];
+          let bestScore = -Infinity;
+          for (const cd of candies) {
+            const d = Math.hypot(cd.x - bot.x, cd.z - bot.z);
+            const hasTeammate = cd.carrierIds.some((cid) => {
+              const cf = snapshot.fighters.find((f) => f.id === cid);
+              return cf && cf.team && cf.team === bot.team;
+            });
+            const score = cd.points * 3.5 + (hasTeammate ? 4.5 : 0) - d;
+            if (score > bestScore) {
+              bestScore = score;
+              bestCandy = cd;
+            }
+          }
+          const dx = bestCandy.x - bot.x;
+          const dz = bestCandy.z - bot.z;
+          const dist = Math.hypot(dx, dz) || 1;
+          moveX = dx / dist;
+          moveZ = dz / dist;
+          sprint = dist > 2.2 && bot.stamina > 22 && !bot.exhausted;
+          if (dist <= 1.95) {
+            grab = true;
+          }
         }
       } else {
         const distToKoth = koth ? Math.hypot(koth.x - bot.x, koth.z - bot.z) : 0;
@@ -783,16 +884,32 @@ export class BotAI {
           }
 
           // Combat attacks scaled by weapon type, difficulty & personality
-          const isRangedWeapon = bot.weaponType === 'freeze' || bot.weaponType === 'plunger';
+          const isRangedWeapon =
+            bot.weaponType === 'freeze' ||
+            bot.weaponType === 'plunger' ||
+            bot.weaponType === 'sticky_bomb';
+          const isBlower = bot.weaponType === 'leaf_blower';
           const attackRange = isRangedWeapon
             ? 8.5
-            : bot.weaponType === 'taser'
-              ? 3.1
-              : bot.weaponType
-                ? 2.15
-                : 1.75;
+            : isBlower
+              ? 5.0
+              : bot.weaponType === 'taser'
+                ? 3.1
+                : bot.weaponType === 'shovel' || bot.weaponType === 'nunchucks'
+                  ? 2.35
+                  : bot.weaponType
+                    ? 2.15
+                    : 1.75;
 
-          if (mem.actionCooldown <= 0) {
+          if (isBlower && enemyDist <= attackRange && Math.abs(chaseTarget.y - bot.y) < 1.7) {
+            const edx = chaseTarget.x - bot.x;
+            const edz = chaseTarget.z - bot.z;
+            const fx = Math.sin(bot.facing);
+            const fz = Math.cos(bot.facing);
+            if ((fx * edx + fz * edz) / enemyDist > 0.3) {
+              punch = true;
+            }
+          } else if (mem.actionCooldown <= 0) {
             const edx = chaseTarget.x - bot.x;
             const edz = chaseTarget.z - bot.z;
             const fx = Math.sin(bot.facing);
@@ -1025,6 +1142,25 @@ export class BotAI {
       if (!anyGeyserNearCenter) {
         return { x: 0, z: 0 };
       }
+      return { x: 0, z: 0 };
+    }
+    if (snapshot.hazard.map === 'blackhole') {
+      if (snapshot.hazard.phase !== 'calm' && snapshot.mapProps) {
+        let best = { x: 6.2, z: 5.2 };
+        let bestD = Infinity;
+        for (const p of snapshot.mapProps) {
+          if (p.kind !== 'anchor_pillar') continue;
+          const d = Math.hypot(p.x - bot.x, p.z - bot.z);
+          if (d < bestD) {
+            bestD = d;
+            best = { x: p.x, z: p.z };
+          }
+        }
+        return best;
+      }
+      return { x: 0, z: 0 };
+    }
+    if (snapshot.hazard.map === 'candy_factory' || snapshot.hazard.map === 'ice_rink') {
       return { x: 0, z: 0 };
     }
     return { x: -0.5, z: 0 };

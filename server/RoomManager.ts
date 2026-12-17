@@ -99,6 +99,28 @@ function compactHazard(h: HazardSnapshot): HazardSnapshot {
       cannonCooldown: r2(h.cannonCooldown),
     };
   }
+  if (h.map === 'blackhole') {
+    return {
+      ...h,
+      time: r2(h.time),
+      pullStrength: r2(h.pullStrength),
+      timeToNext: r2(h.timeToNext),
+    };
+  }
+  if (h.map === 'candy_factory') {
+    return {
+      ...h,
+      time: r2(h.time),
+      beltOffset: r2(h.beltOffset),
+    };
+  }
+  if (h.map === 'ice_rink') {
+    return {
+      ...h,
+      time: r2(h.time),
+      goalFlashTimer: r2(h.goalFlashTimer),
+    };
+  }
   return {
     ...h,
     windX: r2(h.windX),
@@ -121,6 +143,7 @@ function compactSnapshot(s: GameSnapshot): GameSnapshot {
     phaseTimer: r2(s.phaseTimer),
     slowMoTimer: s.slowMoTimer !== undefined ? r2(s.slowMoTimer) : undefined,
     podiumBrawlTimer: s.podiumBrawlTimer !== undefined ? r2(s.podiumBrawlTimer) : undefined,
+    fogRadius: s.fogRadius !== undefined && s.fogRadius !== null ? r2(s.fogRadius) : s.fogRadius,
     activeMutator: s.activeMutator
       ? {
           ...s.activeMutator,
@@ -153,6 +176,8 @@ function compactSnapshot(s: GameSnapshot): GameSnapshot {
       guardHp: f.guardHp !== undefined ? r2(f.guardHp) : undefined,
       dodgeTimer: f.dodgeTimer !== undefined ? r2(f.dodgeTimer) : undefined,
       sizeScale: f.sizeScale !== undefined ? r2(f.sizeScale) : undefined,
+      stumbleTimer: f.stumbleTimer !== undefined ? r2(f.stumbleTimer) : undefined,
+      chillProgress: f.chillProgress !== undefined ? r2(f.chillProgress) : undefined,
     })),
     weapons: s.weapons.map((w) => ({
       ...w,
@@ -177,8 +202,27 @@ function compactSnapshot(s: GameSnapshot): GameSnapshot {
           vy: r2(p.vy),
           vz: r2(p.vz),
           rotY: r2(p.rotY),
+          fuseTimer: p.fuseTimer !== undefined ? r2(p.fuseTimer) : undefined,
         }))
       : undefined,
+    candies: s.candies
+      ? s.candies.map((cd) => ({
+          ...cd,
+          x: r2(cd.x),
+          y: r2(cd.y),
+          z: r2(cd.z),
+          vx: r2(cd.vx),
+          vy: r2(cd.vy),
+          vz: r2(cd.vz),
+          yaw: r2(cd.yaw),
+        }))
+      : undefined,
+    mapVote: s.mapVote
+      ? {
+          ...s.mapVote,
+          countdown: r2(s.mapVote.countdown),
+        }
+      : s.mapVote,
     crates: s.crates
       ? s.crates.map((c) => ({
           ...c,
@@ -256,6 +300,7 @@ interface Room {
   simulation: GameSimulation | null;
   lastTickMs: number;
   broadcastAccum: number;
+  voteRematchTimer: number;
 }
 
 interface ClientSession {
@@ -371,6 +416,7 @@ export class RoomManager {
           simulation: null,
           lastTickMs: Date.now(),
           broadcastAccum: 0,
+          voteRematchTimer: 0,
         };
 
         this.rooms.set(code, room);
@@ -558,9 +604,17 @@ export class RoomManager {
           room.settings.gameMode = this.sanitizeGameMode(msg.settings.gameMode);
           if (room.settings.gameMode === 'soccer') {
             room.settings.map = 'stadium';
+          } else if (room.settings.gameMode === 'candy_heist') {
+            room.settings.map = 'candy_factory';
+          } else if (room.settings.gameMode === 'hockey') {
+            room.settings.map = 'ice_rink';
           }
         } else if (room.settings.gameMode === 'soccer') {
           room.settings.map = 'stadium';
+        } else if (room.settings.gameMode === 'candy_heist') {
+          room.settings.map = 'candy_factory';
+        } else if (room.settings.gameMode === 'hockey') {
+          room.settings.map = 'ice_rink';
         }
         this.broadcastLobby(room);
         break;
@@ -623,6 +677,7 @@ export class RoomManager {
         room.phase = 'playing';
         room.lastTickMs = Date.now();
         room.broadcastAccum = 0;
+        room.voteRematchTimer = 0;
 
         this.broadcastLobby(room);
         this.broadcastToRoom(room, {
@@ -682,9 +737,23 @@ export class RoomManager {
         if (room.hostId !== session.playerId && phase !== 'match_end') {
           return;
         }
+        room.voteRematchTimer = 0;
         room.simulation.resetMatch();
         room.lastTickMs = Date.now();
         room.broadcastAccum = 0;
+        this.broadcastToRoom(room, {
+          type: 'game_snapshot',
+          snapshot: compactSnapshot(room.simulation.flushSnapshot()),
+        });
+        break;
+      }
+
+      case 'vote_map': {
+        const room = this.getRoomForSession(session);
+        if (!room || room.phase !== 'playing' || !room.simulation) return;
+        const votedMap = this.sanitizeMapChoice(msg.map);
+        if (votedMap === 'random') return;
+        room.simulation.castMapVote(session.playerId, votedMap);
         this.broadcastToRoom(room, {
           type: 'game_snapshot',
           snapshot: compactSnapshot(room.simulation.flushSnapshot()),
@@ -761,15 +830,55 @@ export class RoomManager {
       if (currPhase !== prevPhase || hasEvents || room.broadcastAccum >= BROADCAST_INTERVAL) {
         room.broadcastAccum =
           currPhase !== prevPhase || hasEvents ? 0 : room.broadcastAccum % BROADCAST_INTERVAL;
-        const snapshot = compactSnapshot(room.simulation.flushSnapshot());
-        this.broadcastToRoom(room, { type: 'game_snapshot', snapshot });
+        const rawSnap = room.simulation.flushSnapshot();
+        const winnerMap = rawSnap.mapVote?.winnerMap ?? null;
+        this.broadcastToRoom(room, {
+          type: 'game_snapshot',
+          snapshot: compactSnapshot(rawSnap),
+        });
+        if (currPhase === 'match_end' && winnerMap && room.voteRematchTimer === 0) {
+          room.voteRematchTimer = 1.4;
+        }
+      }
+
+      if (currPhase === 'match_end' && room.voteRematchTimer > 0) {
+        const snapNow = room.simulation.getSnapshot();
+        const winnerMap = snapNow.mapVote?.winnerMap ?? null;
+        if (winnerMap) {
+          room.voteRematchTimer = Math.max(0, room.voteRematchTimer - dt);
+          if (room.voteRematchTimer <= 0) {
+            room.voteRematchTimer = 0;
+            room.settings.map = winnerMap;
+            const curMode = room.settings.gameMode ?? 'brawl';
+            let nextMode = curMode;
+            if (curMode === 'soccer' && winnerMap !== 'stadium') nextMode = 'brawl';
+            else if (curMode === 'candy_heist' && winnerMap !== 'candy_factory') nextMode = 'brawl';
+            else if (curMode === 'hockey' && winnerMap !== 'ice_rink') nextMode = 'brawl';
+            room.settings.gameMode = nextMode;
+            room.simulation.resetMatch({
+              map: winnerMap,
+              gameMode: nextMode,
+              roster: this.buildRoster(room),
+            });
+            room.lastTickMs = Date.now();
+            room.broadcastAccum = 0;
+            this.broadcastToRoom(room, {
+              type: 'game_snapshot',
+              snapshot: compactSnapshot(room.simulation.flushSnapshot()),
+            });
+          }
+        }
       }
     }
   }
 
   private buildRoster(room: Room): RosterEntry[] {
     const gameMode = room.settings.gameMode ?? 'brawl';
-    const isTeamMode = gameMode === 'teams' || gameMode === 'soccer';
+    const isTeamMode =
+      gameMode === 'teams' ||
+      gameMode === 'soccer' ||
+      gameMode === 'candy_heist' ||
+      gameMode === 'hockey';
     const roster: RosterEntry[] = room.players.map((p, idx) => ({
       id: p.id,
       name: p.name,

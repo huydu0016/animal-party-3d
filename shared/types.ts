@@ -20,7 +20,10 @@ export type MapId =
   | 'volcano'
   | 'stadium'
   | 'hotpot'
-  | 'pirate';
+  | 'pirate'
+  | 'blackhole'
+  | 'candy_factory'
+  | 'ice_rink';
 
 export type MapChoice = MapId | 'random';
 
@@ -33,7 +36,11 @@ export type WeaponType =
   | 'freeze'
   | 'taser'
   | 'plunger'
-  | 'banana';
+  | 'banana'
+  | 'nunchucks'
+  | 'shovel'
+  | 'sticky_bomb'
+  | 'leaf_blower';
 
 export type FighterAction =
   | 'idle'
@@ -49,9 +56,16 @@ export type FighterAction =
   | 'charge'
   | 'guard'
   | 'parry'
+  | 'swim'
+  | 'climb'
+  | 'dragging'
+  | 'exhausted'
+  | 'anchored'
   | 'ko'
   | 'eliminated'
   | 'celebrate';
+
+export type SpectatorItemType = 'tomato' | 'fish' | 'banana' | 'mini_bomb';
 
 export type EmoteType = 'wave' | 'dance' | 'angry' | 'help';
 
@@ -82,7 +96,14 @@ export interface AccessoryLoadout {
 
 export type TeamId = 'red' | 'blue';
 
-export type GameMode = 'brawl' | 'teams' | 'soccer' | 'koth' | 'party_cup';
+export type GameMode =
+  | 'brawl'
+  | 'teams'
+  | 'soccer'
+  | 'koth'
+  | 'party_cup'
+  | 'candy_heist'
+  | 'hockey';
 
 export type BotDifficulty = 'chill' | 'normal' | 'chaos';
 
@@ -95,7 +116,9 @@ export type SoloMode =
   | 'teams'
   | 'soccer'
   | 'koth'
-  | 'party_cup';
+  | 'party_cup'
+  | 'candy_heist'
+  | 'hockey';
 
 export type GraphicsQuality = 'high' | 'smooth';
 
@@ -178,6 +201,12 @@ export interface LobbySticker {
   text: string;
 }
 
+export interface SpectatorItemMetadata {
+  id: SpectatorItemType;
+  emoji: string;
+  name: string;
+}
+
 export interface PlayerInput {
   moveX: number;
   moveZ: number;
@@ -190,6 +219,7 @@ export interface PlayerInput {
   dodge?: boolean;
   guard?: boolean;
   emote?: EmoteType | null;
+  spectatorItem?: SpectatorItemType;
   seq?: number;
 }
 
@@ -269,6 +299,13 @@ export interface FighterSnapshot {
   comboCount?: number;
   sizeScale?: number;
   speechText?: string;
+  stumbleTimer?: number;
+  exhausted?: boolean;
+  swimming?: boolean;
+  chillProgress?: number;
+  grabPart?: 'head' | 'body' | 'foot' | null;
+  climbing?: boolean;
+  anchoredPropId?: string | null;
 }
 
 export interface WeaponSnapshot {
@@ -348,6 +385,28 @@ export type HazardSnapshot =
       waveRoll: number;
       cannonCooldown: number;
       warning: string | null;
+    }
+  | {
+      map: 'blackhole';
+      time: number;
+      phase: 'calm' | 'warning' | 'sucking';
+      pullStrength: number;
+      timeToNext: number;
+      warning: string | null;
+    }
+  | {
+      map: 'candy_factory';
+      time: number;
+      beltOffset: number;
+      beltDir: number;
+      warning: string | null;
+    }
+  | {
+      map: 'ice_rink';
+      time: number;
+      lastGoalTeam: TeamId | null;
+      goalFlashTimer: number;
+      warning: string | null;
     };
 
 export type GameEventType =
@@ -383,7 +442,17 @@ export type GameEventType =
   | 'cannon'
   | 'jumpPad'
   | 'chaosEvent'
-  | 'photoSnap';
+  | 'photoSnap'
+  | 'selfBonk'
+  | 'disarm'
+  | 'gust'
+  | 'scream'
+  | 'fogCough'
+  | 'candyScore'
+  | 'blackholePull'
+  | 'exhausted'
+  | 'swimSplash'
+  | 'mapVoteWin';
 
 export interface GameEvent {
   id: string;
@@ -401,7 +470,15 @@ export interface GameEvent {
 
 export interface ProjectileSnapshot {
   id: string;
-  kind: 'freeze_bolt' | 'plunger_dart' | 'banana_trap' | 'tomato' | 'cannonball';
+  kind:
+    | 'freeze_bolt'
+    | 'plunger_dart'
+    | 'banana_trap'
+    | 'tomato'
+    | 'cannonball'
+    | 'sticky_bomb'
+    | 'slippery_fish'
+    | 'mini_bomb';
   ownerId: string;
   x: number;
   y: number;
@@ -411,6 +488,8 @@ export interface ProjectileSnapshot {
   vz: number;
   rotY: number;
   armed?: boolean;
+  attachedToId?: string;
+  fuseTimer?: number;
 }
 
 export interface CrateSnapshot {
@@ -430,7 +509,7 @@ export interface CrateSnapshot {
 
 export interface MapPropSnapshot {
   id: string;
-  kind: 'jump_pad' | 'hazard_button' | 'cannon';
+  kind: 'jump_pad' | 'hazard_button' | 'cannon' | 'anchor_pillar';
   x: number;
   y: number;
   z: number;
@@ -450,6 +529,28 @@ export interface BallSnapshot {
   spinX: number;
   spinZ: number;
   lastTouchId: string | null;
+  kind?: 'soccer' | 'puck';
+}
+
+export interface CandySnapshot {
+  id: string;
+  kind: 'gummy' | 'golden_cake';
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  yaw: number;
+  points: number;
+  carrierIds: string[];
+}
+
+export interface MapVoteSnapshot {
+  options: MapId[];
+  votesByPlayerId: Record<string, MapId>;
+  countdown: number;
+  winnerMap: MapId | null;
 }
 
 export interface KothZoneSnapshot {
@@ -507,6 +608,9 @@ export interface GameSnapshot {
   cupRoundMode?: GameMode;
   podiumBrawlTimer?: number;
   photoSnapped?: boolean;
+  fogRadius?: number | null;
+  candies?: CandySnapshot[];
+  mapVote?: MapVoteSnapshot | null;
 }
 
 export interface LobbyPlayer {
@@ -579,7 +683,8 @@ export type ClientMessage =
   | { type: 'ping'; t: number }
   | { type: 'rtc_signal'; targetId: string; signal: RtcSignalPayload }
   | { type: 'rtc_ready'; ready: boolean }
-  | { type: 'p2p_match_ended' };
+  | { type: 'p2p_match_ended' }
+  | { type: 'vote_map'; map: MapId };
 
 export type ServerMessage =
   | { type: 'room_joined'; roomCode: string; playerId: string; lobby: LobbyState }

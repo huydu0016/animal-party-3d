@@ -41,6 +41,17 @@ export interface ArenaHazardEvent {
   intensity?: number;
 }
 
+export interface ClimbableWall {
+  kind: 'box' | 'cylinder';
+  x: number;
+  z: number;
+  halfW: number;
+  halfD: number;
+  radius: number;
+  minY: number;
+  maxY: number;
+}
+
 export interface ArenaHandle {
   map: MapId;
   arenaMaterial: CANNON.Material;
@@ -54,6 +65,10 @@ export interface ArenaHandle {
   getHazardSnapshot(): HazardSnapshot;
   getEliminationType(y: number): 'splash' | 'fallout' | null;
   getWindForce(): { fx: number; fz: number };
+  getWaterSurfaceY?(): number | null;
+  getClimbableWalls?(): ClimbableWall[];
+  getConveyorForce?(): { beltDir: number; beltSpeed: number; minX: number; maxX: number; maxAbsZ: number } | null;
+  getBlackholeState?(): { phase: 'calm' | 'warning' | 'sucking'; pullStrength: number } | null;
   getFighterHazardForces?(fighters: ArenaHazardFighterInput[]): ArenaHazardForce[];
   consumeHazardEvents?(): ArenaHazardEvent[];
   triggerGoalFlash?(team: TeamId): void;
@@ -199,7 +214,7 @@ export function buildArena(
     contactEquationRelaxation: 3,
   });
   const weaponGroundContact = new CANNON.ContactMaterial(weaponMaterial, arenaMaterial, {
-    friction: mapId === 'iceberg' ? 0.05 : 0.45,
+    friction: mapId === 'iceberg' || mapId === 'ice_rink' ? 0.05 : 0.45,
     restitution: 0.25,
     contactEquationStiffness: 1e7,
     contactEquationRelaxation: 3,
@@ -334,6 +349,16 @@ export function buildArena(
       },
       getWindForce() {
         return { fx: 0, fz: 0 };
+      },
+      getWaterSurfaceY() {
+        return waterLevel;
+      },
+      getClimbableWalls(): ClimbableWall[] {
+        return [
+          { kind: 'box', x: 0, z: 0, halfW: 2.2, halfD: 1.7, radius: 0, minY: 0, maxY: 2.9 },
+          { kind: 'box', x: -2.55, z: 0, halfW: 0.5, halfD: 1.4, radius: 0, minY: 0, maxY: 1.9 },
+          { kind: 'box', x: 2.55, z: 0, halfW: 0.5, halfD: 1.4, radius: 0, minY: 0, maxY: 1.9 },
+        ];
       },
       dispose() {
         for (const body of arenaBodies) {
@@ -487,6 +512,9 @@ export function buildArena(
       },
       getWindForce() {
         return { fx: 0, fz: 0 };
+      },
+      getWaterSurfaceY() {
+        return -0.95;
       },
       dispose() {
         for (const body of arenaBodies) {
@@ -1253,6 +1281,341 @@ export function buildArena(
       },
       getWindForce() {
         return { fx: waveRoll * 26, fz: 0 };
+      },
+      getWaterSurfaceY() {
+        return -1.05;
+      },
+      getClimbableWalls(): ClimbableWall[] {
+        return [
+          { kind: 'box', x: -7.4, z: -6.2, halfW: 3.9, halfD: 2.1, radius: 0, minY: 0, maxY: 1.0 },
+          { kind: 'box', x: 7.4, z: -6.2, halfW: 3.9, halfD: 2.1, radius: 0, minY: 0, maxY: 1.0 },
+        ];
+      },
+      dispose() {
+        for (const body of arenaBodies) {
+          if (body.world) world.removeBody(body);
+        }
+        world.removeContactMaterial(fighterGroundContact);
+        world.removeContactMaterial(weaponGroundContact);
+      },
+    };
+  }
+
+  if (mapId === 'blackhole') {
+    arenaBodies.push(createStaticCylinder(world, arenaMaterial, 0, -0.6, 0, 11.8, 1.2, 24));
+    const pillarCoords: Array<{ id: string; x: number; z: number }> = [
+      { id: 'pillar_nw', x: -6.2, z: -5.2 },
+      { id: 'pillar_ne', x: 6.2, z: -5.2 },
+      { id: 'pillar_sw', x: -6.2, z: 5.2 },
+      { id: 'pillar_se', x: 6.2, z: 5.2 },
+    ];
+    for (const pc of pillarCoords) {
+      arenaBodies.push(createStaticCylinder(world, arenaMaterial, pc.x, 1.0, pc.z, 0.42, 2.0, 10));
+    }
+
+    let time = 0;
+    let phase: 'calm' | 'warning' | 'sucking' = 'calm';
+    let phaseClock = 0;
+    let pullStrength = 0;
+    let timeToNext = 10;
+    let warning: string | null = null;
+    let surgeRequested = false;
+
+    const getSurfaceY = (x: number, z: number): number | null =>
+      Math.hypot(x, z) <= 11.8 ? 0.0 : null;
+
+    const isOverSafeGround = (x: number, z: number, margin = 0): boolean =>
+      Math.hypot(x, z) <= Math.max(0.5, 11.8 - margin);
+
+    const getSafeDropPoint = (rng: () => number = Math.random) => {
+      const a = rng() * Math.PI * 2;
+      const r = 1.6 + rng() * 7.8;
+      return { x: Math.cos(a) * r, y: 0, z: Math.sin(a) * r };
+    };
+
+    return {
+      map: mapId,
+      arenaMaterial,
+      arenaBodies,
+      isOverSafeGround,
+      getSafeDropPoint,
+      getSurfaceY,
+      getKothCenter: () => ({ x: 0, y: 0, z: 0 }),
+      getInitialMapProps: (): MapPropSnapshot[] =>
+        pillarCoords.map((pc) => ({
+          id: pc.id,
+          kind: 'anchor_pillar',
+          x: pc.x,
+          y: 0,
+          z: pc.z,
+          rotY: 0,
+          cooldown: 0,
+          activeTimer: 0,
+        })),
+      triggerHazardSurge() {
+        surgeRequested = true;
+      },
+      updateHazard(dt: number, _roundTimer: number, suddenDeath: boolean) {
+        time += dt;
+        phaseClock += dt;
+        const calmDur = suddenDeath ? 5.5 : 10.0;
+        const warnDur = 3.0;
+        const suckDur = 5.5;
+
+        if (surgeRequested && phase === 'calm') {
+          surgeRequested = false;
+          phase = 'warning';
+          phaseClock = 0;
+        }
+
+        if (phase === 'calm') {
+          pullStrength = 0;
+          timeToNext = Math.max(0, calmDur - phaseClock);
+          warning = null;
+          if (phaseClock >= calmDur) {
+            phase = 'warning';
+            phaseClock = 0;
+            timeToNext = warnDur;
+          }
+        } else if (phase === 'warning') {
+          pullStrength = Math.min(0.28, (phaseClock / warnDur) * 0.28);
+          timeToNext = Math.max(0, warnDur - phaseClock);
+          warning = '🕳️ BÁM CỘT NGAY!';
+          if (phaseClock >= warnDur) {
+            phase = 'sucking';
+            phaseClock = 0;
+            timeToNext = suckDur;
+          }
+        } else {
+          const ramp = Math.min(1, phaseClock / 0.65);
+          pullStrength = (suddenDeath ? 1.25 : 1.0) * ramp;
+          timeToNext = Math.max(0, suckDur - phaseClock);
+          warning = '🌀 HỐ ĐEN ĐANG HÚT XOÁY! GIỮ CHẶT TRỤ CỘT!';
+          if (phaseClock >= suckDur) {
+            phase = 'calm';
+            phaseClock = 0;
+            pullStrength = 0;
+            timeToNext = calmDur;
+            warning = null;
+          }
+        }
+      },
+      getHazardSnapshot(): HazardSnapshot {
+        return {
+          map: 'blackhole',
+          time,
+          phase,
+          pullStrength,
+          timeToNext,
+          warning,
+        };
+      },
+      getEliminationType(y: number) {
+        return y < MAPS.blackhole.killY ? 'fallout' : null;
+      },
+      getWindForce() {
+        return { fx: 0, fz: 0 };
+      },
+      getBlackholeState() {
+        return { phase, pullStrength };
+      },
+      getClimbableWalls(): ClimbableWall[] {
+        return pillarCoords.map((pc) => ({
+          kind: 'cylinder',
+          x: pc.x,
+          z: pc.z,
+          halfW: 0,
+          halfD: 0,
+          radius: 0.42,
+          minY: 0,
+          maxY: 2.0,
+        }));
+      },
+      dispose() {
+        for (const body of arenaBodies) {
+          if (body.world) world.removeBody(body);
+        }
+        world.removeContactMaterial(fighterGroundContact);
+        world.removeContactMaterial(weaponGroundContact);
+      },
+    };
+  }
+
+  if (mapId === 'candy_factory') {
+    arenaBodies.push(createStaticBox(world, arenaMaterial, 24.0, 1.4, 16.0, 0, -0.7, 0));
+
+    let time = 0;
+    let beltOffset = 0;
+    let beltDir = 1;
+    let switchClock = 0;
+    let warning: string | null = null;
+    let warnTimer = 0;
+
+    const getSurfaceY = (x: number, z: number): number | null =>
+      Math.abs(x) <= 12.0 && Math.abs(z) <= 8.0 ? 0.0 : null;
+
+    const isOverSafeGround = (x: number, z: number, margin = 0): boolean =>
+      isPointInBox2D(x, z, 0, 0, 12.0, 8.0, margin);
+
+    const getSafeDropPoint = (rng: () => number = Math.random) => ({
+      x: (rng() * 2 - 1) * 8.8,
+      y: 0,
+      z: (rng() * 2 - 1) * 5.8,
+    });
+
+    return {
+      map: mapId,
+      arenaMaterial,
+      arenaBodies,
+      isOverSafeGround,
+      getSafeDropPoint,
+      getSurfaceY,
+      getKothCenter: () => ({ x: 0, y: 0, z: 0 }),
+      getInitialMapProps: (): MapPropSnapshot[] => [],
+      updateHazard(dt: number, _roundTimer: number, suddenDeath: boolean) {
+        time += dt;
+        switchClock += dt;
+        const switchPeriod = suddenDeath ? 6.5 : 10.0;
+        if (switchClock >= switchPeriod) {
+          switchClock = 0;
+          beltDir = -beltDir;
+          warnTimer = 2.4;
+          warning = '🍬 BĂNG CHUYỀN ĐỔI CHIỀU!';
+        }
+        if (warnTimer > 0) {
+          warnTimer = Math.max(0, warnTimer - dt);
+          if (warnTimer <= 0) warning = null;
+        }
+        const beltRate = suddenDeath ? 3.2 : 2.3;
+        beltOffset += beltDir * beltRate * dt;
+      },
+      getHazardSnapshot(): HazardSnapshot {
+        return {
+          map: 'candy_factory',
+          time,
+          beltOffset,
+          beltDir,
+          warning,
+        };
+      },
+      getEliminationType(y: number) {
+        return y < MAPS.candy_factory.killY ? 'fallout' : null;
+      },
+      getWindForce() {
+        return { fx: 0, fz: 0 };
+      },
+      getConveyorForce() {
+        return {
+          beltDir,
+          beltSpeed: 2.8,
+          minX: -11.5,
+          maxX: 11.5,
+          maxAbsZ: 2.4,
+        };
+      },
+      dispose() {
+        for (const body of arenaBodies) {
+          if (body.world) world.removeBody(body);
+        }
+        world.removeContactMaterial(fighterGroundContact);
+        world.removeContactMaterial(weaponGroundContact);
+      },
+    };
+  }
+
+  if (mapId === 'ice_rink') {
+    arenaBodies.push(
+      createStaticBox(world, arenaMaterial, 26.0, 1.4, 16.0, 0, -0.7, 0), // Main ice sheet
+      createStaticBox(world, arenaMaterial, 2.0, 1.4, 5.4, -13.1, -0.7, 0), // West goal crease
+      createStaticBox(world, arenaMaterial, 2.0, 1.4, 5.4, 13.1, -0.7, 0), // East goal crease
+      // North & South dasher boards
+      createStaticBox(world, arenaMaterial, 26.0, 1.3, 0.7, 0, 0.65, -8.35),
+      createStaticBox(world, arenaMaterial, 26.0, 1.3, 0.7, 0, 0.65, 8.35),
+      // West & East dasher end boards flanking goal openings (|z| <= 2.5 at x = ±12.6)
+      createStaticBox(world, arenaMaterial, 0.7, 1.3, 5.5, -12.95, 0.65, -5.25),
+      createStaticBox(world, arenaMaterial, 0.7, 1.3, 5.5, -12.95, 0.65, 5.25),
+      createStaticBox(world, arenaMaterial, 0.7, 1.3, 5.5, 12.95, 0.65, -5.25),
+      createStaticBox(world, arenaMaterial, 0.7, 1.3, 5.5, 12.95, 0.65, 5.25),
+      // Goal cage back/side/top enclosures
+      createStaticBox(world, arenaMaterial, 0.5, 2.4, 5.6, -14.25, 1.2, 0),
+      createStaticBox(world, arenaMaterial, 0.5, 2.4, 5.6, 14.25, 1.2, 0),
+      createStaticBox(world, arenaMaterial, 1.8, 2.4, 0.35, -13.4, 1.2, -2.65),
+      createStaticBox(world, arenaMaterial, 1.8, 2.4, 0.35, -13.4, 1.2, 2.65),
+      createStaticBox(world, arenaMaterial, 1.8, 2.4, 0.35, 13.4, 1.2, -2.65),
+      createStaticBox(world, arenaMaterial, 1.8, 2.4, 0.35, 13.4, 1.2, 2.65),
+      createStaticBox(world, arenaMaterial, 1.8, 0.35, 5.6, -13.4, 2.45, 0),
+      createStaticBox(world, arenaMaterial, 1.8, 0.35, 5.6, 13.4, 2.45, 0),
+    );
+
+    let time = 0;
+    let lastGoalTeam: TeamId | null = null;
+    let goalFlashTimer = 0;
+    let warning: string | null = null;
+
+    const getSurfaceY = (x: number, z: number): number | null => {
+      const ax = Math.abs(x);
+      const az = Math.abs(z);
+      if (ax <= 13.0 && az <= 8.0) return 0.0;
+      if (ax <= 14.1 && az <= 2.7) return 0.0;
+      return null;
+    };
+
+    const isOverSafeGround = (x: number, z: number, margin = 0): boolean =>
+      isPointInBox2D(x, z, 0, 0, 13.0, 8.0, margin) ||
+      isPointInBox2D(x, z, -13.1, 0, 1.0, 2.6, margin) ||
+      isPointInBox2D(x, z, 13.1, 0, 1.0, 2.6, margin);
+
+    const getSafeDropPoint = (rng: () => number = Math.random) => ({
+      x: (rng() * 2 - 1) * 9.5,
+      y: 0,
+      z: (rng() * 2 - 1) * 5.6,
+    });
+
+    return {
+      map: mapId,
+      arenaMaterial,
+      arenaBodies,
+      isOverSafeGround,
+      getSafeDropPoint,
+      getSurfaceY,
+      getKothCenter: () => ({ x: 0, y: 0, z: 0 }),
+      getInitialMapProps: (): MapPropSnapshot[] => [],
+      updateHazard(dt: number, _roundTimer: number, suddenDeath: boolean) {
+        time += dt;
+        if (goalFlashTimer > 0) {
+          goalFlashTimer = Math.max(0, goalFlashTimer - dt);
+          if (goalFlashTimer <= 0) {
+            warning = suddenDeath ? '🔥 BÀN THẮNG VÀNG! SÚT PUCK NGAY!' : null;
+          }
+        } else {
+          warning = suddenDeath ? '🔥 BÀN THẮNG VÀNG! SÚT PUCK NGAY!' : null;
+        }
+      },
+      triggerGoalFlash(team: TeamId) {
+        lastGoalTeam = team;
+        goalFlashTimer = 2.4;
+        warning = team === 'red' ? '🏒 VÀOOO! ĐỘI ĐỎ GHI BÀN!' : '🏒 VÀOOO! ĐỘI XANH GHI BÀN!';
+      },
+      getHazardSnapshot(): HazardSnapshot {
+        return {
+          map: 'ice_rink',
+          time,
+          lastGoalTeam,
+          goalFlashTimer,
+          warning,
+        };
+      },
+      getEliminationType(y: number) {
+        return y < MAPS.ice_rink.killY ? 'fallout' : null;
+      },
+      getWindForce() {
+        return { fx: 0, fz: 0 };
+      },
+      getClimbableWalls(): ClimbableWall[] {
+        return [
+          { kind: 'box', x: 0, z: -8.35, halfW: 13.0, halfD: 0.35, radius: 0, minY: 0, maxY: 1.3 },
+          { kind: 'box', x: 0, z: 8.35, halfW: 13.0, halfD: 0.35, radius: 0, minY: 0, maxY: 1.3 },
+        ];
       },
       dispose() {
         for (const body of arenaBodies) {

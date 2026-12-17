@@ -121,6 +121,7 @@ export class SceneManager {
   private weatherLineSeeds: Float32Array | null = null;
   private weatherRainStrength = 0;
   private readonly actorHintMap = new Map<string, { x: number; y: number; z: number; facing: number }>();
+  private readonly attachedTargetTemp = new Map<string, { x: number; y: number; z: number }>();
   private readonly fighterRigs = new Map<string, AnimalRig>();
   private readonly fighterInterp = new Map<string, FighterInterp>();
   private readonly weaponVisuals = new Map<string, WeaponVisual>();
@@ -595,6 +596,12 @@ export class SceneManager {
       this.applySkyPalette(0x3a1426, 0xff9a54, 0x6b2824, 50, 175);
     } else if (map === 'pirate') {
       this.applySkyPalette(0x168aad, 0xd9f9ff, 0x9be2f5, 56, 190);
+    } else if (map === 'blackhole') {
+      this.applySkyPalette(0x090b1a, 0x261a4a, 0x101326, 52, 175);
+    } else if (map === 'candy_factory') {
+      this.applySkyPalette(0xf497c4, 0xfff0f6, 0xffdce8, 56, 185);
+    } else if (map === 'ice_rink') {
+      this.applySkyPalette(0x111c33, 0x3b6096, 0x1c2d4a, 58, 195);
     } else {
       this.applySkyPalette(0x227fe0, 0xdbf4ff, 0xb3e2fa, 54, 170);
     }
@@ -745,6 +752,12 @@ export class SceneManager {
         Boolean(localInput) &&
         f.alive &&
         f.action !== 'ko' &&
+        f.action !== 'anchored' &&
+        f.action !== 'climb' &&
+        f.action !== 'exhausted' &&
+        f.action !== 'eliminated' &&
+        !f.anchoredPropId &&
+        !f.climbing &&
         !f.grabbedById &&
         snapshot.phase === 'playing';
 
@@ -817,7 +830,8 @@ export class SceneManager {
           const isGrabbing = f.action === 'grabbing' && f.grabTargetId !== null;
           const carryMult = isCarrying ? 0.82 : isGrabbing ? 0.72 : 1.0;
           const powerMult = f.powerTimer > 0 ? 1.18 : 1.0;
-          const isIceberg = snapshot.map === 'iceberg';
+          const isIceberg = snapshot.map === 'iceberg' || snapshot.map === 'ice_rink';
+          const swimMult = f.swimming ? 0.72 : 1.0;
           const accel = 38 * (f.grounded ? (isIceberg ? 0.55 : 1.0) : 0.44);
 
           let recX = predX;
@@ -850,7 +864,7 @@ export class SceneManager {
               const isSprinting =
                 entry.sprint && entryHasMove && f.stamina > 1 && !isCarrying && !isGrabbing;
               const sprintMult = isSprinting ? 1.38 : 1.0;
-              const maxMoveSpeed = 7.4 * sprintMult * powerMult * carryMult;
+              const maxMoveSpeed = 7.4 * sprintMult * powerMult * carryMult * swimMult;
 
               if (f.action !== 'dropkick' && f.action !== 'headbutt') {
                 if (entryHasMove) {
@@ -894,16 +908,26 @@ export class SceneManager {
           }
 
           const animSprint =
-            localInput.sprint && f.stamina > 2 && f.action !== 'carrying' ? 1.38 : 1.0;
-          const animSpeed = 7.4 * animSprint * powerMult * carryMult;
+            localInput.sprint && f.stamina > 2 && f.action !== 'carrying' && !f.exhausted
+              ? 1.38
+              : 1.0;
+          const animSpeed = 7.4 * animSprint * powerMult * carryMult * swimMult;
 
-          // Instant action pose prediction on rising edges
+          // Instant action pose prediction on rising edges (only from standard locomotion/idle states)
+          const canPredictPose =
+            (f.action === 'idle' || f.action === 'run' || f.action === 'carrying') &&
+            !f.exhausted &&
+            !f.anchoredPropId &&
+            !f.climbing;
           const punchRising = Boolean(localInput.punch && !this.prevPredInput?.punch);
           const headbuttRising = Boolean(localInput.headbutt && !this.prevPredInput?.headbutt);
           const dropkickRising = Boolean(localInput.dropkick && !this.prevPredInput?.dropkick);
           const jumpRising = Boolean(localInput.jump && !this.prevPredInput?.jump);
 
-          if (this.localPredTimer <= 0) {
+          if (!canPredictPose) {
+            this.localPredTimer = 0;
+            this.localPredAction = null;
+          } else if (this.localPredTimer <= 0) {
             if (dropkickRising) {
               this.localPredAction = 'dropkick';
               this.localPredTimer = 0.32;
@@ -1066,19 +1090,46 @@ export class SceneManager {
       }
     }
 
-    // Sync active projectiles (freeze bolt, plunger dart, banana trap, spectator tomato, cannonball)
-    this.weaponFactory.syncProjectiles(this.matchGroup, snapshot.projectiles, this.elapsedTime, dt, lead);
+    // Sync active projectiles (freeze bolt, plunger dart, banana trap, spectator tomato, cannonball, sticky bomb, fish, mini bomb)
+    this.attachedTargetTemp.clear();
+    for (const [id, fi] of this.fighterInterp.entries()) {
+      this.attachedTargetTemp.set(id, fi.pos);
+    }
+    this.weaponFactory.syncProjectiles(
+      this.matchGroup,
+      snapshot.projectiles,
+      this.elapsedTime,
+      dt,
+      lead,
+      this.attachedTargetTemp
+    );
+
+    // Sync Candy Rush treats (gummy bears & golden cakes)
+    this.weaponFactory.syncCandies(this.matchGroup, snapshot.candies, this.elapsedTime, dt, lead);
 
     // Sync breakable wooden/mystery crates
     this.weaponFactory.syncCrates(this.matchGroup, snapshot.crates, this.elapsedTime, dt, lead);
 
-    // Sync interactive map props (jump pads, hazard buttons, deck cannons)
+    // Sync interactive map props (jump pads, hazard buttons, deck cannons, anchor pillars)
     this.arenaRenderer.syncMapProps(snapshot.mapProps, dt);
 
-    // Sync soccer ball visual
+    // Sync shrinking battle-royale poison fog ring
+    this.arenaRenderer.syncPoisonFog(snapshot.fogRadius ?? null, { x: 0, z: 0 }, dt);
+
+    // Sync soccer ball / ice-hockey puck visual (re-creates seamlessly on kind/radius change)
     if (snapshot.ball) {
-      if (!this.ballVisual) {
-        this.ballVisual = createSoccerBallVisual(snapshot.ball.radius || 1.15);
+      const targetKind = snapshot.ball.kind ?? 'soccer';
+      const targetRadius = snapshot.ball.radius || 1.15;
+      if (
+        !this.ballVisual ||
+        this.ballVisual.kind !== targetKind ||
+        Math.abs(this.ballVisual.radius - targetRadius) > 0.05
+      ) {
+        if (this.ballVisual) {
+          this.matchGroup.remove(this.ballVisual.root);
+          disposeBallVisual(this.ballVisual);
+        }
+        this.ballVisual = createSoccerBallVisual(targetRadius, targetKind);
         this.matchGroup.add(this.ballVisual.root);
       }
       updateSoccerBallVisual(this.ballVisual, snapshot.ball, dt, lead);
@@ -1152,9 +1203,23 @@ export class SceneManager {
         this.shakeIntensity = Math.min(0.35, Math.max(this.shakeIntensity, 0.16));
       } else if (ev.type === 'shock' || ev.type === 'freeze' || ev.type === 'slip') {
         this.shakeIntensity = Math.min(0.45, Math.max(this.shakeIntensity, 0.2));
+      } else if (ev.type === 'selfBonk') {
+        this.shakeIntensity = Math.min(0.36, Math.max(this.shakeIntensity, 0.22));
+        this.hitstopTimer = Math.max(this.hitstopTimer, 0.032);
+      } else if (ev.type === 'disarm') {
+        this.shakeIntensity = Math.min(0.38, Math.max(this.shakeIntensity, 0.24));
+      } else if (ev.type === 'candyScore') {
+        this.shakeIntensity = Math.min(0.55, Math.max(this.shakeIntensity, 0.36));
+        this.hitstopTimer = Math.max(this.hitstopTimer, 0.042);
+      } else if (ev.type === 'blackholePull') {
+        this.shakeIntensity = Math.min(0.24, Math.max(this.shakeIntensity, 0.12));
       } else if (ev.type === 'hit') {
         const isHeavyWeapon =
-          ev.weaponType === 'pan' || ev.weaponType === 'mallet' || ev.weaponType === 'bat';
+          ev.weaponType === 'pan' ||
+          ev.weaponType === 'mallet' ||
+          ev.weaponType === 'bat' ||
+          ev.weaponType === 'shovel' ||
+          ev.weaponType === 'nunchucks';
         const isHaymaker = ev.text === 'MEGA POW!';
         const boost = isFinisher ? 0.48 : isHeavyWeapon || isHaymaker ? 0.24 : 0.12;
         this.shakeIntensity = Math.min(0.75, Math.max(this.shakeIntensity, boost * intensity));
@@ -1163,7 +1228,10 @@ export class SceneManager {
           this.hitstopTimer = Math.max(this.hitstopTimer, 0.065);
         } else if (isHaymaker) {
           this.hitstopTimer = Math.max(this.hitstopTimer, 0.044);
-        } else if (isHeavyWeapon && ev.text !== 'BOING!') {
+        } else if (
+          (ev.weaponType === 'pan' || ev.weaponType === 'mallet' || ev.weaponType === 'bat' || ev.weaponType === 'shovel') &&
+          ev.text !== 'BOING!'
+        ) {
           this.hitstopTimer = Math.max(this.hitstopTimer, 0.036);
         }
 
@@ -1176,6 +1244,8 @@ export class SceneManager {
 
           if (ev.weaponType === 'pan') {
             this.vfx.spawnSwingArc(arcX, arcY, arcZ, arcYaw, 0x90e0ef, 'pan');
+          } else if (ev.weaponType === 'shovel') {
+            this.vfx.spawnSwingArc(arcX, arcY, arcZ, arcYaw, 0xd0dae6, 'pan');
           } else if (ev.weaponType === 'mallet') {
             if (ev.text !== 'BOING!') {
               this.vfx.spawnSwingArc(arcX, arcY, arcZ, arcYaw, 0xff5ca8, 'mallet');
@@ -1187,6 +1257,8 @@ export class SceneManager {
             }
           } else if (ev.weaponType === 'bat') {
             this.vfx.spawnSwingArc(arcX, arcY, arcZ, arcYaw, 0xffe066, 'bat');
+          } else if (ev.weaponType === 'nunchucks') {
+            this.vfx.spawnSwingArc(arcX, arcY, arcZ, arcYaw, 0xffc300, 'bat');
           } else if (isHaymaker) {
             this.vfx.spawnSwingArc(arcX, arcY, arcZ, arcYaw, 0xff9f1c, 'haymaker');
           }
@@ -2238,6 +2310,36 @@ export class SceneManager {
         this.rimLight.intensity = 0.86;
         this.fillLight.color.setHex(0xd4f6ff);
         this.fillLight.intensity = 0.4;
+      } else if (map === 'blackhole') {
+        this.hemiLight.color.setHex(0x8ea8ff);
+        this.hemiLight.groundColor.setHex(0x3e1e68);
+        this.hemiLight.intensity = 1.08;
+        this.sunLight.color.setHex(0xe8edff);
+        this.sunLight.intensity = 2.05;
+        this.rimLight.color.setHex(0xa855f7);
+        this.rimLight.intensity = 1.12;
+        this.fillLight.color.setHex(0x7dd3fc);
+        this.fillLight.intensity = 0.46;
+      } else if (map === 'candy_factory') {
+        this.hemiLight.color.setHex(0xffe6f2);
+        this.hemiLight.groundColor.setHex(0xffc2d4);
+        this.hemiLight.intensity = 1.06;
+        this.sunLight.color.setHex(0xfff9f0);
+        this.sunLight.intensity = 2.16;
+        this.rimLight.color.setHex(0xffd6e0);
+        this.rimLight.intensity = 0.82;
+        this.fillLight.color.setHex(0xe0f2fe);
+        this.fillLight.intensity = 0.44;
+      } else if (map === 'ice_rink') {
+        this.hemiLight.color.setHex(0xe2f2ff);
+        this.hemiLight.groundColor.setHex(0x93c5fd);
+        this.hemiLight.intensity = 1.08;
+        this.sunLight.color.setHex(0xf8fbff);
+        this.sunLight.intensity = 2.18;
+        this.rimLight.color.setHex(0x7dd3fc);
+        this.rimLight.intensity = 0.88;
+        this.fillLight.color.setHex(0xdbeafe);
+        this.fillLight.intensity = 0.45;
       } else {
         this.hemiLight.color.setHex(0xb6ecff);
         this.hemiLight.groundColor.setHex(0x4b87a8);
@@ -2313,7 +2415,9 @@ export class SceneManager {
     this.weaponVisuals.clear();
 
     this.weaponFactory.clearProjectiles(this.matchGroup);
+    this.weaponFactory.clearCandies(this.matchGroup);
     this.weaponFactory.clearCrates(this.matchGroup);
+    this.arenaRenderer.syncPoisonFog(null);
 
     if (this.ballVisual) {
       this.matchGroup.remove(this.ballVisual.root);
@@ -2798,6 +2902,125 @@ export class SceneManager {
       this.weatherSecondaryPoints = new THREE.Points(glintGeo, glintMat);
       this.weatherSecondarySeeds = glintSeeds;
       this.weatherGroup.add(this.weatherSecondaryPoints);
+    } else if (map === 'blackhole') {
+      // Cosmic void dust & purple-cyan orbital gravity motes
+      const voidCount = 120;
+      const voidPos = new Float32Array(voidCount * 3);
+      const voidCol = new Float32Array(voidCount * 3);
+      const voidSeeds = new Float32Array(voidCount);
+      const cA = new THREE.Color(0xa855f7);
+      const cB = new THREE.Color(0x38bdf8);
+      for (let i = 0; i < voidCount; i++) {
+        const rad = 3.2 + Math.random() * 14.5;
+        const ang = Math.random() * Math.PI * 2;
+        voidPos[i * 3] = Math.cos(ang) * rad;
+        voidPos[i * 3 + 1] = -0.2 + Math.random() * 8.5;
+        voidPos[i * 3 + 2] = Math.sin(ang) * rad;
+        const mix = cA.clone().lerp(cB, Math.random());
+        voidCol[i * 3] = mix.r;
+        voidCol[i * 3 + 1] = mix.g;
+        voidCol[i * 3 + 2] = mix.b;
+        voidSeeds[i] = Math.random() * Math.PI * 2;
+      }
+      const voidGeo = new THREE.BufferGeometry();
+      voidGeo.setAttribute('position', new THREE.BufferAttribute(voidPos, 3));
+      voidGeo.setAttribute('color', new THREE.BufferAttribute(voidCol, 3));
+      const voidMat = new THREE.PointsMaterial({
+        vertexColors: true,
+        map: softTex,
+        size: 0.22,
+        transparent: true,
+        opacity: 0.72,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      this.weatherPrimaryPoints = new THREE.Points(voidGeo, voidMat);
+      this.weatherPrimarySeeds = voidSeeds;
+      this.weatherGroup.add(this.weatherPrimaryPoints);
+    } else if (map === 'candy_factory') {
+      // Soft pastel sugar-powder wisps + cheerful sugar sparkles
+      const dustCount = 95;
+      const dustPos = new Float32Array(dustCount * 3);
+      const dustCol = new Float32Array(dustCount * 3);
+      const dustSeeds = new Float32Array(dustCount);
+      const sugarPalette = [
+        new THREE.Color(0xff9ecd),
+        new THREE.Color(0x9be7ff),
+        new THREE.Color(0xffe066),
+        new THREE.Color(0xc4f5b0),
+      ];
+      for (let i = 0; i < dustCount; i++) {
+        dustPos[i * 3] = (Math.random() - 0.5) * 32;
+        dustPos[i * 3 + 1] = 0.6 + Math.random() * 8.5;
+        dustPos[i * 3 + 2] = (Math.random() - 0.5) * 20;
+        const c = sugarPalette[i % sugarPalette.length];
+        dustCol[i * 3] = c.r;
+        dustCol[i * 3 + 1] = c.g;
+        dustCol[i * 3 + 2] = c.b;
+        dustSeeds[i] = Math.random() * Math.PI * 2;
+      }
+      const dustGeo = new THREE.BufferGeometry();
+      dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
+      dustGeo.setAttribute('color', new THREE.BufferAttribute(dustCol, 3));
+      const dustMat = new THREE.PointsMaterial({
+        vertexColors: true,
+        map: softTex,
+        size: 0.22,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+      });
+      this.weatherPrimaryPoints = new THREE.Points(dustGeo, dustMat);
+      this.weatherPrimarySeeds = dustSeeds;
+      this.weatherGroup.add(this.weatherPrimaryPoints);
+    } else if (map === 'ice_rink') {
+      // Light indoor ice mist + floodlight air glints
+      const mistCount = 85;
+      const mistPos = new Float32Array(mistCount * 3);
+      const mistSeeds = new Float32Array(mistCount);
+      for (let i = 0; i < mistCount; i++) {
+        mistPos[i * 3] = (Math.random() - 0.5) * 32;
+        mistPos[i * 3 + 1] = 0.2 + Math.random() * 3.4;
+        mistPos[i * 3 + 2] = (Math.random() - 0.5) * 20;
+        mistSeeds[i] = Math.random() * Math.PI * 2;
+      }
+      const mistGeo = new THREE.BufferGeometry();
+      mistGeo.setAttribute('position', new THREE.BufferAttribute(mistPos, 3));
+      const mistMat = new THREE.PointsMaterial({
+        color: 0xdbeafe,
+        map: softTex,
+        size: 0.36,
+        transparent: true,
+        opacity: 0.26,
+        depthWrite: false,
+      });
+      this.weatherPrimaryPoints = new THREE.Points(mistGeo, mistMat);
+      this.weatherPrimarySeeds = mistSeeds;
+      this.weatherGroup.add(this.weatherPrimaryPoints);
+
+      const glintCount = 60;
+      const glintPos = new Float32Array(glintCount * 3);
+      const glintSeeds = new Float32Array(glintCount);
+      for (let i = 0; i < glintCount; i++) {
+        glintPos[i * 3] = (Math.random() - 0.5) * 28;
+        glintPos[i * 3 + 1] = 3.0 + Math.random() * 6.5;
+        glintPos[i * 3 + 2] = (Math.random() - 0.5) * 18;
+        glintSeeds[i] = Math.random() * Math.PI * 2;
+      }
+      const glintGeo = new THREE.BufferGeometry();
+      glintGeo.setAttribute('position', new THREE.BufferAttribute(glintPos, 3));
+      const glintMat = new THREE.PointsMaterial({
+        color: 0xf8fbff,
+        map: softTex,
+        size: 0.14,
+        transparent: true,
+        opacity: 0.55,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      this.weatherSecondaryPoints = new THREE.Points(glintGeo, glintMat);
+      this.weatherSecondarySeeds = glintSeeds;
+      this.weatherGroup.add(this.weatherSecondaryPoints);
     }
   }
 
@@ -3071,6 +3294,68 @@ export class SceneManager {
           const y = pos.getY(i) + Math.sin(t * 1.5 + seed) * 0.35 * dt;
           const z = pos.getZ(i) + Math.cos(t * 1.1 + seed) * 0.4 * dt;
           if (x > 16) x = -16;
+          pos.setXYZ(i, x, y, z);
+        }
+        pos.needsUpdate = true;
+      }
+    } else if (map === 'blackhole') {
+      const hazard = this.latestHazard?.map === 'blackhole' ? this.latestHazard : null;
+      const pullBoost = hazard ? 1 + hazard.pullStrength * 1.4 : 1.0;
+      if (this.weatherPrimaryPoints && this.weatherPrimarySeeds) {
+        const pos = this.weatherPrimaryPoints.geometry.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < pos.count; i++) {
+          const seed = this.weatherPrimarySeeds[i];
+          const px = pos.getX(i);
+          let py = pos.getY(i);
+          const pz = pos.getZ(i);
+          let r = Math.hypot(px, pz);
+          let ang = Math.atan2(pz, px);
+          ang += (0.45 + 1.8 / Math.max(2.2, r)) * pullBoost * dt;
+          r -= (0.45 + (seed % 0.6)) * pullBoost * dt;
+          py += Math.sin(t * 1.4 + seed) * 0.45 * dt;
+          if (r < 2.4) {
+            r = 14.0 + (seed % 4.0);
+            py = 0.2 + ((seed * 3.1) % 7.5);
+          }
+          pos.setXYZ(i, Math.cos(ang) * r, py, Math.sin(ang) * r);
+        }
+        pos.needsUpdate = true;
+      }
+    } else if (map === 'candy_factory') {
+      if (this.weatherPrimaryPoints && this.weatherPrimarySeeds) {
+        const pos = this.weatherPrimaryPoints.geometry.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < pos.count; i++) {
+          const seed = this.weatherPrimarySeeds[i];
+          let x = pos.getX(i) + (1.35 + Math.sin(seed) * 0.4) * dt;
+          let y = pos.getY(i) - (0.35 + (seed % 0.25)) * dt + Math.sin(t * 2.2 + seed) * 0.28 * dt;
+          const z = pos.getZ(i) + Math.cos(t * 1.4 + seed) * 0.35 * dt;
+          if (x > 16) x = -16;
+          if (y < 0.4) y = 9.0;
+          pos.setXYZ(i, x, y, z);
+        }
+        pos.needsUpdate = true;
+      }
+    } else if (map === 'ice_rink') {
+      if (this.weatherPrimaryPoints && this.weatherPrimarySeeds) {
+        const pos = this.weatherPrimaryPoints.geometry.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < pos.count; i++) {
+          const seed = this.weatherPrimarySeeds[i];
+          let x = pos.getX(i) + (1.1 + Math.sin(seed) * 0.4) * dt;
+          const y = pos.getY(i) + Math.sin(t * 1.2 + seed) * 0.2 * dt;
+          const z = pos.getZ(i) + Math.cos(t * 0.9 + seed) * 0.28 * dt;
+          if (x > 16) x = -16;
+          pos.setXYZ(i, x, y, z);
+        }
+        pos.needsUpdate = true;
+      }
+      if (this.weatherSecondaryPoints && this.weatherSecondarySeeds) {
+        const pos = this.weatherSecondaryPoints.geometry.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < pos.count; i++) {
+          const seed = this.weatherSecondarySeeds[i];
+          const x = pos.getX(i) + Math.sin(t * 0.8 + seed) * 0.3 * dt;
+          let y = pos.getY(i) - 0.18 * dt;
+          const z = pos.getZ(i) + Math.cos(t * 0.7 + seed) * 0.25 * dt;
+          if (y < 2.8) y = 9.4;
           pos.setXYZ(i, x, y, z);
         }
         pos.needsUpdate = true;

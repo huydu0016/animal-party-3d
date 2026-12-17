@@ -78,6 +78,7 @@ interface MapPropVisual {
   group: THREE.Group;
   springMesh?: THREE.Mesh;
   capMesh?: THREE.Mesh;
+  ringMesh?: THREE.Mesh;
   glowMat?: THREE.MeshStandardMaterial;
   barrelMesh?: THREE.Mesh;
   sparkMesh?: THREE.Mesh;
@@ -192,6 +193,35 @@ export class ArenaRenderer {
   private mapPropVisuals = new Map<string, MapPropVisual>();
   private propClock = 0;
 
+  // Blackhole refs
+  private blackholeShader: THREE.ShaderMaterial | null = null;
+  private blackholeCoreMat: THREE.MeshBasicMaterial | null = null;
+  private blackholePulseRings: THREE.Mesh[] = [];
+  private blackholeRingMats: THREE.MeshBasicMaterial[] = [];
+  private blackholeFloorGlowMat: THREE.MeshStandardMaterial | null = null;
+  private blackholeOrbitalGroup: THREE.Group | null = null;
+  private blackholeAlert = 0;
+
+  // Candy Factory refs
+  private candyBeltTex: THREE.CanvasTexture | null = null;
+  private candyHopperRedMat: THREE.MeshStandardMaterial | null = null;
+  private candyHopperBlueMat: THREE.MeshStandardMaterial | null = null;
+  private candyMarshmallows: BobbingProp[] = [];
+  private candyBeltDir = 1;
+
+  // Ice Rink refs
+  private iceRinkGoalGlowLeft: THREE.MeshStandardMaterial | null = null;
+  private iceRinkGoalGlowRight: THREE.MeshStandardMaterial | null = null;
+  private iceRinkCrowd: Array<{ mesh: THREE.Object3D; baseY: number; phase: number }> = [];
+  private iceRinkSirenLights: THREE.MeshStandardMaterial[] = [];
+
+  // Deadly Green Poison Fog refs
+  private poisonFogGroup: THREE.Group | null = null;
+  private poisonFogFloorShader: THREE.ShaderMaterial | null = null;
+  private poisonFogWallMesh: THREE.Mesh | null = null;
+  private poisonFogWallShader: THREE.ShaderMaterial | null = null;
+  private poisonFogClock = 0;
+
   public loadMap(map: MapId): void {
     this.clear();
     this.currentMap = map;
@@ -210,6 +240,12 @@ export class ArenaRenderer {
       this.buildHotpot();
     } else if (map === 'pirate') {
       this.buildPirate();
+    } else if (map === 'blackhole') {
+      this.buildBlackhole();
+    } else if (map === 'candy_factory') {
+      this.buildCandyFactory();
+    } else if (map === 'ice_rink') {
+      this.buildIceRink();
     } else {
       this.buildVolcano();
     }
@@ -306,6 +342,22 @@ export class ArenaRenderer {
       return null;
     }
 
+    if (map === 'blackhole') {
+      return Math.hypot(x, z) <= 11.85 ? 0 : null;
+    }
+
+    if (map === 'candy_factory') {
+      return Math.abs(x) <= 12.05 && Math.abs(z) <= 8.05 ? 0 : null;
+    }
+
+    if (map === 'ice_rink') {
+      const ax = Math.abs(x);
+      const az = Math.abs(z);
+      if (ax <= 13.05 && az <= 8.05) return 0;
+      if (ax <= 14.15 && az <= 2.75) return 0;
+      return null;
+    }
+
     // volcano
     if (isPointInOctagon(x, z, 0, 0, 3.2)) return 0.9;
     if (isPointInOctagon(x, z, 0, 0, 8.8)) return 0;
@@ -350,6 +402,12 @@ export class ArenaRenderer {
       this.updateHotpot(hazard, dt, time);
     } else if (this.currentMap === 'pirate') {
       this.updatePirate(hazard, dt, time);
+    } else if (this.currentMap === 'blackhole') {
+      this.updateBlackhole(hazard, dt, time);
+    } else if (this.currentMap === 'candy_factory') {
+      this.updateCandyFactory(hazard, dt, time);
+    } else if (this.currentMap === 'ice_rink') {
+      this.updateIceRink(hazard, dt, time);
     } else if (this.currentMap === 'volcano') {
       this.updateVolcano(hazard, dt, time);
     }
@@ -415,6 +473,33 @@ export class ArenaRenderer {
             visual.sparkMesh.scale.setScalar(0.85 + 0.35 * Math.sin(this.propClock * 22));
           }
         }
+      } else if (p.kind === 'anchor_pillar' && visual.glowMat && visual.ringMesh) {
+        const pulse = 0.5 + 0.5 * Math.sin(this.propClock * (this.blackholeAlert > 0.7 ? 12.0 : 5.0));
+        if (activeT > 0) {
+          visual.glowMat.color.setHex(0xffe066);
+          visual.glowMat.emissive.setHex(0xffc300);
+          visual.glowMat.emissiveIntensity = 2.2;
+          visual.ringMesh.scale.setScalar(1.08 + pulse * 0.06);
+          visual.ringMesh.rotation.z = this.propClock * 2.5;
+        } else if (this.blackholeAlert >= 0.8) {
+          visual.glowMat.color.setHex(0xffd23f);
+          visual.glowMat.emissive.setHex(0xff9f1c);
+          visual.glowMat.emissiveIntensity = 1.45 + pulse * 1.1;
+          visual.ringMesh.scale.setScalar(1.03 + pulse * 0.08);
+          visual.ringMesh.rotation.z = this.propClock * 4.2;
+        } else if (this.blackholeAlert >= 0.4) {
+          visual.glowMat.color.setHex(0xffd23f);
+          visual.glowMat.emissive.setHex(0xffb703);
+          visual.glowMat.emissiveIntensity = 1.1 + pulse * 0.9;
+          visual.ringMesh.scale.setScalar(1 + pulse * 0.05);
+          visual.ringMesh.rotation.z = this.propClock * 2.2;
+        } else {
+          visual.glowMat.color.setHex(0x52f2ff);
+          visual.glowMat.emissive.setHex(0x14d8e8);
+          visual.glowMat.emissiveIntensity = 0.75 + pulse * 0.45;
+          visual.ringMesh.scale.setScalar(1);
+          visual.ringMesh.rotation.z = this.propClock * 0.9;
+        }
       }
     }
 
@@ -424,6 +509,60 @@ export class ArenaRenderer {
         disposeHierarchy(visual.group);
         this.mapPropVisuals.delete(id);
       }
+    }
+  }
+
+  public syncPoisonFog(
+    fogRadius?: number | null,
+    center: { x: number; z: number } = { x: 0, z: 0 },
+    dt = 1 / 60
+  ): void {
+    if (fogRadius == null || !Number.isFinite(fogRadius) || fogRadius <= 0) {
+      if (this.poisonFogGroup) {
+        this.poisonFogGroup.visible = false;
+      }
+      return;
+    }
+
+    this.poisonFogClock += Math.max(0, Math.min(dt, 0.1));
+
+    if (!this.poisonFogGroup) {
+      const group = new THREE.Group();
+
+      const floorShader = this.createPoisonFogFloorShaderMaterial();
+      const floorGeo = new THREE.PlaneGeometry(110, 110, 1, 1);
+      floorGeo.rotateX(-Math.PI / 2);
+      const floorMesh = new THREE.Mesh(floorGeo, floorShader);
+      floorMesh.position.y = 0.048;
+      floorMesh.renderOrder = 4;
+      group.add(floorMesh);
+
+      const wallShader = this.createPoisonFogWallShaderMaterial();
+      const wallGeo = new THREE.CylinderGeometry(1.0, 1.0, 7.2, 64, 4, true);
+      const wallMesh = new THREE.Mesh(wallGeo, wallShader);
+      wallMesh.position.y = 3.2;
+      wallMesh.renderOrder = 5;
+      group.add(wallMesh);
+
+      this.root.add(group);
+      this.poisonFogGroup = group;
+      this.poisonFogFloorShader = floorShader;
+      this.poisonFogWallMesh = wallMesh;
+      this.poisonFogWallShader = wallShader;
+    }
+
+    this.poisonFogGroup.visible = true;
+    this.poisonFogGroup.position.set(center.x, 0, center.z);
+    if (this.poisonFogWallMesh) {
+      this.poisonFogWallMesh.scale.set(fogRadius, 1, fogRadius);
+    }
+    if (this.poisonFogFloorShader) {
+      this.poisonFogFloorShader.uniforms.uTime.value = this.poisonFogClock;
+      this.poisonFogFloorShader.uniforms.uRadius.value = fogRadius;
+    }
+    if (this.poisonFogWallShader) {
+      this.poisonFogWallShader.uniforms.uTime.value = this.poisonFogClock;
+      this.poisonFogWallShader.uniforms.uRadius.value = fogRadius;
     }
   }
 
@@ -565,6 +704,12 @@ export class ArenaRenderer {
         return 0x3a1410;
       case 'pirate':
         return 0x63d2ff;
+      case 'blackhole':
+        return 0x101326;
+      case 'candy_factory':
+        return 0xffdce8;
+      case 'ice_rink':
+        return 0x1c2d4a;
     }
   }
 
@@ -662,6 +807,31 @@ export class ArenaRenderer {
 
     this.mapPropVisuals.clear();
     this.propClock = 0;
+
+    this.blackholeShader = null;
+    this.blackholeCoreMat = null;
+    this.blackholePulseRings = [];
+    this.blackholeRingMats = [];
+    this.blackholeFloorGlowMat = null;
+    this.blackholeOrbitalGroup = null;
+    this.blackholeAlert = 0;
+
+    this.candyBeltTex = null;
+    this.candyHopperRedMat = null;
+    this.candyHopperBlueMat = null;
+    this.candyMarshmallows = [];
+    this.candyBeltDir = 1;
+
+    this.iceRinkGoalGlowLeft = null;
+    this.iceRinkGoalGlowRight = null;
+    this.iceRinkCrowd = [];
+    this.iceRinkSirenLights = [];
+
+    this.poisonFogGroup = null;
+    this.poisonFogFloorShader = null;
+    this.poisonFogWallMesh = null;
+    this.poisonFogWallShader = null;
+    this.poisonFogClock = 0;
   }
 
   public dispose(): void {
@@ -2775,6 +2945,483 @@ export class ArenaRenderer {
     bumpMap.wrapT = THREE.RepeatWrapping;
     bumpMap.repeat.set(2, 4);
 
+    return { map: this.trackTexture(map), bumpMap: this.trackTexture(bumpMap) };
+  }
+
+  private createBlackholeAccretionShaderMaterial(): THREE.ShaderMaterial {
+    return new THREE.ShaderMaterial({
+      uniforms: THREE.UniformsUtils.merge([
+        THREE.UniformsLib.fog,
+        {
+          uTime: { value: 0 },
+          uAlert: { value: 0 },
+          uPull: { value: 0 },
+        },
+      ]),
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      fog: true,
+      vertexShader: `
+        uniform float uTime;
+        uniform float uAlert;
+        varying vec3 vLocalPos;
+        #include <fog_pars_vertex>
+
+        void main() {
+          vec3 pos = position;
+          float r = length(pos.xz);
+          float ripple = sin(r * 2.4 - uTime * (4.0 + uAlert * 5.0)) * (0.04 + uAlert * 0.08);
+          pos.y += ripple;
+          vLocalPos = pos;
+
+          vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+          gl_Position = projectionMatrix * mvPosition;
+          #include <fog_vertex>
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform float uAlert;
+        uniform float uPull;
+        varying vec3 vLocalPos;
+        #include <fog_pars_fragment>
+
+        void main() {
+          vec2 p = vLocalPos.xz;
+          float r = length(p);
+          if (r < 0.85 || r > 4.45) discard;
+
+          float safeX = abs(p.x) > 0.0001 ? p.x : 0.0001;
+          float ang = atan(p.y, safeX);
+          float spinSpeed = 1.6 + uAlert * 2.6 + uPull * 0.08;
+          float twist = ang + 5.2 / max(r, 0.4) - uTime * spinSpeed;
+
+          float arm1 = 0.5 + 0.5 * sin(twist * 3.0 + r * 2.2 - uTime * 2.2);
+          float arm2 = 0.5 + 0.5 * cos(twist * 5.0 - r * 3.1 + uTime * 3.0);
+          float streak = pow(max(arm1 * 0.65 + arm2 * 0.35, 0.0001), 1.6);
+
+          float innerEdge = smoothstep(0.88, 1.32, r);
+          float outerFade = 1.0 - smoothstep(2.2, 4.4, r);
+          float hotDelta = (r - 1.35) * 2.1;
+          float hotRing = exp(-(hotDelta * hotDelta));
+
+          vec3 colCalm = mix(vec3(0.28, 0.14, 0.78), vec3(0.18, 0.84, 1.0), streak);
+          vec3 colDanger = mix(vec3(0.68, 0.12, 0.75), vec3(1.0, 0.52, 0.12), streak);
+          vec3 col = mix(colCalm, colDanger, clamp(uAlert, 0.0, 1.0));
+          col += mix(vec3(0.55, 0.85, 1.0), vec3(1.0, 0.92, 0.65), uAlert) * hotRing * (0.75 + uAlert * 0.45);
+
+          float alpha = clamp(innerEdge * outerFade * (0.35 + streak * 0.65 + hotRing * 0.45), 0.0, 0.95);
+          gl_FragColor = vec4(col, alpha);
+          #include <fog_fragment>
+        }
+      `,
+    });
+  }
+
+  private createPoisonFogFloorShaderMaterial(): THREE.ShaderMaterial {
+    return new THREE.ShaderMaterial({
+      uniforms: THREE.UniformsUtils.merge([
+        THREE.UniformsLib.fog,
+        {
+          uTime: { value: 0 },
+          uRadius: { value: 18.5 },
+        },
+      ]),
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      fog: true,
+      vertexShader: `
+        varying vec3 vLocalPos;
+        #include <fog_pars_vertex>
+
+        void main() {
+          vLocalPos = position;
+          vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+          gl_Position = projectionMatrix * mvPosition;
+          #include <fog_vertex>
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform float uRadius;
+        varying vec3 vLocalPos;
+        #include <fog_pars_fragment>
+
+        float pfHash(vec2 p) {
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(p.x * p.y);
+        }
+
+        float pfNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(pfHash(i), pfHash(i + vec2(1.0, 0.0)), u.x),
+            mix(pfHash(i + vec2(0.0, 1.0)), pfHash(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }
+
+        void main() {
+          float dist = length(vLocalPos.xz);
+          if (dist < uRadius - 0.35 || dist > 54.0) discard;
+
+          vec2 uv = vLocalPos.xz * 0.22;
+          float n1 = pfNoise(uv + vec2(uTime * 0.25, -uTime * 0.18));
+          float n2 = pfNoise(uv * 2.3 + vec2(-uTime * 0.32, uTime * 0.28) + n1 * 0.9);
+          float billow = clamp(n1 * 0.55 + n2 * 0.45, 0.0, 1.0);
+
+          float rimDelta = (dist - uRadius) * 2.8;
+          float rimLine = exp(-(rimDelta * rimDelta));
+          float outerMask = smoothstep(uRadius - 0.15, uRadius + 1.4, dist);
+          float farFade = 1.0 - smoothstep(38.0, 54.0, dist);
+
+          vec3 darkToxic = vec3(0.04, 0.44, 0.14);
+          vec3 brightAcid = vec3(0.28, 0.95, 0.32);
+          vec3 col = mix(darkToxic, brightAcid, billow * 0.8 + rimLine * 0.65);
+
+          float alpha = clamp((outerMask * (0.34 + billow * 0.32) + rimLine * 0.72) * farFade, 0.0, 0.88);
+          gl_FragColor = vec4(col, alpha);
+          #include <fog_fragment>
+        }
+      `,
+    });
+  }
+
+  private createPoisonFogWallShaderMaterial(): THREE.ShaderMaterial {
+    return new THREE.ShaderMaterial({
+      uniforms: THREE.UniformsUtils.merge([
+        THREE.UniformsLib.fog,
+        {
+          uTime: { value: 0 },
+          uRadius: { value: 18.5 },
+        },
+      ]),
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      fog: true,
+      vertexShader: `
+        varying vec2 vUv;
+        #include <fog_pars_vertex>
+
+        void main() {
+          vUv = uv;
+          vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+          gl_Position = projectionMatrix * mvPosition;
+          #include <fog_vertex>
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform float uRadius;
+        varying vec2 vUv;
+        #include <fog_pars_fragment>
+
+        float pwHash(vec2 p) {
+          p = fract(p * vec2(234.12, 567.89));
+          p += dot(p, p + 31.7);
+          return fract(p.x * p.y);
+        }
+
+        float pwNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(pwHash(i), pwHash(i + vec2(1.0, 0.0)), u.x),
+            mix(pwHash(i + vec2(0.0, 1.0)), pwHash(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }
+
+        void main() {
+          float ang = vUv.x * 6.2831853;
+          float circScale = max(2.0, floor(uRadius * 0.65));
+          vec2 p = vec2(cos(ang), sin(ang)) * circScale;
+          float n1 = pwNoise(vec2(vUv.x * 14.0 + uTime * 0.35, vUv.y * 3.8 - uTime * 0.45));
+          float n2 = pwNoise(p + vec2(0.0, vUv.y * 6.5 - uTime * 0.72) + n1 * 0.7);
+          float swirl = clamp(n1 * 0.5 + n2 * 0.5, 0.0, 1.0);
+
+          float botFade = smoothstep(0.0, 0.14, vUv.y);
+          float topFade = 1.0 - smoothstep(0.42, 0.98, vUv.y);
+          float edgeDelta = (vUv.y - 0.05) * 16.0;
+          float bottomEdge = exp(-(edgeDelta * edgeDelta));
+
+          vec3 col = mix(vec3(0.07, 0.52, 0.18), vec3(0.44, 1.0, 0.36), swirl * 0.75 + bottomEdge * 0.55);
+          float alpha = clamp((botFade * topFade * (0.28 + swirl * 0.46) + bottomEdge * 0.35), 0.0, 0.76);
+          gl_FragColor = vec4(col, alpha);
+          #include <fog_fragment>
+        }
+      `,
+    });
+  }
+
+  private createLabDeckTextures(): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } {
+    const size = 512;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+
+    const bumpCanvas = document.createElement('canvas');
+    bumpCanvas.width = size;
+    bumpCanvas.height = size;
+    const bCtx = bumpCanvas.getContext('2d')!;
+
+    ctx.fillStyle = '#1b2438';
+    ctx.fillRect(0, 0, size, size);
+    bCtx.fillStyle = '#868686';
+    bCtx.fillRect(0, 0, size, size);
+
+    // Metallic hexagon grid across the circular laboratory deck
+    const r = 28;
+    const dx = r * 1.5;
+    const dy = r * Math.sqrt(3);
+    ctx.strokeStyle = 'rgba(72, 196, 255, 0.22)';
+    ctx.lineWidth = 2;
+    bCtx.strokeStyle = '#383838';
+    bCtx.lineWidth = 3;
+    for (let col = -1; col < size / dx + 2; col++) {
+      for (let row = -1; row < size / dy + 2; row++) {
+        const cx = col * dx;
+        const cy = row * dy + (col % 2 === 0 ? 0 : dy * 0.5);
+        ctx.beginPath();
+        bCtx.beginPath();
+        for (let k = 0; k < 6; k++) {
+          const a = (k * Math.PI) / 3;
+          const px = cx + Math.cos(a) * (r - 2);
+          const py = cy + Math.sin(a) * (r - 2);
+          if (k === 0) {
+            ctx.moveTo(px, py);
+            bCtx.moveTo(px, py);
+          } else {
+            ctx.lineTo(px, py);
+            bCtx.lineTo(px, py);
+          }
+        }
+        ctx.closePath();
+        bCtx.closePath();
+        ctx.stroke();
+        bCtx.stroke();
+      }
+    }
+
+    // Concentric glowing cyan/amber containment telemetry rings + hazard rim
+    const c = size * 0.5;
+    ctx.strokeStyle = 'rgba(42, 232, 255, 0.65)';
+    ctx.lineWidth = 5;
+    for (const rad of [62, 132, 196]) {
+      ctx.beginPath();
+      ctx.arc(c, c, rad, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.strokeStyle = '#f5b727';
+    ctx.lineWidth = 14;
+    ctx.setLineDash([18, 12]);
+    ctx.beginPath();
+    ctx.arc(c, c, 240, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    const map = new THREE.CanvasTexture(canvas);
+    map.colorSpace = THREE.SRGBColorSpace;
+    const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+    return { map: this.trackTexture(map), bumpMap: this.trackTexture(bumpMap) };
+  }
+
+  private createCandyFloorTextures(): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } {
+    const size = 512;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+
+    const bumpCanvas = document.createElement('canvas');
+    bumpCanvas.width = size;
+    bumpCanvas.height = size;
+    const bCtx = bumpCanvas.getContext('2d')!;
+
+    ctx.fillStyle = '#fff5fa';
+    ctx.fillRect(0, 0, size, size);
+    bCtx.fillStyle = '#929292';
+    bCtx.fillRect(0, 0, size, size);
+
+    const tile = 64;
+    const palette = ['#ffe4ef', '#e2faf4', '#fff7dc', '#f0e7ff'];
+    for (let gx = 0; gx < 8; gx++) {
+      for (let gy = 0; gy < 8; gy++) {
+        ctx.fillStyle = palette[(gx + gy) % palette.length];
+        ctx.fillRect(gx * tile + 2, gy * tile + 2, tile - 4, tile - 4);
+        ctx.strokeStyle = 'rgba(255, 168, 204, 0.45)';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(gx * tile + 2, gy * tile + 2, tile - 4, tile - 4);
+
+        bCtx.strokeStyle = '#555555';
+        bCtx.lineWidth = 4;
+        bCtx.strokeRect(gx * tile, gy * tile, tile, tile);
+      }
+    }
+
+    const map = new THREE.CanvasTexture(canvas);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.wrapS = THREE.RepeatWrapping;
+    map.wrapT = THREE.RepeatWrapping;
+    map.repeat.set(3, 2);
+
+    const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+    bumpMap.wrapS = THREE.RepeatWrapping;
+    bumpMap.wrapT = THREE.RepeatWrapping;
+    bumpMap.repeat.set(3, 2);
+
+    return { map: this.trackTexture(map), bumpMap: this.trackTexture(bumpMap) };
+  }
+
+  private createCandyBeltTexture(): THREE.CanvasTexture {
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+
+    ctx.fillStyle = '#3b2442';
+    ctx.fillRect(0, 0, size, size);
+
+    // Ribbed dark-berry belt slats & bright mint/pink chevron arrows pointing +X
+    for (let x = 0; x < size; x += 64) {
+      ctx.fillStyle = '#26142c';
+      ctx.fillRect(x, 0, 8, size);
+
+      ctx.strokeStyle = '#ff85b3';
+      ctx.lineWidth = 10;
+      ctx.beginPath();
+      ctx.moveTo(x + 18, 42);
+      ctx.lineTo(x + 48, 128);
+      ctx.lineTo(x + 18, 214);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#6cf0d8';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(x + 22, 56);
+      ctx.lineTo(x + 44, 128);
+      ctx.lineTo(x + 22, 200);
+      ctx.stroke();
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(8, 1);
+    return this.trackTexture(tex);
+  }
+
+  private createIceRinkTextures(): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } {
+    const w = 1024;
+    const h = 512;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d')!;
+
+    const bumpCanvas = document.createElement('canvas');
+    bumpCanvas.width = w;
+    bumpCanvas.height = h;
+    const bCtx = bumpCanvas.getContext('2d')!;
+
+    const grad = ctx.createRadialGradient(w * 0.5, h * 0.5, 40, w * 0.5, h * 0.5, w * 0.6);
+    grad.addColorStop(0, '#f4fbff');
+    grad.addColorStop(0.7, '#dff4ff');
+    grad.addColorStop(1, '#cbeaff');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+
+    bCtx.fillStyle = '#8e8e8e';
+    bCtx.fillRect(0, 0, w, h);
+
+    // Subtle skate blade arc scratches
+    let seed = 701;
+    const rand = (): number => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+    ctx.lineWidth = 1.5;
+    bCtx.strokeStyle = 'rgba(70, 70, 70, 0.25)';
+    bCtx.lineWidth = 1.5;
+    for (let i = 0; i < 120; i++) {
+      const sx = rand() * w;
+      const sy = rand() * h;
+      const r = 24 + rand() * 56;
+      const a0 = rand() * Math.PI * 2;
+      ctx.beginPath();
+      ctx.arc(sx, sy, r, a0, a0 + 0.9);
+      ctx.stroke();
+      bCtx.beginPath();
+      bCtx.arc(sx, sy, r, a0, a0 + 0.9);
+      bCtx.stroke();
+    }
+
+    // Center red line & NHL blue zone lines
+    ctx.fillStyle = 'rgba(220, 38, 62, 0.86)';
+    ctx.fillRect(w * 0.5 - 7, 0, 14, h);
+    ctx.fillStyle = 'rgba(34, 114, 240, 0.82)';
+    ctx.fillRect(w * 0.34 - 6, 0, 12, h);
+    ctx.fillRect(w * 0.66 - 6, 0, 12, h);
+
+    // Center ice emblem & face-off circles
+    ctx.strokeStyle = 'rgba(34, 114, 240, 0.85)';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.arc(w * 0.5, h * 0.5, 76, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(34, 114, 240, 0.14)';
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(220, 38, 62, 0.9)';
+    ctx.beginPath();
+    ctx.arc(w * 0.5, h * 0.5, 11, 0, Math.PI * 2);
+    ctx.fill();
+
+    for (const fx of [w * 0.21, w * 0.79]) {
+      for (const fy of [h * 0.27, h * 0.73]) {
+        ctx.strokeStyle = 'rgba(220, 38, 62, 0.75)';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(fx, fy, 52, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(220, 38, 62, 0.85)';
+        ctx.beginPath();
+        ctx.arc(fx, fy, 7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Left (Red) & Right (Blue) goal crease semicircles & goal lines
+    ctx.fillStyle = 'rgba(255, 71, 87, 0.28)';
+    ctx.strokeStyle = 'rgba(220, 38, 62, 0.88)';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.arc(36, h * 0.5, 82, -Math.PI / 2, Math.PI / 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(46, 134, 255, 0.28)';
+    ctx.strokeStyle = 'rgba(34, 114, 240, 0.88)';
+    ctx.beginPath();
+    ctx.arc(w - 36, h * 0.5, 82, Math.PI / 2, (Math.PI * 3) / 2);
+    ctx.fill();
+    ctx.stroke();
+
+    const map = new THREE.CanvasTexture(canvas);
+    map.colorSpace = THREE.SRGBColorSpace;
+    const bumpMap = new THREE.CanvasTexture(bumpCanvas);
     return { map: this.trackTexture(map), bumpMap: this.trackTexture(bumpMap) };
   }
 
@@ -6496,6 +7143,593 @@ export class ArenaRenderer {
     }
   }
 
+  // =========================================================================
+  // MAP 9: BLACKHOLE ("Phòng Thí Nghiệm Hố Đen" — Orbital Lab + Accretion Vortex)
+  // =========================================================================
+  private buildBlackhole(): void {
+    const { map: deckTex, bumpMap: deckBump } = this.createLabDeckTextures();
+
+    const deckTopMat = new THREE.MeshStandardMaterial({
+      map: deckTex,
+      bumpMap: deckBump,
+      bumpScale: 0.025,
+      roughness: 0.38,
+      metalness: 0.58,
+    });
+    const hullMat = new THREE.MeshStandardMaterial({ color: 0x161d2f, roughness: 0.44, metalness: 0.72 });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0x2c3b59, roughness: 0.32, metalness: 0.78 });
+    const cyanGlowMat = new THREE.MeshStandardMaterial({
+      color: 0x45e8ff,
+      emissive: 0x18bfff,
+      emissiveIntensity: 1.35,
+      roughness: 0.2,
+    });
+
+    // 1) Main Circular High-Tech Lab Deck: Cylinder(r=11.8, h=1.2) at (0, -0.6, 0) (top y = 0)
+    const deckGeo = new THREE.CylinderGeometry(11.8, 11.8, 1.2, 48);
+    const deck = new THREE.Mesh(deckGeo, [hullMat, deckTopMat, hullMat]);
+    deck.position.set(0, -0.6, 0);
+    deck.receiveShadow = true;
+    deck.castShadow = true;
+    this.root.add(deck);
+    this.floorMeshes.push(deck);
+
+    // Underside stabilizer collar & glowing thruster core strictly below y = -0.05
+    const rimCollar = new THREE.Mesh(new THREE.TorusGeometry(11.86, 0.09, 8, 56), trimMat);
+    rimCollar.rotation.x = Math.PI / 2;
+    rimCollar.position.y = -0.14;
+    this.root.add(rimCollar);
+
+    const underPod = new THREE.Mesh(new THREE.CylinderGeometry(8.5, 4.2, 1.6, 24), hullMat);
+    underPod.position.set(0, -2.0, 0);
+    this.root.add(underPod);
+
+    const underGlow = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 1.8, 0.5, 16), cyanGlowMat);
+    underGlow.position.set(0, -2.95, 0);
+    this.root.add(underGlow);
+
+    // Central floor containment glow ring beneath the black hole
+    const floorGlowMat = new THREE.MeshStandardMaterial({
+      color: 0x42e8ff,
+      emissive: 0x1dc8ff,
+      emissiveIntensity: 1.2,
+      roughness: 0.25,
+      side: THREE.DoubleSide,
+    });
+    this.blackholeFloorGlowMat = floorGlowMat;
+    const floorRingGeo = new THREE.RingGeometry(2.05, 2.38, 48);
+    floorRingGeo.rotateX(-Math.PI / 2);
+    const floorRing = new THREE.Mesh(floorRingGeo, floorGlowMat);
+    floorRing.position.y = 0.015;
+    this.root.add(floorRing);
+
+    // 2) Central Hovering GLSL Black Hole Accretion Vortex at (0, 3.0, 0)
+    const vortexGroup = new THREE.Group();
+    vortexGroup.position.set(0, 3.0, 0);
+    vortexGroup.rotation.set(0.2, 0, -0.12);
+
+    const coreMat = new THREE.MeshBasicMaterial({ color: 0x030308 });
+    this.blackholeCoreMat = coreMat;
+    const core = new THREE.Mesh(new THREE.SphereGeometry(0.95, 24, 18), coreMat);
+    vortexGroup.add(core);
+
+    const photonRim = new THREE.Mesh(
+      new THREE.TorusGeometry(1.02, 0.06, 10, 36),
+      new THREE.MeshBasicMaterial({ color: 0xc77dff, transparent: true, opacity: 0.88 })
+    );
+    vortexGroup.add(photonRim);
+
+    const discGeo = new THREE.RingGeometry(0.92, 4.4, 64, 8);
+    discGeo.rotateX(-Math.PI / 2);
+    this.blackholeShader = this.createBlackholeAccretionShaderMaterial();
+    const disc = new THREE.Mesh(discGeo, this.blackholeShader);
+    vortexGroup.add(disc);
+
+    // Concentric contracting gravity distortion pulse rings
+    const pulseGeo = new THREE.TorusGeometry(1.0, 0.035, 8, 40);
+    for (let i = 0; i < 3; i++) {
+      const rMat = new THREE.MeshBasicMaterial({
+        color: i % 2 === 0 ? 0x9d4edd : 0x4cc9f0,
+        transparent: true,
+        opacity: 0.55,
+      });
+      const rMesh = new THREE.Mesh(pulseGeo, rMat);
+      rMesh.rotation.x = Math.PI / 2;
+      rMesh.scale.setScalar(1.8 + i * 1.1);
+      vortexGroup.add(rMesh);
+      this.blackholePulseRings.push(rMesh);
+      this.blackholeRingMats.push(rMat);
+    }
+    this.root.add(vortexGroup);
+
+    // 3) Sci-Fi Orbital Lab Backdrop: tilted orbital rings, floating containment pylons & star nodes
+    const orbitalGroup = new THREE.Group();
+    const ring1 = new THREE.Mesh(new THREE.TorusGeometry(23.5, 0.42, 8, 56), trimMat);
+    ring1.rotation.set(Math.PI / 2 + 0.18, 0, 0.1);
+    ring1.position.y = -1.2;
+    const ring2 = new THREE.Mesh(new THREE.TorusGeometry(29.0, 0.28, 6, 56), cyanGlowMat);
+    ring2.rotation.set(Math.PI / 2 - 0.24, 0, -0.15);
+    ring2.position.y = 1.6;
+    orbitalGroup.add(ring1, ring2);
+
+    const pylonGeo = new THREE.CylinderGeometry(0.45, 0.65, 9.0, 8);
+    const pylonBeaconGeo = new THREE.SphereGeometry(0.55, 10, 8);
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + 0.26;
+      const px = Math.cos(a) * 21.0;
+      const pz = Math.sin(a) * 21.0;
+      const pylon = new THREE.Mesh(pylonGeo, hullMat);
+      pylon.position.set(px, 0.5, pz);
+      const beacon = new THREE.Mesh(pylonBeaconGeo, cyanGlowMat);
+      beacon.position.set(px, 5.2, pz);
+      orbitalGroup.add(pylon, beacon);
+    }
+
+    // Cosmic starfield backdrop particles
+    const starGeo = new THREE.SphereGeometry(0.18, 5, 4);
+    const starMat = new THREE.MeshBasicMaterial({ color: 0xcbe8ff });
+    for (let i = 0; i < 42; i++) {
+      const a = (i * 2.39996) % (Math.PI * 2);
+      const dist = 34 + (i % 7) * 5.2;
+      const sy = -10 + ((i * 7) % 24);
+      const star = new THREE.Mesh(starGeo, starMat);
+      star.position.set(Math.cos(a) * dist, sy, Math.sin(a) * dist);
+      orbitalGroup.add(star);
+    }
+
+    this.root.add(orbitalGroup);
+    this.blackholeOrbitalGroup = orbitalGroup;
+  }
+
+  private updateBlackhole(hazard: HazardSnapshot | null, dt: number, time: number): void {
+    const phase = hazard?.map === 'blackhole' ? hazard.phase : 'calm';
+    const pull = hazard?.map === 'blackhole' ? hazard.pullStrength : 0;
+    const targetAlert = phase === 'sucking' ? 1.0 : phase === 'warning' ? 0.52 : 0.0;
+    this.blackholeAlert += (targetAlert - this.blackholeAlert) * Math.min(1, dt * 6.5);
+
+    if (this.blackholeShader) {
+      this.blackholeShader.uniforms.uTime.value = time;
+      this.blackholeShader.uniforms.uAlert.value = this.blackholeAlert;
+      this.blackholeShader.uniforms.uPull.value = pull;
+    }
+
+    if (this.blackholeFloorGlowMat) {
+      if (phase === 'sucking') {
+        this.blackholeFloorGlowMat.color.setHex(0xff5e7e);
+        this.blackholeFloorGlowMat.emissive.setHex(0xff2a6d);
+        this.blackholeFloorGlowMat.emissiveIntensity = 1.9 + 0.7 * Math.sin(time * 18);
+      } else if (phase === 'warning') {
+        this.blackholeFloorGlowMat.color.setHex(0xffc300);
+        this.blackholeFloorGlowMat.emissive.setHex(0xff9f1c);
+        this.blackholeFloorGlowMat.emissiveIntensity = 1.4 + 0.6 * Math.sin(time * 11);
+      } else {
+        this.blackholeFloorGlowMat.color.setHex(0x42e8ff);
+        this.blackholeFloorGlowMat.emissive.setHex(0x1dc8ff);
+        this.blackholeFloorGlowMat.emissiveIntensity = 1.0 + 0.25 * Math.sin(time * 3);
+      }
+    }
+
+    for (let i = 0; i < this.blackholePulseRings.length; i++) {
+      const speed = 0.45 + this.blackholeAlert * 0.9;
+      const p = (time * speed + i / this.blackholePulseRings.length) % 1;
+      const radius = 4.4 - p * 3.3;
+      this.blackholePulseRings[i].scale.setScalar(radius);
+      const rMat = this.blackholeRingMats[i];
+      if (rMat) {
+        rMat.opacity = Math.sin(p * Math.PI) * (0.38 + this.blackholeAlert * 0.48);
+        rMat.color.setHex(
+          phase === 'sucking' ? 0xff9f1c : phase === 'warning' ? 0xffd23f : i % 2 === 0 ? 0x9d4edd : 0x4cc9f0
+        );
+      }
+    }
+
+    if (this.blackholeOrbitalGroup) {
+      this.blackholeOrbitalGroup.rotation.y = time * 0.04;
+    }
+  }
+
+  // =========================================================================
+  // MAP 10: CANDY FACTORY ("Xưởng Kẹo Ngọt" — Conveyor + Team Hoppers)
+  // =========================================================================
+  private buildCandyFactory(): void {
+    const { map: floorTex, bumpMap: floorBump } = this.createCandyFloorTextures();
+    const beltTex = this.createCandyBeltTexture();
+    this.candyBeltTex = beltTex;
+
+    const floorMat = new THREE.MeshStandardMaterial({
+      map: floorTex,
+      bumpMap: floorBump,
+      bumpScale: 0.018,
+      roughness: 0.42,
+      metalness: 0.04,
+    });
+    const waferSideMat = new THREE.MeshStandardMaterial({ color: 0xf4a261, roughness: 0.72 });
+    const chocolateMat = new THREE.MeshStandardMaterial({ color: 0x4a2518, roughness: 0.36, metalness: 0.08 });
+    const frostingMat = new THREE.MeshStandardMaterial({ color: 0xfff5f9, roughness: 0.45 });
+    const mintMat = new THREE.MeshStandardMaterial({ color: 0x5be0c2, roughness: 0.38 });
+    const pinkMat = new THREE.MeshStandardMaterial({ color: 0xff6b9d, roughness: 0.38 });
+    const beltTopMat = new THREE.MeshStandardMaterial({
+      map: beltTex,
+      roughness: 0.52,
+      metalness: 0.08,
+    });
+    const beltTrimMat = new THREE.MeshStandardMaterial({ color: 0x623b70, roughness: 0.42, metalness: 0.25 });
+
+    // 1) Bright Candy-Pastel Tiled Floor: Box(24.0, 1.4, 16.0) at (0, -0.7, 0) (top y = 0)
+    const deck = new THREE.Mesh(
+      new THREE.BoxGeometry(24.0, 1.4, 16.0),
+      [waferSideMat, waferSideMat, floorMat, waferSideMat, waferSideMat, waferSideMat]
+    );
+    deck.position.set(0, -0.7, 0);
+    deck.receiveShadow = true;
+    deck.castShadow = true;
+    this.root.add(deck);
+    this.floorMeshes.push(deck);
+
+    // Chocolate wafer lower skirt strictly below top y = 0
+    const chocSkirt = new THREE.Mesh(new THREE.BoxGeometry(24.28, 0.55, 16.28), chocolateMat);
+    chocSkirt.position.set(0, -1.08, 0);
+    this.root.add(chocSkirt);
+
+    // 2) Central Moving Conveyor Belt Strip (|z| <= 2.4, x ∈ [-9.3, 9.3])
+    const beltBed = new THREE.Mesh(new THREE.BoxGeometry(18.7, 0.018, 5.0), beltTrimMat);
+    beltBed.position.set(0, 0.008, 0);
+    this.root.add(beltBed);
+
+    const beltGeo = new THREE.PlaneGeometry(18.4, 4.72);
+    beltGeo.rotateX(-Math.PI / 2);
+    const beltSurface = new THREE.Mesh(beltGeo, beltTopMat);
+    beltSurface.position.set(0, 0.022, 0);
+    beltSurface.receiveShadow = true;
+    this.root.add(beltSurface);
+
+    for (const sz of [-2.42, 2.42]) {
+      const sideGuide = new THREE.Mesh(new THREE.BoxGeometry(18.6, 0.04, 0.14), pinkMat);
+      sideGuide.position.set(0, 0.018, sz);
+      this.root.add(sideGuide);
+    }
+
+    // 3) West Red Hopper (x <= -9.8, |z| <= 2.4) & East Blue Hopper (x >= 9.8, |z| <= 2.4)
+    const buildHopper = (side: -1 | 1, hex: number, glowHex: number): THREE.MeshStandardMaterial => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: hex,
+        emissive: glowHex,
+        emissiveIntensity: 0.72,
+        roughness: 0.3,
+      });
+      const pad = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.026, 4.72), mat);
+      pad.position.set(side * 10.85, 0.014, 0);
+      this.root.add(pad);
+
+      // Ornate candy-factory chute archway rising OUTSIDE the playable floor edge (x = ±12.75)
+      const archGroup = new THREE.Group();
+      archGroup.position.set(side * 12.75, 0, 0);
+      for (const sz of [-2.2, 2.2]) {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.36, 4.2, 12), frostingMat);
+        post.position.set(0, 1.4, sz);
+        archGroup.add(post);
+      }
+      const header = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.15, 5.2), mat);
+      header.position.set(0, 3.65, 0);
+      const funnel = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 2.1, 1.5, 16), chocolateMat);
+      funnel.position.set(side * 0.45, -0.45, 0);
+      archGroup.add(header, funnel);
+      this.root.add(archGroup);
+      return mat;
+    };
+
+    this.candyHopperRedMat = buildHopper(-1, 0xff4757, 0xe02438);
+    this.candyHopperBlueMat = buildHopper(1, 0x2e86ff, 0x1664d8);
+
+    // 4) Giant Peppermint Lollipops, Candy Canes, Chocolate Pipes & Marshmallow Clouds outside arena
+    const stickMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.45 });
+    const lolliGeo = new THREE.CylinderGeometry(2.0, 2.0, 0.48, 20);
+    for (const [lx, lz, colMat] of [
+      [-15.5, -10.5, pinkMat],
+      [15.5, -10.5, mintMat],
+      [-16.2, 9.5, mintMat],
+      [16.2, 9.5, pinkMat],
+    ] as const) {
+      const lg = new THREE.Group();
+      lg.position.set(lx, -1.6, lz);
+      const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 6.2, 8), stickMat);
+      stick.position.y = 3.1;
+      const head = new THREE.Mesh(lolliGeo, colMat);
+      head.rotation.x = Math.PI / 2;
+      head.position.y = 6.8;
+      const swirl = new THREE.Mesh(new THREE.TorusGeometry(1.15, 0.18, 8, 20), frostingMat);
+      swirl.position.set(0, 6.8, 0.2);
+      lg.add(stick, head, swirl);
+      this.root.add(lg);
+    }
+
+    // Giant Candy Cane arches along North background
+    for (const cx of [-8.5, 0, 8.5]) {
+      const cane = new THREE.Group();
+      cane.position.set(cx, -2.5, -14.5);
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 8.5, 10), pinkMat);
+      shaft.position.y = 4.25;
+      const hook = new THREE.Mesh(new THREE.TorusGeometry(1.3, 0.45, 8, 16, Math.PI), frostingMat);
+      hook.position.set(1.3, 8.5, 0);
+      cane.add(shaft, hook);
+      this.root.add(cane);
+    }
+
+    // Pastel sky floor & floating fluffy marshmallow clouds
+    const syrupPool = new THREE.Mesh(
+      new THREE.PlaneGeometry(240, 240),
+      new THREE.MeshStandardMaterial({ color: 0xffbad2, roughness: 0.55 })
+    );
+    syrupPool.rotation.x = -Math.PI / 2;
+    syrupPool.position.y = -6.2;
+    this.root.add(syrupPool);
+
+    const marshGeo = new THREE.CylinderGeometry(1.1, 1.1, 1.5, 14);
+    for (const [idx, [mx, my, mz]] of [
+      [-18, 3.2, -16],
+      [-6, 4.8, -19],
+      [7, 4.2, -18],
+      [19, 2.8, -15],
+      [-20, 1.8, 12],
+      [20, 2.0, 12],
+    ].entries()) {
+      const m = new THREE.Mesh(marshGeo, idx % 2 === 0 ? frostingMat : mintMat);
+      m.position.set(mx, my, mz);
+      this.root.add(m);
+      this.candyMarshmallows.push({
+        group: m,
+        baseY: my,
+        phase: idx * 1.1,
+        bobAmp: 0.35,
+        bobSpeed: 1.4,
+        tiltAmp: 0.08,
+      });
+    }
+  }
+
+  private updateCandyFactory(hazard: HazardSnapshot | null, _dt: number, time: number): void {
+    const beltOffset = hazard?.map === 'candy_factory' ? hazard.beltOffset : time * 1.4;
+    if (hazard?.map === 'candy_factory') {
+      this.candyBeltDir = hazard.beltDir;
+    }
+
+    if (this.candyBeltTex) {
+      // Negative U offset shifts chevron treads visually in +X direction when beltOffset increases
+      this.candyBeltTex.offset.x = -((beltOffset / 18.4) * 8.0);
+    }
+
+    const pulse = 0.5 + 0.5 * Math.sin(time * 4.0);
+    if (this.candyHopperRedMat) {
+      this.candyHopperRedMat.emissiveIntensity = 0.55 + pulse * 0.45;
+    }
+    if (this.candyHopperBlueMat) {
+      this.candyHopperBlueMat.emissiveIntensity = 0.55 + (1 - pulse) * 0.45;
+    }
+
+    for (const m of this.candyMarshmallows) {
+      m.group.position.y = m.baseY + Math.sin(time * m.bobSpeed + m.phase) * m.bobAmp;
+      m.group.rotation.z = Math.sin(time * 1.1 + m.phase) * m.tiltAmp;
+    }
+  }
+
+  // =========================================================================
+  // MAP 11: ICE RINK ("Sân Khúc Côn Cầu" — Glossy Ice + Dashers + Goal Cages)
+  // =========================================================================
+  private buildIceRink(): void {
+    const { map: rinkTex, bumpMap: rinkBump } = this.createIceRinkTextures();
+    const netTex = this.createGoalNetTexture();
+    const boardTex = this.createScoreboardTexture();
+
+    const iceMainMat = new THREE.MeshStandardMaterial({
+      map: rinkTex,
+      bumpMap: rinkBump,
+      bumpScale: 0.01,
+      roughness: 0.14,
+      metalness: 0.08,
+    });
+    const iceCreaseMat = new THREE.MeshStandardMaterial({
+      color: 0xdff4ff,
+      roughness: 0.14,
+      metalness: 0.08,
+    });
+    const deckSkirtMat = new THREE.MeshStandardMaterial({ color: 0x1e2c44, roughness: 0.65, metalness: 0.25 });
+    const boardWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf4f8fc, roughness: 0.42, metalness: 0.05 });
+    const kickYellowMat = new THREE.MeshStandardMaterial({ color: 0xffd23f, roughness: 0.45 });
+    const topRedMat = new THREE.MeshStandardMaterial({ color: 0xe63946, roughness: 0.42 });
+    const plexiMat = new THREE.MeshStandardMaterial({
+      color: 0xbfeaff,
+      transparent: true,
+      opacity: 0.24,
+      roughness: 0.12,
+      metalness: 0.1,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const netMat = new THREE.MeshStandardMaterial({
+      map: netTex,
+      color: 0xf8fbff,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+      alphaTest: 0.12,
+      roughness: 0.65,
+    });
+    const standTierMat = new THREE.MeshStandardMaterial({ color: 0x26354d, roughness: 0.78 });
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0x36445c, roughness: 0.4, metalness: 0.65 });
+
+    // 1) Main Ice Rink: Box(26.0, 1.4, 16.0) at (0, -0.7, 0) + 2 Goal Creases Box(2.0, 1.4, 5.4) at (±13.1, -0.7, 0)
+    const iceSlab = new THREE.Mesh(
+      new THREE.BoxGeometry(26.0, 1.4, 16.0),
+      [deckSkirtMat, deckSkirtMat, iceMainMat, deckSkirtMat, deckSkirtMat, deckSkirtMat]
+    );
+    iceSlab.position.set(0, -0.7, 0);
+    iceSlab.receiveShadow = true;
+    iceSlab.castShadow = true;
+    this.root.add(iceSlab);
+    this.floorMeshes.push(iceSlab);
+
+    const creaseGeo = new THREE.BoxGeometry(2.0, 1.4, 5.4);
+    for (const sx of [-1, 1]) {
+      const crease = new THREE.Mesh(creaseGeo, [
+        deckSkirtMat,
+        deckSkirtMat,
+        iceCreaseMat,
+        deckSkirtMat,
+        deckSkirtMat,
+        deckSkirtMat,
+      ]);
+      crease.position.set(sx * 13.1, -0.7, 0);
+      crease.receiveShadow = true;
+      this.root.add(crease);
+      this.floorMeshes.push(crease);
+    }
+
+    // 2) Perimeter Dasher Boards (h=1.3) + Transparent Plexiglass leaving Goal Openings |z| <= 2.5 at x = ±12.6
+    const addBoardWall = (w: number, d: number, cx: number, cz: number, isEndWall = false): void => {
+      const wg = new THREE.Group();
+      wg.position.set(cx, 0, cz);
+
+      const board = new THREE.Mesh(new THREE.BoxGeometry(w, 1.3, d), boardWhiteMat);
+      board.position.y = 0.65;
+      board.castShadow = true;
+      board.receiveShadow = true;
+
+      const kick = new THREE.Mesh(new THREE.BoxGeometry(w + 0.04, 0.2, d + 0.04), kickYellowMat);
+      kick.position.y = 0.1;
+
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(w + 0.06, 0.1, d + 0.06), topRedMat);
+      cap.position.y = 1.32;
+
+      const glass = new THREE.Mesh(
+        new THREE.BoxGeometry(isEndWall ? 0.06 : w, 1.15, isEndWall ? d : 0.06),
+        plexiMat
+      );
+      glass.position.y = 1.94;
+      wg.add(board, kick, cap, glass);
+      this.root.add(wg);
+    };
+
+    // North & South dasher walls matching physics Box(26.0, 1.3, 0.7) at (0, 0.65, ±8.35)
+    addBoardWall(26.6, 0.7, 0, -8.35, false);
+    addBoardWall(26.6, 0.7, 0, 8.35, false);
+
+    // West & East dasher wings matching physics Box(0.7, 1.3, 5.5) at (±12.95, 0.65, ±5.25)
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        addBoardWall(0.7, 5.5, sx * 12.95, sz * 5.25, true);
+      }
+    }
+
+    // 3) Recessed Hockey Goal Cages (x = ±12.6 .. ±14.05, |z| <= 2.55) + Flashing Goal Siren Lights
+    const buildHockeyGoal = (side: -1 | 1, colorHex: number): THREE.MeshStandardMaterial => {
+      const gg = new THREE.Group();
+      const postMat = new THREE.MeshStandardMaterial({ color: colorHex, roughness: 0.35, metalness: 0.45 });
+      const glowMat = new THREE.MeshStandardMaterial({
+        color: colorHex,
+        emissive: colorHex,
+        emissiveIntensity: 1.25,
+        roughness: 0.2,
+      });
+
+      const frontX = side * 12.6;
+      const backX = side * 14.05;
+      for (const sz of [-1, 1]) {
+        const frontPost = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 2.4, 10), postMat);
+        frontPost.position.set(frontX, 1.2, sz * 2.55);
+        const backPost = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 2.4, 8), postMat);
+        backPost.position.set(backX, 1.2, sz * 2.55);
+        const topSide = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 1.48, 8), postMat);
+        topSide.rotation.z = Math.PI / 2;
+        topSide.position.set(side * 13.32, 2.4, sz * 2.55);
+        const sideNet = new THREE.Mesh(new THREE.PlaneGeometry(1.45, 2.38), netMat);
+        sideNet.position.set(side * 13.32, 1.2, sz * 2.55);
+        gg.add(frontPost, backPost, topSide, sideNet);
+      }
+
+      const crossbar = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 5.2, 10), postMat);
+      crossbar.rotation.x = Math.PI / 2;
+      crossbar.position.set(frontX, 2.4, 0);
+      const backNet = new THREE.Mesh(new THREE.PlaneGeometry(5.1, 2.38), netMat);
+      backNet.rotation.y = Math.PI / 2;
+      backNet.position.set(backX, 1.2, 0);
+      const roofNet = new THREE.Mesh(new THREE.PlaneGeometry(1.45, 5.1), netMat);
+      roofNet.rotation.x = -Math.PI / 2;
+      roofNet.position.set(side * 13.32, 2.4, 0);
+
+      // Goal siren lamp dome mounted behind/above crossbar
+      const sirenLamp = new THREE.Mesh(new THREE.SphereGeometry(0.28, 10, 8), glowMat);
+      sirenLamp.position.set(backX, 2.75, 0);
+      this.iceRinkSirenLights.push(glowMat);
+
+      gg.add(crossbar, backNet, roofNet, sirenLamp);
+      this.root.add(gg);
+      return glowMat;
+    };
+
+    this.iceRinkGoalGlowLeft = buildHockeyGoal(-1, 0xff4757);
+    this.iceRinkGoalGlowRight = buildHockeyGoal(1, 0x2e86ff);
+
+    // 4) Arena Floor, Bleachers, Spectators & Overhead Hanging Jumbotron
+    const arenaFloor = new THREE.Mesh(
+      new THREE.PlaneGeometry(240, 240),
+      new THREE.MeshStandardMaterial({ color: 0x142038, roughness: 0.78 })
+    );
+    arenaFloor.rotation.x = -Math.PI / 2;
+    arenaFloor.position.y = -1.45;
+    this.root.add(arenaFloor);
+
+    const crowdColors = [0xff4757, 0x2e86ff, 0xf8fafc, 0xffd166, 0x52b788];
+    const crowdMats = crowdColors.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.65 }));
+    const fanGeo = new THREE.SphereGeometry(0.32, 8, 6);
+
+    for (let t = 0; t < 4; t++) {
+      const tier = new THREE.Mesh(new THREE.BoxGeometry(30.0, 1.2, 2.2), standTierMat);
+      tier.position.set(0, 0.3 + t * 1.15, -11.4 - t * 2.1);
+      this.root.add(tier);
+
+      const baseY = 1.2 + t * 1.15;
+      const fz = -11.4 - t * 2.1;
+      for (let i = 0; i < 20; i++) {
+        const fan = new THREE.Mesh(fanGeo, crowdMats[(i + t) % crowdMats.length]);
+        fan.scale.set(1, 1.32, 1);
+        fan.position.set(-13.5 + i * 1.42, baseY, fz);
+        this.root.add(fan);
+        this.iceRinkCrowd.push({ mesh: fan, baseY, phase: i * 0.6 + t * 1.1 });
+      }
+    }
+
+    // Overhead Jumbotron Scoreboard behind North Stand
+    const jumbo = new THREE.Group();
+    jumbo.position.set(0, 8.8, -17.5);
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(11.6, 3.2, 1.6), steelMat);
+    const face = new THREE.Mesh(new THREE.PlaneGeometry(10.8, 2.7), new THREE.MeshBasicMaterial({ map: boardTex }));
+    face.position.z = 0.82;
+    jumbo.add(frame, face);
+    this.root.add(jumbo);
+  }
+
+  private updateIceRink(hazard: HazardSnapshot | null, _dt: number, time: number): void {
+    const flashTimer = hazard?.map === 'ice_rink' ? hazard.goalFlashTimer : 0;
+    const lastGoalTeam = hazard?.map === 'ice_rink' ? hazard.lastGoalTeam : null;
+    const goalActive = flashTimer > 0 && lastGoalTeam !== null;
+
+    const crowdSpeed = goalActive ? 14.0 : 4.2;
+    const crowdAmp = goalActive ? 0.32 : 0.09;
+    for (const fan of this.iceRinkCrowd) {
+      fan.mesh.position.y = fan.baseY + Math.abs(Math.sin(time * crowdSpeed + fan.phase)) * crowdAmp;
+    }
+
+    const pulse = goalActive ? 0.5 + 0.5 * Math.sin(time * 24) : 0;
+    if (this.iceRinkGoalGlowLeft) {
+      const leftScored = goalActive && lastGoalTeam === 'blue';
+      this.iceRinkGoalGlowLeft.emissiveIntensity = leftScored ? 1.8 + pulse * 2.6 : 1.05;
+    }
+    if (this.iceRinkGoalGlowRight) {
+      const rightScored = goalActive && lastGoalTeam === 'red';
+      this.iceRinkGoalGlowRight.emissiveIntensity = rightScored ? 1.8 + pulse * 2.6 : 1.05;
+    }
+  }
+
   private createMapPropVisual(p: MapPropSnapshot): MapPropVisual {
     const group = new THREE.Group();
     const darkSteelMat = new THREE.MeshStandardMaterial({ color: 0x242c38, roughness: 0.42, metalness: 0.65 });
@@ -6540,6 +7774,28 @@ export class ArenaRenderer {
       cap.position.y = 0.31;
       group.add(ped, collar, cap);
       return { id: p.id, kind: p.kind, group, capMesh: cap, glowMat };
+    }
+
+    if (p.kind === 'anchor_pillar') {
+      const glowMat = new THREE.MeshStandardMaterial({
+        color: 0x52f2ff,
+        emissive: 0x14d8e8,
+        emissiveIntensity: 1.0,
+        roughness: 0.2,
+      });
+      const plinth = new THREE.Mesh(new THREE.CylinderGeometry(0.66, 0.78, 0.16, 8), darkSteelMat);
+      plinth.position.y = 0.08;
+      const column = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.42, 1.8, 12), brassMat);
+      column.position.y = 0.98;
+      const handleRing = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.075, 10, 20), glowMat);
+      handleRing.rotation.x = Math.PI / 2;
+      handleRing.position.y = 0.74;
+      const topCap = new THREE.Mesh(new THREE.CylinderGeometry(0.44, 0.36, 0.14, 12), darkSteelMat);
+      topCap.position.y = 1.92;
+      const orb = new THREE.Mesh(new THREE.SphereGeometry(0.24, 12, 10), glowMat);
+      orb.position.y = 2.16;
+      group.add(plinth, column, handleRing, topCap, orb);
+      return { id: p.id, kind: p.kind, group, ringMesh: handleRing, glowMat };
     }
 
     // 'cannon' — oriented along +Z so group.rotation.y = p.rotY aims directly along firing vector!

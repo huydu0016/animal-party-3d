@@ -451,6 +451,8 @@ export class VfxManager {
             ev.weaponType === 'pan' ||
             ev.weaponType === 'mallet' ||
             ev.weaponType === 'bat' ||
+            ev.weaponType === 'shovel' ||
+            ev.weaponType === 'nunchucks' ||
             ev.text === 'MEGA POW!';
           const isHaymaker = ev.text === 'MEGA POW!';
 
@@ -474,7 +476,7 @@ export class VfxManager {
           // Directional shock-sparks cone
           const sparkColors = isHaymaker
             ? [0xffffff, 0xffd13b, 0xff7b00]
-            : ev.weaponType === 'pan'
+            : ev.weaponType === 'pan' || ev.weaponType === 'shovel'
             ? [0xffffff, 0x90e0ef, 0xffd13b]
             : ev.weaponType === 'mallet'
             ? [0xffffff, 0xff5ca8, 0xffd13b]
@@ -1032,6 +1034,167 @@ export class VfxManager {
           this.spawnStarBurst(ev.x, ev.y + 1.0, ev.z, 12, [0xffffff, 0xffd700], 7.0, 0.55, 1.3);
           this.spawnRing(ev.x, ev.y + 0.6, ev.z, 0xffffff, 0.5, 5.2, 0.32, 0.92);
           this.spawnPopup(ev.x, ev.y + 1.8, ev.z, ev.text ?? '📸 TÁCH!', '#ffffff', true);
+          break;
+        }
+
+        case 'selfBonk': {
+          this.spawnStarBurst(ev.x, ev.y + 0.95, ev.z, 8, [0xffd13b, 0xff9f1c, 0xffffff], 5.4, 0.62, 1.2);
+          this.spawnBurst(ev.x, ev.y + 0.72, ev.z, 7, [0xffffff, 0xffe66d], 4.0, 0.42, -5, 1.05, 'puff');
+          this.spawnRing(ev.x, ev.y + 0.65, ev.z, 0xff9f1c, 0.25, 2.2, 0.34, 0.78);
+          this.spawnPopup(ev.x, ev.y + 1.55, ev.z, ev.text ?? '🤪 TỰ ĐÁNH MÌNH!', '#ff9f1c', true);
+          break;
+        }
+
+        case 'disarm': {
+          this.spawnDirectionalSparks(
+            ev.x,
+            ev.y + 0.55,
+            ev.z,
+            0,
+            0,
+            16,
+            [0xffffff, 0xffd13b, 0xe2e8f0],
+            8.8,
+            0.38
+          );
+          this.spawnBurst(ev.x, ev.y + 0.52, ev.z, 8, [0xffffff, 0xfef08a], 4.8, 0.36, -6, 1.0, 'puff');
+          this.spawnRing(ev.x, ev.y + 0.4, ev.z, 0xffd13b, 0.3, 2.8, 0.32, 0.85);
+          this.spawnRing(ev.x, ev.y + 0.45, ev.z, 0xffffff, 0.22, 2.1, 0.26, 0.8, 0.04);
+          this.spawnPopup(ev.x, ev.y + 1.45, ev.z, ev.text ?? '💥 RỚT VŨ KHÍ!', '#ffd13b', true);
+          break;
+        }
+
+        case 'gust': {
+          let dirX = 0;
+          let dirZ = 1;
+          const actor = ev.actorId && actorPositions ? actorPositions.get(ev.actorId) : undefined;
+          if (actor) {
+            if (actor.facing !== undefined) {
+              dirX = Math.sin(actor.facing);
+              dirZ = Math.cos(actor.facing);
+            } else {
+              const dx = ev.x - actor.x;
+              const dz = ev.z - actor.z;
+              const len = Math.hypot(dx, dz);
+              if (len > 0.08) {
+                dirX = dx / len;
+                dirZ = dz / len;
+              }
+            }
+          }
+          this.spawnDirectionalSparks(
+            ev.x,
+            ev.y + 0.5,
+            ev.z,
+            dirX,
+            dirZ,
+            18,
+            [0xffffff, 0xe0f2fe, 0xbae6fd],
+            9.5 * intensity,
+            0.42
+          );
+          this.spawnBurst(
+            ev.x + dirX * 0.8,
+            ev.y + 0.45,
+            ev.z + dirZ * 0.8,
+            10,
+            [0xffffff, 0xe0f2fe],
+            5.0,
+            0.44,
+            0.8,
+            1.2,
+            'puff'
+          );
+          const windYaw = Math.atan2(dirX, dirZ);
+          this.spawnRing(ev.x + dirX * 0.6, ev.y + 0.48, ev.z + dirZ * 0.6, 0xe0f2fe, 0.32, 2.5, 0.3, 0.52, 0, Math.PI / 2, windYaw);
+          this.spawnRing(ev.x + dirX * 1.4, ev.y + 0.48, ev.z + dirZ * 1.4, 0xffffff, 0.42, 3.2, 0.34, 0.44, 0.05, Math.PI / 2, windYaw);
+          if (ev.text) {
+            this.spawnPopup(ev.x, ev.y + 1.35, ev.z, ev.text, '#bae6fd', false);
+          }
+          break;
+        }
+
+        case 'fogCough': {
+          this.spawnBurst(
+            ev.x,
+            ev.y + 0.72,
+            ev.z,
+            12,
+            [0x84cc16, 0x65a30d, 0xa3e635],
+            3.6,
+            0.72,
+            1.2,
+            1.28,
+            'puff'
+          );
+          this.spawnRing(ev.x, ev.y + 0.42, ev.z, 0x84cc16, 0.3, 2.3, 0.44, 0.65);
+          this.spawnPopup(ev.x, ev.y + 1.45, ev.z, ev.text ?? '☠️ KHÍ ĐỘC!', '#a3e635', true);
+          break;
+        }
+
+        case 'candyScore': {
+          const candyColors = [0xff5ca8, 0xffd13b, 0x38bdf8, 0xa3e635, 0xfbbf24, 0xffffff];
+          this.spawnStarBurst(ev.x, ev.y + 1.0, ev.z, 16, candyColors, 8.8, 0.82, 1.45);
+          this.spawnBurst(ev.x, ev.y + 0.9, ev.z, 26, candyColors, 8.0, 1.05, -4.5, 1.2, 'feather');
+          this.spawnDirectionalSparks(ev.x, ev.y + 0.8, ev.z, 0, 0, 22, candyColors, 10.2, 0.62);
+          this.spawnRing(ev.x, ev.y + 0.2, ev.z, 0xffd700, 0.55, 6.2, 0.56, 0.88);
+          this.spawnRing(ev.x, ev.y + 0.32, ev.z, 0xff5ca8, 0.42, 4.8, 0.44, 0.82, 0.06);
+          this.spawnPopup(ev.x, ev.y + 1.7, ev.z, ev.text ?? '🍬 GHI ĐIỂM!', '#ffd700', true);
+          break;
+        }
+
+        case 'blackholePull': {
+          this.spawnSpiralAura(ev.x, ev.y + 0.48, ev.z, 12, [0xa855f7, 0x6366f1, 0xc084fc, 0x38bdf8]);
+          this.spawnBurst(ev.x, ev.y + 0.45, ev.z, 8, [0x7c3aed, 0xc084fc, 0xe0e7ff], 4.2, 0.45, 0.4, 0.9, 'streak');
+          this.spawnRing(ev.x, ev.y + 0.25, ev.z, 0x8b5cf6, 1.8, 0.35, 0.42, 0.62);
+          this.spawnRing(ev.x, ev.y + 0.4, ev.z, 0xc084fc, 1.3, 0.28, 0.35, 0.54, 0.06);
+          if (ev.text) {
+            this.spawnPopup(ev.x, ev.y + 1.35, ev.z, ev.text, '#c084fc', false);
+          }
+          break;
+        }
+
+        case 'exhausted': {
+          this.spawnBurst(ev.x, ev.y + 0.9, ev.z, 7, [0x93c5fd, 0xe0f2fe, 0xffffff], 3.4, 0.46, -14, 0.82, 'drop');
+          this.spawnBurst(ev.x, ev.y + 0.85, ev.z, 5, [0xf1f5f9, 0xe2e8f0], 2.4, 0.44, 1.4, 0.85, 'puff');
+          this.spawnPopup(ev.x, ev.y + 1.45, ev.z, ev.text ?? '🥵 HỤT HƠI!', '#fbbf24', false);
+          break;
+        }
+
+        case 'swimSplash': {
+          this.spawnBurst(
+            ev.x,
+            ev.y + 0.16,
+            ev.z,
+            10,
+            [0x38bdf8, 0x7dd3fc, 0xe0f2fe, 0xffffff],
+            4.4,
+            0.44,
+            -14,
+            0.95,
+            'drop'
+          );
+          this.spawnRing(ev.x, ev.y + 0.06, ev.z, 0xbae6fd, 0.28, 2.1, 0.38, 0.56);
+          if (ev.text) {
+            this.spawnPopup(ev.x, ev.y + 1.15, ev.z, ev.text, '#7dd3fc', false);
+          }
+          break;
+        }
+
+        case 'mapVoteWin': {
+          const voteColors = [0xffd700, 0x38bdf8, 0xff5ca8, 0xa3e635, 0xffffff];
+          this.spawnStarBurst(ev.x, ev.y + 1.1, ev.z, 14, voteColors, 8.2, 0.78, 1.4);
+          this.spawnBurst(ev.x, ev.y + 1.0, ev.z, 20, voteColors, 7.2, 0.96, -4.0, 1.15, 'feather');
+          this.spawnRing(ev.x, ev.y + 0.25, ev.z, 0xffd700, 0.5, 5.5, 0.52, 0.84);
+          this.spawnRing(ev.x, ev.y + 0.38, ev.z, 0x38bdf8, 0.38, 4.2, 0.44, 0.78, 0.06);
+          this.spawnPopup(ev.x, ev.y + 1.7, ev.z, ev.text ?? '🗺️ CHỐT BẢN ĐỒ!', '#ffd700', true);
+          break;
+        }
+
+        case 'scream': {
+          this.spawnRing(ev.x, ev.y + 0.5, ev.z, 0xffe66d, 0.26, 2.0, 0.28, 0.54);
+          this.spawnBurst(ev.x, ev.y + 0.65, ev.z, 8, [0xffffff, 0xe0f2fe], 5.6, 0.34, 4.0, 0.85, 'streak');
+          this.spawnPopup(ev.x, ev.y + 1.4, ev.z, ev.text ?? '😱 ÁÁÁ!', '#fef08a', false);
           break;
         }
       }

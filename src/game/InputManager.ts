@@ -1,4 +1,5 @@
-import type { EmoteType, PlayerInput } from '../../shared/types';
+import { SPECTATOR_ITEMS } from '../../shared/constants';
+import type { EmoteType, PlayerInput, SpectatorItemType } from '../../shared/types';
 
 export type ActionKey =
   | 'jump'
@@ -40,6 +41,9 @@ export class InputManager {
   };
 
   private pendingEmote: EmoteType | null = null;
+  private spectatorMode = false;
+  private spectatorItem: SpectatorItemType = 'tomato';
+  private onSpectatorItemChange: ((item: SpectatorItemType) => void) | null = null;
   private touchMoveX = 0;
   private touchMoveZ = 0;
   private touchSprint = false;
@@ -95,13 +99,13 @@ export class InputManager {
       } else if (code === 'KeyR' || code === 'KeyG') {
         this.latchAction('guard');
       } else if (code === 'Digit1' || code === 'Numpad1') {
-        this.pendingEmote = 'wave';
+        this.handleDigitShortcut(0, 'wave');
       } else if (code === 'Digit2' || code === 'Numpad2') {
-        this.pendingEmote = 'dance';
+        this.handleDigitShortcut(1, 'dance');
       } else if (code === 'Digit3' || code === 'Numpad3') {
-        this.pendingEmote = 'angry';
+        this.handleDigitShortcut(2, 'angry');
       } else if (code === 'Digit4' || code === 'Numpad4') {
-        this.pendingEmote = 'help';
+        this.handleDigitShortcut(3, 'help');
       }
     }
   };
@@ -152,8 +156,25 @@ export class InputManager {
   setInMatch(active: boolean): void {
     this.inMatch = active;
     if (!active) {
+      this.spectatorMode = false;
       this.resetState();
     }
+  }
+
+  setSpectatorMode(active: boolean): void {
+    this.spectatorMode = active;
+  }
+
+  setSpectatorItem(item: SpectatorItemType): void {
+    this.spectatorItem = item;
+  }
+
+  getSpectatorItem(): SpectatorItemType {
+    return this.spectatorItem;
+  }
+
+  setOnSpectatorItemChange(cb: ((item: SpectatorItemType) => void) | null): void {
+    this.onSpectatorItemChange = cb;
   }
 
   triggerEmote(emote: EmoteType): void {
@@ -276,6 +297,7 @@ export class InputManager {
       dodge,
       guard,
       emote,
+      spectatorItem: this.spectatorItem,
       seq: this.seq,
     };
   }
@@ -303,6 +325,18 @@ export class InputManager {
       this.prevGamepadActions[k] = false;
       this.touchActions[k] = false;
     });
+  }
+
+  private handleDigitShortcut(index: number, emote: EmoteType): void {
+    if (this.spectatorMode) {
+      const meta = SPECTATOR_ITEMS[index];
+      if (meta) {
+        this.spectatorItem = meta.id;
+        this.onSpectatorItemChange?.(meta.id);
+      }
+      return;
+    }
+    this.pendingEmote = emote;
   }
 
   private latchAction(action: ActionKey): void {

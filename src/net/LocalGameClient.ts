@@ -4,13 +4,16 @@ import type {
   BotDifficulty,
   EmoteType,
   GameSnapshot,
+  MapChoice,
+  MapId,
   MatchConfig,
   PlayerInput,
 } from '../../shared/types';
 
 export interface IGameSession {
   sendInput(input: PlayerInput): void;
-  requestPlayAgain(): void;
+  requestPlayAgain(nextMap?: MapChoice): void;
+  voteMap(map: MapId): void;
   leave(): void;
   dispose(): void;
 }
@@ -112,7 +115,15 @@ export class LocalGameClient implements IGameSession {
     this.onSnapshot(snap);
   }
 
-  requestPlayAgain(): void {
+  voteMap(map: MapId): void {
+    if (this.disposed) return;
+    const simWithVote = this.sim as GameSimulation & {
+      castMapVote?: (playerId: string, map: MapId) => void;
+    };
+    simWithVote.castMapVote?.(this.localPlayerId, map);
+  }
+
+  requestPlayAgain(nextMap?: MapChoice): void {
     if (this.disposed) return;
     this.paused = false;
     this.queuedEmote = null;
@@ -124,7 +135,7 @@ export class LocalGameClient implements IGameSession {
       elapsedSec: 0,
     };
     this.lastAttackerByTarget.clear();
-    this.sim.resetMatch();
+    this.sim.resetMatch(nextMap ? { map: nextMap } : undefined);
     const snap = this.sim.flushSnapshot();
     this.recordStatsFromSnapshot(snap, 0);
     this.onSnapshot(snap);
