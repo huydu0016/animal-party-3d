@@ -25,6 +25,12 @@ import type {
 import { AnimalMeshFactory, type AnimalRig, type BossRig } from './AnimalMeshFactory';
 import { ArenaRenderer } from './ArenaRenderer';
 import { CustomModelLoader } from './CustomModelLoader';
+import {
+  createParkBench,
+  createRealisticTree,
+  createSculptedArchway,
+  makePbrMaterial,
+} from './PbrAssetLibrary';
 import { VfxManager } from './VfxManager';
 import {
   WeaponMeshFactory,
@@ -2016,18 +2022,18 @@ export class SceneManager {
       ctx.strokeRect(padX, padY, frameW, frameH);
 
       ctx.fillStyle = '#d97706';
-      ctx.font = '800 20px Fredoka, Nunito, system-ui, sans-serif';
+      ctx.font = '800 20px "Baloo 2", "Be Vietnam Pro", system-ui, sans-serif';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
       ctx.fillText('ANIMAL PARTY 3D — KỶ NIỆM ĐẤU TRƯỜNG', padX + 6, padY + frameH + 22);
 
       ctx.fillStyle = '#1f2937';
-      ctx.font = '900 38px Fredoka, Nunito, system-ui, sans-serif';
+      ctx.font = '900 38px "Baloo 2", "Be Vietnam Pro", system-ui, sans-serif';
       ctx.fillText(`🏆 ${winnerName}`, padX + 4, padY + frameH + 54, frameW - 220);
 
       if (subtitle) {
         ctx.fillStyle = '#6b7280';
-        ctx.font = '700 22px Nunito, system-ui, sans-serif';
+        ctx.font = '700 22px "Be Vietnam Pro", system-ui, sans-serif';
         ctx.fillText(subtitle, padX + 6, padY + frameH + 102, frameW - 240);
       }
 
@@ -2037,7 +2043,7 @@ export class SceneManager {
         minute: '2-digit',
       })}`;
       ctx.fillStyle = '#9ca3af';
-      ctx.font = '700 18px Nunito, system-ui, sans-serif';
+      ctx.font = '700 18px "Be Vietnam Pro", system-ui, sans-serif';
       ctx.textAlign = 'right';
       ctx.fillText(`📸 ${stamp}`, padX + frameW - 6, padY + frameH + 104);
 
@@ -2482,53 +2488,108 @@ export class SceneManager {
     );
   }
 
+  private createPodiumPlaqueTexture(
+    label: string,
+    accentHex: string,
+    bgHex: string,
+    fgHex: string
+  ): THREE.CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 192;
+    const ctx = canvas.getContext('2d')!;
+
+    ctx.fillStyle = bgHex;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.strokeStyle = accentHex;
+    ctx.lineWidth = 14;
+    ctx.strokeRect(12, 12, canvas.width - 24, canvas.height - 24);
+
+    ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(24, 24, canvas.width - 48, canvas.height - 48);
+
+    ctx.font = '900 108px "Baloo 2", "Be Vietnam Pro", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 12;
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.72)';
+    ctx.strokeText(label, 128, 102);
+
+    ctx.fillStyle = fgHex;
+    ctx.fillText(label, 128, 102);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.userData = { ...(tex.userData ?? {}), disposeWithHierarchy: true };
+    return tex;
+  }
+
   private buildMenuDiorama(): void {
     const turntable = new THREE.Group();
     this.menuGroup.add(turntable);
     this.menuTurntable = turntable;
 
-    const soilMat = new THREE.MeshStandardMaterial({
-      color: 0xa46236,
-      roughness: 0.78,
+    const soilMat = makePbrMaterial('agedOakPlanks', {
+      color: 0x8f5532,
+      roughness: 0.84,
       metalness: 0.04,
+      repeatX: 2,
+      repeatY: 1,
     });
-    const cliffUpperMat = new THREE.MeshStandardMaterial({
+    const cliffUpperMat = makePbrMaterial('carvedVolcanicBasalt', {
       color: 0x7a7186,
       roughness: 0.88,
       metalness: 0.04,
       flatShading: true,
+      repeatX: 2,
+      repeatY: 1,
     });
-    const cliffLowerMat = new THREE.MeshStandardMaterial({
-      color: 0x62596e,
+    const cliffLowerMat = makePbrMaterial('carvedVolcanicBasalt', {
+      color: 0x5d546a,
       roughness: 0.9,
       metalness: 0.04,
       flatShading: true,
+      repeatX: 2,
+      repeatY: 1,
     });
-    const sandstoneMat = new THREE.MeshStandardMaterial({
-      color: 0x9b8273,
+    const sandstoneMat = makePbrMaterial('reinforcedConcrete', {
+      color: 0xa48a78,
       roughness: 0.86,
       metalness: 0.03,
       flatShading: true,
     });
     const grassMat = new THREE.MeshStandardMaterial({
-      color: 0x59d46c,
+      color: 0x57cf69,
       roughness: 0.82,
       metalness: 0.02,
     });
     const mossRimMat = new THREE.MeshStandardMaterial({
-      color: 0x6ae07b,
+      color: 0x67df79,
       roughness: 0.8,
       metalness: 0.02,
     });
-    const rimMat = new THREE.MeshStandardMaterial({
-      color: 0xffd24c,
-      roughness: 0.42,
-      metalness: 0.16,
+    const patioStoneMat = makePbrMaterial('cobblestonePark', {
+      repeatX: 2,
+      repeatY: 2,
+      roughness: 0.78,
     });
-    const pebbleMat = new THREE.MeshStandardMaterial({
+    const curbStoneMat = makePbrMaterial('reinforcedConcrete', {
+      color: 0xcbd5e1,
+      roughness: 0.72,
+      repeatX: 4,
+      repeatY: 1,
+    });
+    const rimMat = makePbrMaterial('brushedGoldMetal', {
+      color: 0xffd24c,
+      roughness: 0.34,
+      metalness: 0.45,
+    });
+    const pebbleMat = makePbrMaterial('cobblestonePark', {
       color: 0xf1e7da,
       roughness: 0.76,
-      metalness: 0.02,
     });
 
     // Layered terraced storybook floating cliff island underneath
@@ -2562,7 +2623,7 @@ export class SceneManager {
     cliffSpire.position.y = -1.24;
     turntable.add(cliffSpire);
 
-    // Sculpted jutting cliff rock ledges & hanging moss tufts around the strata
+    // Sculpted jutting cliff rock ledges around the strata
     const ledgeSpecs = [
       { a: 0.2, y: -0.54, r: 1.12, sx: 0.44, sy: 0.24, sz: 0.38, mat: sandstoneMat },
       { a: 1.35, y: -0.62, r: 1.05, sx: 0.38, sy: 0.28, sz: 0.34, mat: cliffUpperMat },
@@ -2590,7 +2651,20 @@ export class SceneManager {
     grassTop.castShadow = true;
     turntable.add(grassTop);
 
-    // Soft pillowed moss bevel around the outer edge
+    // Terraced cobblestone garden patio centered under preview hero (flush at y ≈ 0.005)
+    const patioDisk = new THREE.Mesh(new THREE.CylinderGeometry(0.84, 0.89, 0.028, 28), patioStoneMat);
+    patioDisk.position.y = -0.008;
+    patioDisk.receiveShadow = true;
+    turntable.add(patioDisk);
+
+    const patioCurb = new THREE.Mesh(new THREE.TorusGeometry(0.86, 0.036, 8, 28), curbStoneMat);
+    patioCurb.rotation.x = Math.PI / 2;
+    patioCurb.position.y = 0.004;
+    patioCurb.receiveShadow = true;
+    patioCurb.castShadow = true;
+    turntable.add(patioCurb);
+
+    // Soft pillowed moss bevel around the outer island edge
     const mossBevel = new THREE.Mesh(new THREE.TorusGeometry(1.49, 0.082, 12, 36), mossRimMat);
     mossBevel.rotation.x = Math.PI / 2;
     mossBevel.position.y = -0.066;
@@ -2602,7 +2676,25 @@ export class SceneManager {
     goldRing.position.y = -0.22;
     turntable.add(goldRing);
 
-    // Smooth pastel stepping pebbles near the outer meadow edge
+    // Sculpted miniature Sakura & Park trees flanking rear meadow rim
+    const sakuraTree = createRealisticTree('sakura', 0.3);
+    sakuraTree.position.set(-0.94, 0, -0.78);
+    sakuraTree.rotation.y = 0.45;
+    turntable.add(sakuraTree);
+
+    const parkTree = createRealisticTree('park', 0.24);
+    parkTree.position.set(1.0, 0, -0.72);
+    parkTree.rotation.y = -0.6;
+    turntable.add(parkTree);
+
+    // Miniature wrought-iron & oak park bench tucked beside cobblestone patio
+    const miniBench = createParkBench();
+    miniBench.scale.setScalar(0.24);
+    miniBench.position.set(-1.02, 0, 0.34);
+    miniBench.rotation.y = 1.24;
+    turntable.add(miniBench);
+
+    // Smooth pastel stepping pebbles leading toward garden patio edge
     const pebbleSpecs = [
       { a: -0.62, r: 1.14, s: 1.0, rot: 0.3 },
       { a: -0.44, r: 1.25, s: 0.76, rot: -0.5 },
@@ -2618,7 +2710,7 @@ export class SceneManager {
       turntable.add(pebble);
     }
 
-    // Warm glowing stone miniature garden lantern
+    // Carved mossy basalt stone Japanese garden lantern
     const lanternAngle = 3.55;
     const lanternRadius = 1.2;
     const lx = Math.cos(lanternAngle) * lanternRadius;
@@ -2627,14 +2719,14 @@ export class SceneManager {
     lanternGroup.position.set(lx, 0, lz);
     lanternGroup.rotation.y = -lanternAngle + Math.PI / 2;
 
-    const lanternStoneMat = new THREE.MeshStandardMaterial({
-      color: 0xb7b1be,
+    const lanternStoneMat = makePbrMaterial('carvedVolcanicBasalt', {
+      color: 0xa6a1b0,
       roughness: 0.82,
       metalness: 0.05,
     });
-    const lanternCapMat = new THREE.MeshStandardMaterial({
-      color: 0x7e8d77,
-      roughness: 0.78,
+    const lanternCapMat = makePbrMaterial('cobblestonePark', {
+      color: 0x74886d,
+      roughness: 0.82,
       metalness: 0.04,
     });
     const lanternCoreMat = new THREE.MeshStandardMaterial({
@@ -2695,11 +2787,13 @@ export class SceneManager {
 
     turntable.add(lanternGroup);
 
-    // Cute miniature wooden fence posts along the rear meadow rim
-    const fenceWoodMat = new THREE.MeshStandardMaterial({
+    // Sculpted oak timber picket fence along the rear meadow rim
+    const fenceWoodMat = makePbrMaterial('agedOakPlanks', {
       color: 0xa46233,
-      roughness: 0.78,
+      roughness: 0.76,
       metalness: 0.04,
+      repeatX: 1,
+      repeatY: 2,
     });
     const fenceAngles = [4.28, 4.58, 4.88, 5.18];
     const fenceRadius = 1.34;
@@ -2729,6 +2823,7 @@ export class SceneManager {
       fencePosts.push(new THREE.Vector3(fx, 0, fz));
     }
 
+    const picketGeo = new THREE.BoxGeometry(0.024, 0.19, 0.012);
     for (let i = 0; i < fencePosts.length - 1; i++) {
       const a = fencePosts[i];
       const b = fencePosts[i + 1];
@@ -2737,12 +2832,22 @@ export class SceneManager {
       const midZ = (a.z + b.z) * 0.5;
       const yaw = Math.atan2(b.x - a.x, b.z - a.z);
 
-      for (const railY of [0.09, 0.175]) {
+      for (const railY of [0.085, 0.17]) {
         const rail = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.026, dist + 0.03), fenceWoodMat);
         rail.position.set(midX, railY, midZ);
         rail.rotation.y = yaw;
         rail.castShadow = true;
         turntable.add(rail);
+      }
+
+      for (const frac of [0.33, 0.67]) {
+        const px = THREE.MathUtils.lerp(a.x, b.x, frac);
+        const pz = THREE.MathUtils.lerp(a.z, b.z, frac);
+        const picket = new THREE.Mesh(picketGeo, fenceWoodMat);
+        picket.position.set(px, 0.1, pz);
+        picket.rotation.y = yaw + Math.PI / 2;
+        picket.castShadow = true;
+        turntable.add(picket);
       }
     }
 
@@ -2756,6 +2861,7 @@ export class SceneManager {
     for (let i = 0; i < tuftCount; i++) {
       const ta = (i / tuftCount) * Math.PI * 2 + 0.12;
       if (Math.abs(shortestAngleDiff(ta, lanternAngle)) < 0.3) continue;
+      if (Math.abs(shortestAngleDiff(ta, 2.82)) < 0.25) continue;
       if (ta > 4.2 && ta < 5.25) continue;
       const tr = 1.24 + (i % 3) * 0.07;
 
@@ -2887,6 +2993,43 @@ export class SceneManager {
       turntable.add(shroom);
     }
 
+    // Scenic distant floating garden islands with sculpted trees & park arch in background
+    const bgIsletSpecs: Array<{
+      x: number;
+      y: number;
+      z: number;
+      r: number;
+      tree: 'sakura' | 'park';
+      arch?: boolean;
+    }> = [
+      { x: -3.9, y: -0.75, z: -5.8, r: 1.45, tree: 'sakura', arch: true },
+      { x: 2.9, y: -0.55, z: -6.4, r: 1.35, tree: 'park' },
+    ];
+    for (const bg of bgIsletSpecs) {
+      const islet = new THREE.Group();
+      islet.position.set(bg.x, bg.y, bg.z);
+      const top = new THREE.Mesh(new THREE.CylinderGeometry(bg.r, bg.r * 0.85, 0.3, 18), grassMat);
+      top.position.y = -0.15;
+      islet.add(top);
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(bg.r * 0.85, bg.r * 1.1, 8), cliffLowerMat);
+      cone.rotation.x = Math.PI;
+      cone.position.y = -bg.r * 0.55 - 0.25;
+      islet.add(cone);
+
+      const bgTree = createRealisticTree(bg.tree, 0.55);
+      bgTree.position.set(-0.25, 0, -0.15);
+      islet.add(bgTree);
+
+      if (bg.arch) {
+        const bgArch = createSculptedArchway('park');
+        bgArch.scale.setScalar(0.32);
+        bgArch.position.set(0.35, 0, 0.25);
+        bgArch.rotation.y = 0.38;
+        islet.add(bgArch);
+      }
+      this.menuGroup.add(islet);
+    }
+
     const cloudMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       roughness: 0.88,
@@ -2961,23 +3104,57 @@ export class SceneManager {
   }
 
   private buildPodiumStage(snapshot: GameSnapshot): void {
-    const floorMat = new THREE.MeshStandardMaterial({
-      color: 0x5bd46e,
-      roughness: 0.8,
-      metalness: 0.04,
+    const floorMat = makePbrMaterial('reinforcedConcrete', {
+      color: 0x3b4256,
+      roughness: 0.74,
+      metalness: 0.08,
+      repeatX: 4,
+      repeatY: 4,
     });
     const stage = new THREE.Mesh(new THREE.CylinderGeometry(5.5, 5.8, 0.6, 36), floorMat);
     stage.position.y = -0.3;
     stage.receiveShadow = true;
     this.podiumGroup.add(stage);
 
-    const goldRingRim = new THREE.Mesh(
-      new THREE.TorusGeometry(5.6, 0.14, 10, 48),
-      new THREE.MeshStandardMaterial({ color: 0xffd23f, roughness: 0.24, metalness: 0.82 })
-    );
+    const goldRingRimMat = makePbrMaterial('brushedGoldMetal', {
+      color: 0xffd23f,
+      roughness: 0.22,
+      metalness: 0.86,
+    });
+    const goldRingRim = new THREE.Mesh(new THREE.TorusGeometry(5.6, 0.14, 10, 48), goldRingRimMat);
     goldRingRim.rotation.x = Math.PI / 2;
     goldRingRim.position.y = 0.02;
     this.podiumGroup.add(goldRingRim);
+
+    // Hollywood crimson velvet carpet runner + brushed-gold border trims
+    const velvetMat = makePbrMaterial('knitWoolFabric', {
+      color: 0xb91c1c,
+      roughness: 0.84,
+      metalness: 0.02,
+      sheen: 0.65,
+      repeatX: 2,
+      repeatY: 4,
+    });
+    const carpetRunner = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.024, 6.2), velvetMat);
+    carpetRunner.position.set(0, 0.012, 2.35);
+    carpetRunner.receiveShadow = true;
+    this.podiumGroup.add(carpetRunner);
+
+    const crossCarpet = new THREE.Mesh(new THREE.BoxGeometry(5.4, 0.022, 2.1), velvetMat);
+    crossCarpet.position.set(0, 0.011, 0);
+    crossCarpet.receiveShadow = true;
+    this.podiumGroup.add(crossCarpet);
+
+    for (const bx of [-1.18, 1.18]) {
+      const braid = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.028, 6.22), goldRingRimMat);
+      braid.position.set(bx, 0.015, 2.35);
+      this.podiumGroup.add(braid);
+    }
+
+    // Ornate Gala Victory Arch framing behind the champions
+    const victoryArch = createSculptedArchway('palace');
+    victoryArch.position.set(0, 0, -2.55);
+    this.podiumGroup.add(victoryArch);
 
     // Sweeping golden stage volumetric spotlight cones
     const spotConeGeo = new THREE.CylinderGeometry(0.16, 2.2, 13, 20, 1, true);
@@ -3058,10 +3235,47 @@ export class SceneManager {
       return Number(b.alive) - Number(a.alive);
     });
 
+    const concreteBaseMat = makePbrMaterial('reinforcedConcrete', {
+      color: 0x525d73,
+      roughness: 0.78,
+      metalness: 0.06,
+      repeatX: 2,
+      repeatY: 1,
+    });
     const stepConfigs = [
-      { x: 0, h: 1.55, color: 0xffd23f, trim: 0xfff3b0 },
-      { x: -1.9, h: 1.05, color: 0xc8d3e3, trim: 0xffffff },
-      { x: 1.9, h: 0.72, color: 0xe2955d, trim: 0xffd6b8 },
+      {
+        x: 0,
+        h: 1.55,
+        label: '1',
+        plaqueAccent: '#fff3b0',
+        plaqueBg: '#b45309',
+        plaqueFg: '#fef08a',
+        metalKey: 'brushedGoldMetal' as const,
+        metalHex: 0xffd23f,
+        trimHex: 0xfff3b0,
+      },
+      {
+        x: -1.9,
+        h: 1.05,
+        label: '2',
+        plaqueAccent: '#ffffff',
+        plaqueBg: '#334155',
+        plaqueFg: '#f8fafc',
+        metalKey: 'rivetedNavalSteel' as const,
+        metalHex: 0xd0dae6,
+        trimHex: 0xf8fafc,
+      },
+      {
+        x: 1.9,
+        h: 0.72,
+        label: '3',
+        plaqueAccent: '#ffdfb8',
+        plaqueBg: '#78350f',
+        plaqueFg: '#fed7aa',
+        metalKey: 'ceramicGlazeBrass' as const,
+        metalHex: 0xd98a4e,
+        trimHex: 0xffd6b8,
+      },
     ];
 
     const top3 = ranked.slice(0, 3);
@@ -3069,28 +3283,64 @@ export class SceneManager {
       const fighter = top3[i];
       const step = stepConfigs[i];
 
-      const pedMat = new THREE.MeshStandardMaterial({
-        color: step.color,
-        roughness: 0.42,
-        metalness: 0.16,
+      const pedMat = makePbrMaterial(step.metalKey, {
+        color: step.metalHex,
+        roughness: 0.28,
+        metalness: 0.76,
       });
-      const trimMat = new THREE.MeshStandardMaterial({
-        color: step.trim,
-        roughness: 0.35,
-        metalness: 0.25,
+      const trimMat = makePbrMaterial('brushedGoldMetal', {
+        color: step.trimHex,
+        roughness: 0.24,
+        metalness: 0.8,
       });
 
-      const ped = new THREE.Mesh(new THREE.BoxGeometry(1.55, step.h, 1.55), pedMat);
-      ped.position.set(step.x, step.h * 0.5, 0);
+      // Lower concrete stepped plinth
+      const plinthH = 0.2;
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(1.74, plinthH, 1.74), concreteBaseMat);
+      plinth.position.set(step.x, plinthH * 0.5, 0);
+      plinth.castShadow = true;
+      plinth.receiveShadow = true;
+      this.podiumGroup.add(plinth);
+
+      // Brushed metal main column
+      const colH = Math.max(0.4, step.h - plinthH);
+      const ped = new THREE.Mesh(new THREE.BoxGeometry(1.52, colH, 1.52), pedMat);
+      ped.position.set(step.x, plinthH + colH * 0.5, 0);
       ped.castShadow = true;
       ped.receiveShadow = true;
       this.podiumGroup.add(ped);
 
+      // Beveled double crown cap (exact top alignment with step.h)
       const cap = new THREE.Mesh(new THREE.BoxGeometry(1.68, 0.14, 1.68), trimMat);
       cap.position.set(step.x, step.h, 0);
       cap.castShadow = true;
       cap.receiveShadow = true;
       this.podiumGroup.add(cap);
+
+      // Engraved bronze/silver/gold rank number plaque on front face
+      const plaqueTex = this.createPodiumPlaqueTexture(
+        step.label,
+        step.plaqueAccent,
+        step.plaqueBg,
+        step.plaqueFg
+      );
+      const plaqueH = i === 2 ? 0.34 : 0.48;
+      const plaqueW = i === 2 ? 0.52 : 0.7;
+      const plaqueFrame = new THREE.Mesh(new THREE.BoxGeometry(plaqueW + 0.08, plaqueH + 0.06, 0.05), trimMat);
+      const plaqueY = plinthH + (step.h - 0.07 - plinthH) * 0.5;
+      plaqueFrame.position.set(step.x, plaqueY, 0.77);
+      this.podiumGroup.add(plaqueFrame);
+
+      const plaqueFace = new THREE.Mesh(
+        new THREE.PlaneGeometry(plaqueW, plaqueH),
+        new THREE.MeshStandardMaterial({
+          map: plaqueTex,
+          roughness: 0.34,
+          metalness: 0.25,
+        })
+      );
+      plaqueFace.position.set(step.x, plaqueY, 0.8);
+      this.podiumGroup.add(plaqueFace);
 
       const rig = this.animalFactory.createRig(
         `podium-${fighter.id}`,

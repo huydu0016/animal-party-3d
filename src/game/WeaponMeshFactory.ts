@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getPbrTextures, isSharedPbrTexture, makePbrMaterial } from './PbrAssetLibrary';
 import type {
   BallSnapshot,
   CandySnapshot,
@@ -553,7 +554,7 @@ function getWeaponTextureCache(): WeaponTextureCache {
   mysteryCtx.strokeStyle = '#ffe699';
   mysteryCtx.lineWidth = 4;
   mysteryCtx.strokeRect(28, 28, 200, 200);
-  mysteryCtx.font = '900 156px Fredoka, Nunito, system-ui, sans-serif';
+  mysteryCtx.font = '900 156px "Baloo 2", "Be Vietnam Pro", system-ui, sans-serif';
   mysteryCtx.textAlign = 'center';
   mysteryCtx.textBaseline = 'middle';
   mysteryCtx.lineJoin = 'round';
@@ -728,33 +729,38 @@ export function createWeaponModel(type: WeaponType): {
 
   switch (type) {
     case 'pan': {
-      const ironMat = new THREE.MeshPhysicalMaterial({
-        color: 0x252a34,
+      const ironMat = makePbrMaterial('rivetedNavalSteel', {
+        color: 0x2a303b,
         roughness: 0.44,
         roughnessMap: tex.panRoughnessMap,
-        bumpMap: tex.panBumpMap,
-        bumpScale: 0.018,
-        metalness: 0.72,
+        metalness: 0.76,
         clearcoat: 0.34,
         clearcoatRoughness: 0.28,
+        repeatX: 2,
+        repeatY: 2,
+        normalStrength: 0.75,
       });
-      const rimMat = new THREE.MeshStandardMaterial({
-        color: 0xb6c2d4,
-        roughness: 0.22,
-        metalness: 0.88,
+      const rimMat = makePbrMaterial('rivetedNavalSteel', {
+        color: 0xc2cedf,
+        roughness: 0.2,
+        metalness: 0.9,
+        normalStrength: 0.35,
       });
-      const brassMat = new THREE.MeshStandardMaterial({
-        color: 0xd9a441,
-        roughness: 0.26,
+      const brassMat = makePbrMaterial('ceramicGlazeBrass', {
+        color: 0xe0ac46,
+        roughness: 0.24,
         metalness: 0.86,
+        normalStrength: 0.5,
       });
-      const walnutMat = new THREE.MeshPhysicalMaterial({
-        map: tex.walnutMap,
-        color: 0xffffff,
-        roughness: 0.48,
+      const walnutMat = makePbrMaterial('agedOakPlanks', {
+        color: 0x734427,
+        roughness: 0.46,
         metalness: 0.04,
-        clearcoat: 0.28,
-        clearcoatRoughness: 0.3,
+        clearcoat: 0.3,
+        clearcoatRoughness: 0.28,
+        repeatX: 1,
+        repeatY: 2,
+        normalStrength: 0.65,
       });
 
       // Seasoned hammered cast-iron skillet dish via LatheGeometry
@@ -843,38 +849,38 @@ export function createWeaponModel(type: WeaponType): {
     }
 
     case 'bat': {
-      const woodMat = new THREE.MeshPhysicalMaterial({
-        map: tex.ashWoodMap,
-        bumpMap: tex.ashWoodBumpMap,
-        bumpScale: 0.008,
-        color: 0xffffff,
-        roughness: 0.36,
+      const woodMat = makePbrMaterial('agedOakPlanks', {
+        color: 0xe6be8a,
+        roughness: 0.34,
         metalness: 0.04,
-        clearcoat: 0.48,
-        clearcoatRoughness: 0.22,
+        clearcoat: 0.52,
+        clearcoatRoughness: 0.2,
+        repeatX: 1,
+        repeatY: 2,
+        normalStrength: 0.58,
       });
-      const tapeMat = new THREE.MeshStandardMaterial({
-        map: tex.gripTapeMap,
-        bumpMap: tex.gripTapeBumpMap,
-        bumpScale: 0.014,
-        color: 0xffffff,
-        roughness: 0.72,
+      const tapeMat = makePbrMaterial('stitchedLeather', {
+        color: 0xa61e34,
+        roughness: 0.66,
         metalness: 0.04,
+        repeatX: 2,
+        repeatY: 2,
+        normalStrength: 0.85,
       });
-      const goldMat = new THREE.MeshStandardMaterial({
+      const goldMat = makePbrMaterial('brushedGoldMetal', {
         color: 0xf4c44e,
         roughness: 0.22,
-        metalness: 0.88,
+        metalness: 0.9,
       });
-      const trimMat = new THREE.MeshStandardMaterial({
+      const trimMat = makePbrMaterial('stitchedLeather', {
         color: 0x7c1026,
         roughness: 0.52,
-        metalness: 0.12,
+        metalness: 0.1,
       });
-      const cupMat = new THREE.MeshStandardMaterial({
+      const cupMat = makePbrMaterial('brushedSciFiCarbon', {
         color: 0x2a201c,
-        roughness: 0.45,
-        metalness: 0.32,
+        roughness: 0.42,
+        metalness: 0.36,
       });
 
       // Pro sculpted lathe barrel silhouette with concave stamped end-cup
@@ -942,24 +948,27 @@ export function createWeaponModel(type: WeaponType): {
     }
 
     case 'bomb': {
-      bombBodyMat = new THREE.MeshPhysicalMaterial({
-        color: 0x1b212d,
-        roughness: 0.22,
-        metalness: 0.66,
+      bombBodyMat = makePbrMaterial('rivetedNavalSteel', {
+        color: 0x212836,
+        roughness: 0.24,
+        metalness: 0.7,
         clearcoat: 0.45,
         clearcoatRoughness: 0.18,
         emissive: 0x000000,
         emissiveIntensity: 0,
+        repeatX: 2,
+        repeatY: 1,
+        normalStrength: 0.72,
       });
-      const brassMat = new THREE.MeshStandardMaterial({
+      const brassMat = makePbrMaterial('brushedGoldMetal', {
         color: 0xf0ba4e,
         roughness: 0.24,
-        metalness: 0.84,
+        metalness: 0.86,
       });
-      const seamMat = new THREE.MeshStandardMaterial({
+      const seamMat = makePbrMaterial('rivetedNavalSteel', {
         color: 0x2c3446,
         roughness: 0.34,
-        metalness: 0.72,
+        metalness: 0.74,
       });
       const ropeMat = new THREE.MeshStandardMaterial({
         map: tex.ropeMap,
@@ -1094,37 +1103,41 @@ export function createWeaponModel(type: WeaponType): {
     case 'mallet': {
       const drumMat = new THREE.MeshPhysicalMaterial({
         map: tex.malletDrumMap,
+        normalMap: getPbrTextures('stitchedLeather').normalMap,
+        normalScale: new THREE.Vector2(0.35, 0.35),
         color: 0xffffff,
-        roughness: 0.38,
+        roughness: 0.36,
         metalness: 0.06,
-        clearcoat: 0.42,
-        clearcoatRoughness: 0.22,
+        clearcoat: 0.45,
+        clearcoatRoughness: 0.2,
       });
-      const brassMat = new THREE.MeshStandardMaterial({
-        color: 0xf4c44e,
+      const brassMat = makePbrMaterial('brushedGoldMetal', {
+        color: 0xf6c954,
         roughness: 0.18,
         metalness: 0.9,
       });
-      const creamMat = new THREE.MeshStandardMaterial({
+      const creamMat = makePbrMaterial('stitchedLeather', {
         color: 0xfff6e5,
-        roughness: 0.42,
+        roughness: 0.44,
         metalness: 0.04,
       });
-      const crimsonMat = new THREE.MeshPhysicalMaterial({
+      const crimsonMat = makePbrMaterial('stitchedLeather', {
         color: 0xe6294b,
-        roughness: 0.4,
+        roughness: 0.38,
         clearcoat: 0.35,
       });
-      const gripMat = new THREE.MeshPhysicalMaterial({
+      const gripMat = makePbrMaterial('stitchedLeather', {
         color: 0x2e7dff,
         roughness: 0.44,
         metalness: 0.08,
         clearcoat: 0.32,
+        repeatX: 1,
+        repeatY: 2,
       });
-      const rubberMat = new THREE.MeshStandardMaterial({
+      const rubberMat = makePbrMaterial('brushedSciFiCarbon', {
         color: 0x232836,
-        roughness: 0.85,
-        metalness: 0.05,
+        roughness: 0.82,
+        metalness: 0.08,
       });
 
       // Turned springy handle (ergonomic ribbed grip + flexible accordion shock neck)
@@ -1236,16 +1249,17 @@ export function createWeaponModel(type: WeaponType): {
         opacity: 0.88,
         side: THREE.DoubleSide,
       });
-      const starMat = new THREE.MeshStandardMaterial({
+      const starMat = makePbrMaterial('brushedGoldMetal', {
         color: 0xffe66d,
         emissive: 0xffb703,
-        emissiveIntensity: 0.72,
+        emissiveIntensity: 0.65,
         roughness: 0.18,
-        metalness: 0.45,
+        metalness: 0.6,
       });
-      const stickMat = new THREE.MeshStandardMaterial({
-        color: 0xfff8f0,
-        roughness: 0.35,
+      const stickMat = makePbrMaterial('agedOakPlanks', {
+        color: 0xfff6ec,
+        roughness: 0.36,
+        metalness: 0.02,
       });
 
       // Plump giant twisted power lollipop/candy medallion core
@@ -1309,36 +1323,41 @@ export function createWeaponModel(type: WeaponType): {
     }
 
     case 'freeze': {
-      const cryoShellMat = new THREE.MeshPhysicalMaterial({
+      const cryoShellMat = makePbrMaterial('brushedSciFiCarbon', {
         color: 0x5cc9ff,
         roughness: 0.24,
-        metalness: 0.18,
-        clearcoat: 0.65,
+        metalness: 0.24,
+        clearcoat: 0.68,
+        repeatX: 2,
+        repeatY: 1,
       });
-      const snowTrimMat = new THREE.MeshStandardMaterial({
+      const snowTrimMat = makePbrMaterial('frostedCandyTile', {
         color: 0xeef9ff,
-        roughness: 0.32,
+        roughness: 0.3,
         metalness: 0.1,
       });
-      const chromeMat = new THREE.MeshStandardMaterial({
+      const chromeMat = makePbrMaterial('rivetedNavalSteel', {
         color: 0xd8e4f0,
-        roughness: 0.16,
-        metalness: 0.92,
+        roughness: 0.18,
+        metalness: 0.9,
       });
-      const gripMat = new THREE.MeshStandardMaterial({
+      const gripMat = makePbrMaterial('stitchedLeather', {
         color: 0x1d3557,
-        roughness: 0.62,
+        roughness: 0.6,
         metalness: 0.1,
       });
-      const cryoCoreMat = new THREE.MeshPhysicalMaterial({
+      const cryoCoreMat = makePbrMaterial('glacialIceCrystal', {
         color: 0x7cf5ff,
         emissive: 0x00ccf5,
-        emissiveIntensity: 1.08,
+        emissiveIntensity: 1.04,
         roughness: 0.08,
         clearcoat: 1.0,
         transparent: true,
-        opacity: 0.9,
+        opacity: 0.88,
       });
+      const gaugeBrassMat = makePbrMaterial('brushedGoldMetal', { roughness: 0.24, metalness: 0.88 });
+      const gaugeFaceMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.32 });
+      const needleMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.4 });
 
       // Ergonomic grip
       const grip = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.22, 0.11), gripMat);
@@ -1392,15 +1411,31 @@ export function createWeaponModel(type: WeaponType): {
       const muzzleIceGlow = new THREE.Mesh(new THREE.TorusGeometry(0.062, 0.014, 8, 16), cryoCoreMat);
       muzzleIceGlow.position.set(0, 0.08, 0.59);
       group.add(muzzleIceGlow);
+
+      // Side brass pressure gauge dial with white meter face & crimson indicator needle
+      const gaugeRing = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.044, 0.028, 16), gaugeBrassMat);
+      gaugeRing.rotation.z = Math.PI / 2;
+      gaugeRing.position.set(0.095, 0.09, 0.12);
+      group.add(gaugeRing);
+
+      const gaugeFace = new THREE.Mesh(new THREE.CircleGeometry(0.036, 14), gaugeFaceMat);
+      gaugeFace.rotation.y = Math.PI / 2;
+      gaugeFace.position.set(0.111, 0.09, 0.12);
+      group.add(gaugeFace);
+
+      const gaugeNeedle = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.028, 0.008), needleMat);
+      gaugeNeedle.position.set(0.114, 0.096, 0.124);
+      gaugeNeedle.rotation.x = 0.65;
+      group.add(gaugeNeedle);
       break;
     }
 
     case 'taser': {
-      const yellowMat = new THREE.MeshPhysicalMaterial({
+      const yellowMat = makePbrMaterial('brushedSciFiCarbon', {
         color: 0xffc300,
         roughness: 0.34,
-        metalness: 0.08,
-        clearcoat: 0.42,
+        metalness: 0.16,
+        clearcoat: 0.44,
       });
       const hazardMat = new THREE.MeshStandardMaterial({
         map: tex.taserHazardMap,
@@ -1408,15 +1443,22 @@ export function createWeaponModel(type: WeaponType): {
         roughness: 0.46,
         metalness: 0.1,
       });
-      const charcoalMat = new THREE.MeshStandardMaterial({
+      const charcoalMat = makePbrMaterial('stitchedLeather', {
         color: 0x20242e,
-        roughness: 0.52,
-        metalness: 0.34,
+        roughness: 0.56,
+        metalness: 0.18,
+        repeatX: 2,
+        repeatY: 2,
       });
-      const chromeMat = new THREE.MeshStandardMaterial({
+      const chromeMat = makePbrMaterial('rivetedNavalSteel', {
         color: 0xdbe4ee,
         roughness: 0.16,
         metalness: 0.92,
+      });
+      const copperMat = makePbrMaterial('ceramicGlazeBrass', {
+        color: 0xd97736,
+        roughness: 0.22,
+        metalness: 0.88,
       });
       const arcMat = new THREE.MeshStandardMaterial({
         color: 0x7af5ff,
@@ -1425,12 +1467,21 @@ export function createWeaponModel(type: WeaponType): {
         roughness: 0.14,
       });
 
-      // Tactical handle
+      // Tactical ribbed handle
       const grip = new THREE.Mesh(new THREE.BoxGeometry(0.082, 0.21, 0.11), charcoalMat);
       grip.position.set(0, -0.065, 0.0);
       grip.rotation.x = -0.22;
       grip.castShadow = true;
       group.add(grip);
+
+      const gripRibGeo = new THREE.BoxGeometry(0.092, 0.016, 0.118);
+      for (let r = 0; r < 4; r++) {
+        const rib = new THREE.Mesh(gripRibGeo, charcoalMat);
+        const ry = -0.13 + r * 0.042;
+        rib.position.set(0, ry, -ry * 0.22);
+        rib.rotation.x = -0.22;
+        group.add(rib);
+      }
 
       // Rugged stunner frame + hazard warning top plate
       const frame = new THREE.Mesh(new THREE.BoxGeometry(0.145, 0.145, 0.34), yellowMat);
@@ -1447,12 +1498,18 @@ export function createWeaponModel(type: WeaponType): {
       frontBlock.castShadow = true;
       group.add(frontBlock);
 
-      // Twin chrome electrode prongs + glowing electric blue arc coil
+      // Twin chrome electrode prongs + copper induction coils + glowing electric blue arc
       for (const side of [-1, 1]) {
         const prong = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.018, 0.17, 10), chromeMat);
         prong.rotation.x = Math.PI / 2;
         prong.position.set(side * 0.046, 0.082, 0.48);
         group.add(prong);
+
+        for (let c = 0; c < 3; c++) {
+          const coil = new THREE.Mesh(new THREE.TorusGeometry(0.022, 0.0065, 6, 12), copperMat);
+          coil.position.set(side * 0.046, 0.082, 0.415 + c * 0.022);
+          group.add(coil);
+        }
 
         const tip = new THREE.Mesh(new THREE.SphereGeometry(0.02, 8, 8), arcMat);
         tip.position.set(side * 0.046, 0.082, 0.565);
@@ -1472,23 +1529,24 @@ export function createWeaponModel(type: WeaponType): {
     }
 
     case 'plunger': {
-      const woodMat = new THREE.MeshPhysicalMaterial({
-        map: tex.walnutMap,
+      const woodMat = makePbrMaterial('agedOakPlanks', {
         color: 0xd99b66,
         roughness: 0.42,
         metalness: 0.04,
         clearcoat: 0.38,
+        repeatX: 1,
+        repeatY: 2,
       });
-      const brassMat = new THREE.MeshStandardMaterial({
+      const brassMat = makePbrMaterial('brushedGoldMetal', {
         color: 0xe6b64c,
-        roughness: 0.26,
-        metalness: 0.85,
+        roughness: 0.24,
+        metalness: 0.86,
       });
       const rubberMat = new THREE.MeshPhysicalMaterial({
         color: 0xe6294b,
-        roughness: 0.32,
+        roughness: 0.3,
         metalness: 0.04,
-        clearcoat: 0.65,
+        clearcoat: 0.7,
       });
       const stringMat = new THREE.MeshStandardMaterial({
         color: 0xfff3d6,
@@ -1546,23 +1604,34 @@ export function createWeaponModel(type: WeaponType): {
       suctionCup.position.set(0, 0.115, 0.54);
       suctionCup.castShadow = true;
       group.add(suctionCup);
+
+      // Ribbed rubber compression rings on suction cup exterior
+      for (const [rz, rr] of [
+        [0.57, 0.068],
+        [0.615, 0.102],
+      ]) {
+        const rib = new THREE.Mesh(new THREE.TorusGeometry(rr, 0.011, 8, 22), rubberMat);
+        rib.position.set(0, 0.115, rz);
+        group.add(rib);
+      }
       break;
     }
 
     case 'banana': {
       const yellowMat = new THREE.MeshPhysicalMaterial({
         color: 0xffe135,
-        roughness: 0.28,
+        roughness: 0.26,
         metalness: 0.04,
-        clearcoat: 0.55,
+        clearcoat: 0.65,
+        sheen: 0.25,
       });
       const innerMat = new THREE.MeshStandardMaterial({
         color: 0xfff5bd,
         roughness: 0.68,
       });
-      const tipMat = new THREE.MeshStandardMaterial({
-        color: 0x4a2e16,
-        roughness: 0.8,
+      const tipMat = makePbrMaterial('agedOakPlanks', {
+        color: 0x5c3a1e,
+        roughness: 0.84,
       });
 
       // Curved glossy cartoon banana arc
@@ -1604,29 +1673,32 @@ export function createWeaponModel(type: WeaponType): {
     }
 
     case 'nunchucks': {
-      const batonWoodMat = new THREE.MeshPhysicalMaterial({
-        map: tex.ashWoodMap,
-        bumpMap: tex.ashWoodBumpMap,
-        bumpScale: 0.009,
-        color: 0xf4c27a,
+      const batonWoodMat = makePbrMaterial('agedOakPlanks', {
+        color: 0xeeb86e,
         roughness: 0.34,
         metalness: 0.05,
-        clearcoat: 0.5,
+        clearcoat: 0.52,
+        repeatX: 1,
+        repeatY: 2,
       });
-      const gripWrapMat = new THREE.MeshStandardMaterial({
-        map: tex.gripTapeMap,
-        bumpMap: tex.gripTapeBumpMap,
-        bumpScale: 0.012,
-        color: 0xc92a2a,
-        roughness: 0.68,
+      const gripWrapMat = makePbrMaterial('stitchedLeather', {
+        color: 0xb82222,
+        roughness: 0.62,
         metalness: 0.05,
+        repeatX: 2,
+        repeatY: 2,
       });
-      const chainSteelMat = new THREE.MeshStandardMaterial({
+      const chainSteelMat = makePbrMaterial('rivetedNavalSteel', {
         color: 0xd0dae6,
         roughness: 0.24,
         metalness: 0.88,
       });
-      const accentRingMat = new THREE.MeshStandardMaterial({
+      const brassCollarMat = makePbrMaterial('brushedGoldMetal', {
+        color: 0xf4c44e,
+        roughness: 0.22,
+        metalness: 0.9,
+      });
+      const accentRingMat = makePbrMaterial('stitchedLeather', {
         color: 0xd62828,
         roughness: 0.42,
         metalness: 0.15,
@@ -1644,11 +1716,11 @@ export function createWeaponModel(type: WeaponType): {
       nearWrap.position.set(0, 0.02, -0.02);
       group.add(nearWrap);
 
-      const nearCap = new THREE.Mesh(new THREE.SphereGeometry(0.042, 12, 10), chainSteelMat);
+      const nearCap = new THREE.Mesh(new THREE.SphereGeometry(0.042, 12, 10), brassCollarMat);
       nearCap.position.set(0, 0.02, -0.15);
       group.add(nearCap);
 
-      const nearCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.048, 0.042, 16), chainSteelMat);
+      const nearCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.048, 0.042, 16), brassCollarMat);
       nearCollar.rotation.x = Math.PI / 2;
       nearCollar.position.set(0, 0.02, 0.27);
       group.add(nearCollar);
@@ -1674,7 +1746,7 @@ export function createWeaponModel(type: WeaponType): {
       outerGroup.position.set(0.11, 0.01, 0.48);
       outerGroup.rotation.set(0.58, -0.32, -0.44);
 
-      const outerCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.046, 0.04, 16), chainSteelMat);
+      const outerCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.046, 0.04, 16), brassCollarMat);
       outerCollar.rotation.x = Math.PI / 2;
       outerCollar.position.z = 0.02;
       outerGroup.add(outerCollar);
@@ -1690,7 +1762,7 @@ export function createWeaponModel(type: WeaponType): {
       outerStripe.position.z = 0.37;
       outerGroup.add(outerStripe);
 
-      const outerCap = new THREE.Mesh(new THREE.SphereGeometry(0.046, 12, 10), chainSteelMat);
+      const outerCap = new THREE.Mesh(new THREE.SphereGeometry(0.046, 12, 10), brassCollarMat);
       outerCap.position.z = 0.44;
       outerGroup.add(outerCap);
 
@@ -1699,43 +1771,54 @@ export function createWeaponModel(type: WeaponType): {
     }
 
     case 'shovel': {
-      const ashMat = new THREE.MeshPhysicalMaterial({
-        map: tex.ashWoodMap,
-        bumpMap: tex.ashWoodBumpMap,
-        bumpScale: 0.008,
-        color: 0xffffff,
+      const ashMat = makePbrMaterial('agedOakPlanks', {
+        color: 0xd9a773,
         roughness: 0.42,
         metalness: 0.04,
-        clearcoat: 0.25,
+        clearcoat: 0.28,
+        repeatX: 1,
+        repeatY: 3,
       });
-      const spadeSteelMat = new THREE.MeshStandardMaterial({
-        color: 0xb7c2ce,
-        roughness: 0.32,
-        metalness: 0.78,
-        bumpMap: tex.panBumpMap,
-        bumpScale: 0.006,
+      const spadeSteelMat = makePbrMaterial('rivetedNavalSteel', {
+        color: 0xc8d2de,
+        roughness: 0.28,
+        metalness: 0.82,
+        repeatX: 2,
+        repeatY: 2,
+        normalStrength: 0.65,
       });
-      const handlePlasticMat = new THREE.MeshStandardMaterial({
+      const handlePlasticMat = makePbrMaterial('stitchedLeather', {
         color: 0xd9480f,
         roughness: 0.48,
         metalness: 0.08,
       });
-      const rivetMat = new THREE.MeshStandardMaterial({
+      const rivetMat = makePbrMaterial('rivetedNavalSteel', {
         color: 0x3b4252,
         roughness: 0.35,
         metalness: 0.8,
       });
 
-      // T-handle D-grip at butt (-Z)
-      const tCross = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.24, 14), handlePlasticMat);
-      tCross.rotation.z = Math.PI / 2;
-      tCross.position.set(0, 0.02, -0.26);
-      tCross.castShadow = true;
-      group.add(tCross);
+      // Ergonomic D-grip handle at butt (-Z)
+      const dCross = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.2, 14), handlePlasticMat);
+      dCross.rotation.z = Math.PI / 2;
+      dCross.position.set(0, 0.02, -0.355);
+      dCross.castShadow = true;
+      group.add(dCross);
+
+      const dYoke = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.036, 0.036), rivetMat);
+      dYoke.position.set(0, 0.02, -0.235);
+      group.add(dYoke);
+
+      for (const side of [-1, 1]) {
+        const dArm = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.022, 0.13, 10), handlePlasticMat);
+        dArm.rotation.x = Math.PI / 2;
+        dArm.position.set(side * 0.095, 0.02, -0.295);
+        group.add(dArm);
+      }
 
       const tCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.04, 0.06, 14), rivetMat);
       tCollar.rotation.x = Math.PI / 2;
-      tCollar.position.set(0, 0.02, -0.22);
+      tCollar.position.set(0, 0.02, -0.21);
       group.add(tCollar);
 
       // Sturdy straight hardwood shaft through hand grip (0,0,0) forward
@@ -1799,22 +1882,23 @@ export function createWeaponModel(type: WeaponType): {
     }
 
     case 'sticky_bomb': {
-      const rubberMat = new THREE.MeshStandardMaterial({
-        color: 0x1e222b,
+      const rubberMat = makePbrMaterial('brushedSciFiCarbon', {
+        color: 0x202530,
         roughness: 0.68,
-        metalness: 0.12,
+        metalness: 0.14,
+        normalStrength: 0.65,
       });
-      const suctionMat = new THREE.MeshStandardMaterial({
+      const suctionMat = makePbrMaterial('brushedSciFiCarbon', {
         color: 0x3b4252,
         roughness: 0.72,
-        metalness: 0.06,
+        metalness: 0.08,
       });
       const hazardMat = new THREE.MeshStandardMaterial({
         map: tex.taserHazardMap,
         roughness: 0.42,
         metalness: 0.18,
       });
-      const metalBoltMat = new THREE.MeshStandardMaterial({
+      const metalBoltMat = makePbrMaterial('rivetedNavalSteel', {
         color: 0xb0bac8,
         roughness: 0.28,
         metalness: 0.85,
@@ -1872,21 +1956,21 @@ export function createWeaponModel(type: WeaponType): {
     }
 
     case 'leaf_blower': {
-      const yellowShellMat = new THREE.MeshPhysicalMaterial({
+      const yellowShellMat = makePbrMaterial('brushedSciFiCarbon', {
         color: 0xffc300,
-        roughness: 0.28,
-        metalness: 0.08,
+        roughness: 0.3,
+        metalness: 0.16,
         clearcoat: 0.55,
       });
-      const darkHousingMat = new THREE.MeshStandardMaterial({
+      const darkHousingMat = makePbrMaterial('brushedSciFiCarbon', {
         color: 0x22262f,
-        roughness: 0.56,
-        metalness: 0.18,
+        roughness: 0.54,
+        metalness: 0.22,
       });
-      const chromeTrimMat = new THREE.MeshStandardMaterial({
+      const chromeTrimMat = makePbrMaterial('rivetedNavalSteel', {
         color: 0xd0d7e2,
-        roughness: 0.26,
-        metalness: 0.82,
+        roughness: 0.24,
+        metalness: 0.86,
       });
       const chargeMat = new THREE.MeshStandardMaterial({
         color: 0x38e54d,
@@ -1919,7 +2003,9 @@ export function createWeaponModel(type: WeaponType): {
       rearDome.castShadow = true;
       group.add(rearDome);
 
-      // Dark circular side intake grille & chrome turbine hub
+      // Dark circular side intake grille & visible multi-blade chrome turbine intake fan + shell bolts
+      const bladeGeo = new THREE.BoxGeometry(0.012, 0.095, 0.03);
+      const boltGeo = new THREE.SphereGeometry(0.014, 6, 6);
       for (const side of [-1, 1]) {
         const grilleRim = new THREE.Mesh(new THREE.TorusGeometry(0.125, 0.015, 8, 20), darkHousingMat);
         grilleRim.rotation.y = Math.PI / 2;
@@ -1928,13 +2014,31 @@ export function createWeaponModel(type: WeaponType): {
 
         const intakePlate = new THREE.Mesh(new THREE.CylinderGeometry(0.118, 0.118, 0.018, 18), darkHousingMat);
         intakePlate.rotation.z = Math.PI / 2;
-        intakePlate.position.set(side * 0.082, 0.09, 0.14);
+        intakePlate.position.set(side * 0.072, 0.09, 0.14);
         group.add(intakePlate);
 
-        const fanHub = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.024, 12), chromeTrimMat);
+        const fanGroup = new THREE.Group();
+        fanGroup.name = side < 0 ? 'turbineFanL' : 'turbineFanR';
+        fanGroup.position.set(side * 0.086, 0.09, 0.14);
+        const fanHub = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.024, 12), chromeTrimMat);
         fanHub.rotation.z = Math.PI / 2;
-        fanHub.position.set(side * 0.088, 0.09, 0.14);
-        group.add(fanHub);
+        fanGroup.add(fanHub);
+        for (let b = 0; b < 6; b++) {
+          const ang = (b / 6) * Math.PI * 2;
+          const blade = new THREE.Mesh(bladeGeo, chromeTrimMat);
+          blade.position.set(0, Math.cos(ang) * 0.062, Math.sin(ang) * 0.062);
+          blade.rotation.x = ang;
+          blade.rotation.y = 0.42;
+          fanGroup.add(blade);
+        }
+        group.add(fanGroup);
+
+        for (let h = 0; h < 6; h++) {
+          const ha = (h / 6) * Math.PI * 2 + 0.25;
+          const bolt = new THREE.Mesh(boltGeo, chromeTrimMat);
+          bolt.position.set(side * 0.092, 0.09 + Math.cos(ha) * 0.142, 0.14 + Math.sin(ha) * 0.142);
+          group.add(bolt);
+        }
       }
 
       // Rear green-lit battery pack
@@ -2271,6 +2375,13 @@ export class WeaponMeshFactory {
         0.35 + blink * 0.65;
     }
 
+    if (snapshot.type === 'leaf_blower') {
+      const fanL = visual.bodyGroup.getObjectByName('turbineFanL');
+      const fanR = visual.bodyGroup.getObjectByName('turbineFanR');
+      if (fanL) fanL.rotation.x = time * 14;
+      if (fanR) fanR.rotation.x = -time * 14;
+    }
+
     if (snapshot.type === 'candy') {
       if (visual.candyGlowMat) {
         visual.candyGlowMat.emissiveIntensity = 0.42 + Math.sin(time * 5.2) * 0.24;
@@ -2348,10 +2459,10 @@ export function createProjectileVisual(p: ProjectileSnapshot): ProjectileVisual 
 
   switch (p.kind) {
     case 'freeze_bolt': {
-      const iceMat = new THREE.MeshPhysicalMaterial({
+      const iceMat = makePbrMaterial('glacialIceCrystal', {
         color: 0x72efdd,
         emissive: 0x00b4d8,
-        emissiveIntensity: 0.95,
+        emissiveIntensity: 0.92,
         roughness: 0.1,
         clearcoat: 1.0,
         transparent: true,
@@ -2386,20 +2497,21 @@ export function createProjectileVisual(p: ProjectileSnapshot): ProjectileVisual 
     }
 
     case 'plunger_dart': {
-      const woodMat = new THREE.MeshStandardMaterial({
-        map: tex.walnutMap,
+      const woodMat = makePbrMaterial('agedOakPlanks', {
         color: 0xd99b66,
         roughness: 0.45,
+        repeatX: 1,
+        repeatY: 2,
       });
       const rubberMat = new THREE.MeshPhysicalMaterial({
         color: 0xe6294b,
-        roughness: 0.32,
-        clearcoat: 0.68,
+        roughness: 0.3,
+        clearcoat: 0.7,
       });
-      const brassMat = new THREE.MeshStandardMaterial({
+      const brassMat = makePbrMaterial('brushedGoldMetal', {
         color: 0xe6b64c,
-        roughness: 0.28,
-        metalness: 0.82,
+        roughness: 0.26,
+        metalness: 0.85,
       });
 
       const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.46, 10), woodMat);
@@ -2427,6 +2539,15 @@ export function createProjectileVisual(p: ProjectileSnapshot): ProjectileVisual 
       cup.position.z = 0.16;
       cup.castShadow = true;
       bodyGroup.add(cup);
+
+      for (const [rz, rr] of [
+        [0.19, 0.07],
+        [0.24, 0.108],
+      ]) {
+        const rib = new THREE.Mesh(new THREE.TorusGeometry(rr, 0.011, 8, 20), rubberMat);
+        rib.position.z = rz;
+        bodyGroup.add(rib);
+      }
       break;
     }
 
@@ -2529,16 +2650,16 @@ export function createProjectileVisual(p: ProjectileSnapshot): ProjectileVisual 
     }
 
     case 'cannonball': {
-      const ironMat = new THREE.MeshPhysicalMaterial({
-        color: 0x202530,
-        roughness: 0.34,
-        metalness: 0.78,
-        clearcoat: 0.32,
-      });
-      const seamMat = new THREE.MeshStandardMaterial({
-        color: 0x3b4252,
-        roughness: 0.36,
+      const ironMat = makePbrMaterial('rivetedNavalSteel', {
+        color: 0x242a36,
+        roughness: 0.32,
         metalness: 0.82,
+        clearcoat: 0.34,
+      });
+      const seamMat = makePbrMaterial('brushedGoldMetal', {
+        color: 0xd9a441,
+        roughness: 0.3,
+        metalness: 0.84,
       });
       const emberCoreMat = new THREE.MeshBasicMaterial({ color: 0xfff3b0 });
       const emberTailMat = new THREE.MeshBasicMaterial({
@@ -2579,12 +2700,12 @@ export function createProjectileVisual(p: ProjectileSnapshot): ProjectileVisual 
     }
 
     case 'sticky_bomb': {
-      const rubberMat = new THREE.MeshStandardMaterial({
-        color: 0x1b1f29,
+      const rubberMat = makePbrMaterial('brushedSciFiCarbon', {
+        color: 0x1e232e,
         roughness: 0.68,
-        metalness: 0.12,
+        metalness: 0.14,
       });
-      const suctionMat = new THREE.MeshStandardMaterial({
+      const suctionMat = makePbrMaterial('brushedSciFiCarbon', {
         color: 0x353c4a,
         roughness: 0.72,
         metalness: 0.08,
@@ -2594,7 +2715,7 @@ export function createProjectileVisual(p: ProjectileSnapshot): ProjectileVisual 
         roughness: 0.42,
         metalness: 0.16,
       });
-      const rimMetalMat = new THREE.MeshStandardMaterial({
+      const rimMetalMat = makePbrMaterial('rivetedNavalSteel', {
         color: 0xb8c2cf,
         roughness: 0.28,
         metalness: 0.85,
@@ -2647,9 +2768,9 @@ export function createProjectileVisual(p: ProjectileSnapshot): ProjectileVisual 
     }
 
     case 'slippery_fish': {
-      const fishBodyMat = new THREE.MeshPhysicalMaterial({
+      const fishBodyMat = makePbrMaterial('glacialIceCrystal', {
         color: 0x38bdf8,
-        roughness: 0.14,
+        roughness: 0.16,
         metalness: 0.42,
         clearcoat: 1.0,
         clearcoatRoughness: 0.1,
@@ -2732,13 +2853,13 @@ export function createProjectileVisual(p: ProjectileSnapshot): ProjectileVisual 
     }
 
     case 'mini_bomb': {
-      const ironMat = new THREE.MeshPhysicalMaterial({
-        color: 0x1e242e,
+      const ironMat = makePbrMaterial('rivetedNavalSteel', {
+        color: 0x202632,
         roughness: 0.28,
-        metalness: 0.8,
-        clearcoat: 0.3,
+        metalness: 0.82,
+        clearcoat: 0.32,
       });
-      const brassMat = new THREE.MeshStandardMaterial({
+      const brassMat = makePbrMaterial('brushedGoldMetal', {
         color: 0xd4a448,
         roughness: 0.26,
         metalness: 0.84,
@@ -2792,7 +2913,7 @@ export function createProjectileVisual(p: ProjectileSnapshot): ProjectileVisual 
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       });
-      const orbRingMat = new THREE.MeshStandardMaterial({
+      const orbRingMat = makePbrMaterial('brushedSciFiCarbon', {
         color: 0x7df9ff,
         emissive: 0x22d3ee,
         emissiveIntensity: 0.95,
@@ -2824,10 +2945,10 @@ export function createProjectileVisual(p: ProjectileSnapshot): ProjectileVisual 
         metalness: 0.04,
         clearcoat: 0.85,
       });
-      const goldBandMat = new THREE.MeshStandardMaterial({
+      const goldBandMat = makePbrMaterial('brushedGoldMetal', {
         color: 0xffc300,
         roughness: 0.22,
-        metalness: 0.72,
+        metalness: 0.78,
       });
       const sparkMat = new THREE.MeshStandardMaterial({
         color: 0xffea70,
@@ -2991,19 +3112,24 @@ export function createSoccerBallVisual(
   let ballMesh: THREE.Mesh;
   if (kind === 'puck') {
     const height = Math.max(0.42, radius * 0.52);
-    const rubberSideMat = new THREE.MeshStandardMaterial({
-      color: 0x161a22,
-      roughness: 0.55,
-      metalness: 0.15,
+    const rubberSideMat = makePbrMaterial('brushedSciFiCarbon', {
+      color: 0x181c24,
+      roughness: 0.58,
+      metalness: 0.16,
+      repeatX: 3,
+      repeatY: 1,
     });
+    const puckPbr = getPbrTextures('brushedSciFiCarbon');
     const puckTopMat = new THREE.MeshPhysicalMaterial({
       map: tex.puckMap,
+      normalMap: puckPbr.normalMap,
+      normalScale: new THREE.Vector2(0.35, 0.35),
       roughness: 0.26,
-      metalness: 0.12,
+      metalness: 0.14,
       clearcoat: 0.55,
     });
     ballMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(radius, radius, height, 32),
+      new THREE.CylinderGeometry(radius, radius * 0.98, height, 32),
       [rubberSideMat, puckTopMat, puckTopMat]
     );
     ballMesh.castShadow = true;
@@ -3011,12 +3137,12 @@ export function createSoccerBallVisual(
     ballMesh.position.set(0, height * 0.5, 0);
 
     // Metallic bevel rim rings + ice-blue arena side stripe
-    const rimMat = new THREE.MeshStandardMaterial({
+    const rimMat = makePbrMaterial('brushedGoldMetal', {
       color: 0x38bdf8,
       emissive: 0x0284c7,
-      emissiveIntensity: 0.35,
-      roughness: 0.28,
-      metalness: 0.5,
+      emissiveIntensity: 0.38,
+      roughness: 0.26,
+      metalness: 0.56,
     });
     const topRim = new THREE.Mesh(
       new THREE.TorusGeometry(radius * 0.99, Math.max(0.035, radius * 0.04), 8, 32),
@@ -3033,14 +3159,17 @@ export function createSoccerBallVisual(
     ballMesh.add(sideBand);
     root.add(ballMesh);
   } else {
+    const leatherPbr = getPbrTextures('stitchedLeather', 2, 2);
     const ballMat = new THREE.MeshPhysicalMaterial({
       map: tex.soccerBallMap,
+      normalMap: leatherPbr.normalMap,
+      normalScale: new THREE.Vector2(0.55, 0.55),
       bumpMap: tex.soccerBallBumpMap,
-      bumpScale: 0.016,
+      bumpScale: 0.014,
       color: 0xffffff,
-      roughness: 0.34,
+      roughness: 0.36,
       metalness: 0.04,
-      clearcoat: 0.45,
+      clearcoat: 0.48,
       clearcoatRoughness: 0.22,
     });
     ballMesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 32, 24), ballMat);
@@ -3126,31 +3255,43 @@ export function createCandyVisual(candy: CandySnapshot): CandyVisual {
   let topper: THREE.Object3D | null = null;
 
   if (candy.kind === 'golden_cake') {
-    const cakeMat = new THREE.MeshStandardMaterial({
+    const frostingPbr = getPbrTextures('frostedCandyTile', 2, 1);
+    const cakeMat = new THREE.MeshPhysicalMaterial({
       map: tex.cakeFrostingMap,
-      roughness: 0.42,
-      metalness: 0.06,
+      normalMap: frostingPbr.normalMap,
+      normalScale: new THREE.Vector2(0.42, 0.42),
+      roughness: 0.38,
+      metalness: 0.05,
+      clearcoat: 0.38,
     });
-    const goldGlazeMat = new THREE.MeshPhysicalMaterial({
+    const goldGlazeMat = makePbrMaterial('brushedGoldMetal', {
       color: 0xffd45e,
       emissive: 0xd97706,
-      emissiveIntensity: 0.44,
-      roughness: 0.14,
-      metalness: 0.52,
+      emissiveIntensity: 0.4,
+      roughness: 0.16,
+      metalness: 0.62,
       clearcoat: 1.0,
     });
-    const creamMat = new THREE.MeshStandardMaterial({
+    const creamMat = new THREE.MeshPhysicalMaterial({
       color: 0xfffbeb,
-      roughness: 0.55,
+      roughness: 0.48,
       metalness: 0.02,
+      clearcoat: 0.25,
     });
-    const starMat = new THREE.MeshStandardMaterial({
+    const starMat = makePbrMaterial('brushedGoldMetal', {
       color: 0xffe066,
       emissive: 0xf59e0b,
       emissiveIntensity: 0.52,
       roughness: 0.2,
-      metalness: 0.75,
+      metalness: 0.8,
     });
+    const berryMat = new THREE.MeshPhysicalMaterial({
+      color: 0xe11d48,
+      roughness: 0.22,
+      clearcoat: 0.85,
+    });
+    const berryLeafMat = new THREE.MeshStandardMaterial({ color: 0x22c55e, roughness: 0.6 });
+    const sprinkleColors = [0xff4d6d, 0x38bdf8, 0xfacc15, 0xa855f7];
 
     const platter = new THREE.Mesh(new THREE.CylinderGeometry(0.66, 0.6, 0.06, 24), goldGlazeMat);
     platter.position.y = 0.03;
@@ -3186,6 +3327,36 @@ export function createCandyVisual(candy: CandySnapshot): CandyVisual {
       dot2.scale.setScalar(0.8);
       dot2.position.set(Math.cos(a) * 0.36, 0.74, Math.sin(a) * 0.36);
       bodyGroup.add(dot2);
+    }
+
+    // Glazed strawberry berries & festive sugar sprinkles on cake crown
+    const berryGeo = new THREE.SphereGeometry(0.052, 10, 8);
+    const leafGeo = new THREE.ConeGeometry(0.036, 0.02, 5);
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + 0.25;
+      const bx = Math.cos(a) * 0.26;
+      const bz = Math.sin(a) * 0.26;
+      const berry = new THREE.Mesh(berryGeo, berryMat);
+      berry.scale.set(1, 1.15, 1);
+      berry.position.set(bx, 0.77, bz);
+      bodyGroup.add(berry);
+
+      const leaf = new THREE.Mesh(leafGeo, berryLeafMat);
+      leaf.position.set(bx, 0.825, bz);
+      leaf.rotation.x = Math.PI;
+      bodyGroup.add(leaf);
+    }
+    const sprinkleGeo = new THREE.CapsuleGeometry(0.014, 0.04, 4, 6);
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2 + 0.1;
+      const sMat = new THREE.MeshStandardMaterial({
+        color: sprinkleColors[i % sprinkleColors.length],
+        roughness: 0.35,
+      });
+      const spr = new THREE.Mesh(sprinkleGeo, sMat);
+      spr.position.set(Math.cos(a) * 0.48, 0.44, Math.sin(a) * 0.48);
+      spr.rotation.set(0.8, a, 0.5);
+      bodyGroup.add(spr);
     }
 
     const starGroup = new THREE.Group();
@@ -3368,13 +3539,18 @@ export function createCrateVisual(crate: CrateSnapshot): CrateVisual {
 
   const isMystery = crate.kind === 'mystery';
   const baseColor = new THREE.Color(0xffffff);
-  const bodyMat = new THREE.MeshStandardMaterial({
+  const crateOakPbr = getPbrTextures('agedOakPlanks');
+  const crateCarbonPbr = getPbrTextures('brushedSciFiCarbon');
+  const bodyMat = new THREE.MeshPhysicalMaterial({
     map: isMystery ? tex.mysteryCrateMap : tex.woodCrateMap,
+    normalMap: isMystery ? crateCarbonPbr.normalMap : crateOakPbr.normalMap,
+    normalScale: new THREE.Vector2(isMystery ? 0.35 : 0.65, isMystery ? 0.35 : 0.65),
     bumpMap: isMystery ? null : tex.woodCrateBumpMap,
-    bumpScale: isMystery ? 0 : 0.015,
+    bumpScale: isMystery ? 0 : 0.012,
     color: 0xffffff,
-    roughness: isMystery ? 0.35 : 0.72,
-    metalness: isMystery ? 0.25 : 0.05,
+    roughness: isMystery ? 0.32 : 0.72,
+    metalness: isMystery ? 0.28 : 0.05,
+    clearcoat: isMystery ? 0.55 : 0.12,
     emissive: isMystery ? new THREE.Color(0x0088aa) : new THREE.Color(0x000000),
     emissiveIntensity: isMystery ? 0.42 : 0,
   });
@@ -3386,12 +3562,23 @@ export function createCrateVisual(crate: CrateSnapshot): CrateVisual {
 
   let glowMat: THREE.MeshStandardMaterial | null = null;
   if (isMystery) {
-    const trimMat = new THREE.MeshStandardMaterial({
+    const trimMat = makePbrMaterial('brushedGoldMetal', {
       color: 0xf4c44e,
-      roughness: 0.24,
-      metalness: 0.85,
+      roughness: 0.22,
+      metalness: 0.88,
     });
     glowMat = bodyMat;
+
+    // Holographic glowing wireframe outer cage
+    const holoFrame = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.BoxGeometry(1.06, 1.06, 1.06)),
+      new THREE.LineBasicMaterial({
+        color: 0x5ce1e6,
+        transparent: true,
+        opacity: 0.76,
+      })
+    );
+    bodyGroup.add(holoFrame);
 
     // 12 metallic gold corner rails framing the mystery box
     const railH = new THREE.BoxGeometry(0.96, 0.08, 0.08);
@@ -3417,15 +3604,17 @@ export function createCrateVisual(crate: CrateSnapshot): CrateVisual {
       }
     }
   } else {
-    const slatMat = new THREE.MeshStandardMaterial({
-      color: 0x9b5d2b,
-      roughness: 0.78,
+    const slatMat = makePbrMaterial('agedOakPlanks', {
+      color: 0xb06c35,
+      roughness: 0.74,
       metalness: 0.04,
+      repeatX: 2,
+      repeatY: 1,
     });
-    const bracketMat = new THREE.MeshStandardMaterial({
+    const bracketMat = makePbrMaterial('rivetedNavalSteel', {
       color: 0x4b5563,
-      roughness: 0.45,
-      metalness: 0.65,
+      roughness: 0.42,
+      metalness: 0.72,
     });
 
     // Raised outer wooden frame & diagonal cross-brace timber slats on 4 sides
@@ -3540,14 +3729,33 @@ export function disposeCrateVisual(v: CrateVisual): void {
   disposeHierarchy(v.root);
 }
 
+function disposeTextureIfOwned(tex: THREE.Texture | null | undefined): void {
+  if (!tex || isSharedPbrTexture(tex)) return;
+  if (tex.userData?.disposeWithHierarchy === true) {
+    tex.dispose();
+  }
+}
+
 export function disposeHierarchy(root: THREE.Object3D): void {
   root.traverse((obj) => {
-    if (obj instanceof THREE.Mesh || obj instanceof THREE.Sprite) {
+    if (
+      obj instanceof THREE.Mesh ||
+      obj instanceof THREE.Sprite ||
+      obj instanceof THREE.LineSegments ||
+      obj instanceof THREE.Points
+    ) {
       obj.geometry.dispose();
       const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
       for (const mat of materials) {
-        if (mat instanceof THREE.SpriteMaterial && mat.map) {
+        if (mat instanceof THREE.SpriteMaterial && mat.map && !isSharedPbrTexture(mat.map)) {
           mat.map.dispose();
+        } else if (
+          mat instanceof THREE.MeshStandardMaterial ||
+          mat instanceof THREE.MeshPhysicalMaterial
+        ) {
+          disposeTextureIfOwned(mat.map);
+          disposeTextureIfOwned(mat.normalMap);
+          disposeTextureIfOwned(mat.roughnessMap);
         }
         mat.dispose();
       }

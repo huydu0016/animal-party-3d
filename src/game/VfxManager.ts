@@ -2877,14 +2877,14 @@ export class VfxManager {
 
     const canvas = document.createElement('canvas');
     canvas.width = 320;
-    canvas.height = 160;
+    canvas.height = 176;
     const ctx = canvas.getContext('2d')!;
 
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
     // Expressive jagged comic starburst backing
     ctx.save();
-    ctx.translate(160, 80);
+    ctx.translate(160, 88);
     ctx.fillStyle = 'rgba(26, 18, 42, 0.56)';
     ctx.strokeStyle = color;
     ctx.lineWidth = 4;
@@ -2904,16 +2904,16 @@ export class VfxManager {
     ctx.stroke();
     ctx.restore();
 
-    ctx.font = '900 54px Fredoka, Nunito, system-ui, sans-serif';
+    ctx.font = '900 50px "Baloo 2", "Be Vietnam Pro", system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
     ctx.lineWidth = 14;
     ctx.strokeStyle = '#1b132b';
-    ctx.strokeText(text, 160, 82, 286);
+    ctx.strokeText(text, 160, 92, 286);
 
     ctx.fillStyle = color;
-    ctx.fillText(text, 160, 82, 286);
+    ctx.fillText(text, 160, 92, 286);
 
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;

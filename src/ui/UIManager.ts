@@ -310,6 +310,7 @@ export class UIManager {
   private touchEnabled = this.detectTouchDefault();
   private soloPaused = false;
   private lobbyPlazaWalkActive = false;
+  private activeMenuTab: 'play' | 'wardrobe' = 'play';
 
   // Active screen references
   private screenMode: 'menu' | 'lobby' | 'match' | 'editor' = 'menu';
@@ -613,15 +614,52 @@ export class UIManager {
     header.append(brandWrap, headerActions);
     dock.appendChild(header);
 
-    // 2. Character Card
-    const charCard = document.createElement('div');
-    charCard.className = 'ap-card ap-menu-section';
+    // 2-Tab Segmented Bar: Chơi Ngay | Tủ Đồ & Thú Bông
+    const tabBar = document.createElement('div');
+    tabBar.className = 'ap-menu-tabs';
+    const playTabBtn = document.createElement('button');
+    playTabBtn.type = 'button';
+    playTabBtn.dataset.tab = 'play';
+    playTabBtn.className = 'ap-menu-tab is-active';
+    playTabBtn.textContent = '🎮 Chơi Ngay';
 
-    const nameRow = document.createElement('div');
-    nameRow.className = 'ap-name-skin-row';
-    const nameLabel = document.createElement('label');
-    nameLabel.className = 'ap-label';
-    nameLabel.textContent = 'Tên thú';
+    const wardrobeTabBtn = document.createElement('button');
+    wardrobeTabBtn.type = 'button';
+    wardrobeTabBtn.dataset.tab = 'wardrobe';
+    wardrobeTabBtn.className = 'ap-menu-tab';
+    wardrobeTabBtn.textContent = '🧸 Tủ Đồ & Thú Bông';
+    tabBar.append(playTabBtn, wardrobeTabBtn);
+    dock.appendChild(tabBar);
+
+    this.activeMenuTab = 'play';
+    const playPane = document.createElement('div');
+    playPane.className = 'ap-menu-tab-pane';
+    playPane.dataset.pane = 'play';
+
+    const wardrobePane = document.createElement('div');
+    wardrobePane.className = 'ap-menu-tab-pane ap-hidden';
+    wardrobePane.dataset.pane = 'wardrobe';
+
+    const switchMenuTab = (nextTab: 'play' | 'wardrobe'): void => {
+      this.activeMenuTab = nextTab;
+      playTabBtn.classList.toggle('is-active', nextTab === 'play');
+      wardrobeTabBtn.classList.toggle('is-active', nextTab === 'wardrobe');
+      playPane.classList.toggle('ap-hidden', nextTab !== 'play');
+      wardrobePane.classList.toggle('ap-hidden', nextTab !== 'wardrobe');
+    };
+    playTabBtn.addEventListener('click', () => switchMenuTab('play'));
+    wardrobeTabBtn.addEventListener('click', () => switchMenuTab('wardrobe'));
+
+    // Hero Summary Card inside Tab 1 ("Chơi Ngay")
+    const heroCard = document.createElement('div');
+    heroCard.className = 'ap-card ap-hero-summary-card';
+
+    const heroAvatar = document.createElement('div');
+    heroAvatar.className = 'ap-hero-avatar';
+
+    const heroMeta = document.createElement('div');
+    heroMeta.className = 'ap-hero-meta';
+
     const nameInput = document.createElement('input');
     nameInput.className = 'ap-input';
     nameInput.type = 'text';
@@ -632,15 +670,58 @@ export class UIManager {
       this.playerName = nameInput.value;
       this.callbacks.onNameChange(this.getCleanName());
     });
+
+    const heroSub = document.createElement('div');
+    heroSub.className = 'ap-hero-sub';
+    heroMeta.append(nameInput, heroSub);
+
+    const switchWardrobeBtn = document.createElement('button');
+    switchWardrobeBtn.type = 'button';
+    switchWardrobeBtn.className = 'ap-btn ap-btn-yellow ap-btn-sm';
+    switchWardrobeBtn.textContent = '🧸 Đổi thú ›';
+    switchWardrobeBtn.addEventListener('click', () => switchMenuTab('wardrobe'));
+
+    heroCard.append(heroAvatar, heroMeta, switchWardrobeBtn);
+    playPane.appendChild(heroCard);
+
+    const syncHeroSummary = (): void => {
+      const animalMeta = ANIMALS[this.selectedAnimal];
+      const skinMeta = SKINS[this.selectedSkin];
+      const accIcons = this.formatLoadoutEmojis(this.selectedLoadout, this.selectedAccessory);
+      const titleMeta =
+        this.progression.equippedTitle !== 'none'
+          ? TITLES[this.progression.equippedTitle]
+          : null;
+      heroAvatar.style.background = animalMeta.primaryColor;
+      heroAvatar.textContent = animalMeta.emoji;
+      const parts = [
+        animalMeta.name,
+        `${skinMeta.emoji} ${skinMeta.name}`,
+        accIcons ? accIcons : null,
+        titleMeta ? `${titleMeta.emoji} ${titleMeta.name}` : null,
+      ].filter(Boolean);
+      heroSub.textContent = parts.join(' · ');
+    };
+    syncHeroSummary();
+
+    // 2. Character & Wardrobe Card inside Tab 2 ("Tủ Đồ & Thú Bông")
+    const charCard = document.createElement('div');
+    charCard.className = 'ap-card ap-menu-section';
+
+    const charHeader = document.createElement('div');
+    charHeader.className = 'ap-section-title';
+    const charHeading = document.createElement('span');
+    charHeading.textContent = '🧸 Chọn Thú Bông & Trang Phục';
     const menuSkins = this.makeSkinSelector(
       this.selectedSkin,
       (skin) => {
         this.selectedSkin = skin;
+        syncHeroSummary();
         this.callbacks.onSelectSkin?.(skin);
       },
       (skin) => this.callbacks.onPreviewSkin?.(skin)
     );
-    nameRow.append(nameLabel, nameInput, menuSkins);
+    charHeader.append(charHeading, menuSkins);
 
     const animalGrid = document.createElement('div');
     animalGrid.className = 'ap-animal-grid';
@@ -679,13 +760,14 @@ export class UIManager {
         if (this.menuTaglineEl) {
           this.menuTaglineEl.textContent = `${meta.emoji} ${meta.subtitle} — ${meta.tagline}`;
         }
+        syncHeroSummary();
         this.callbacks.onSelectAnimal(id);
       });
       animalCards.push(btn);
       animalGrid.appendChild(btn);
     }
 
-    charCard.append(nameRow, animalGrid, taglineEl);
+    charCard.append(charHeader, animalGrid, taglineEl);
 
     // Wardrobe: Combined Header (.glb controls) + Multi-slot Accessory grid
     const wardrobeWrap = document.createElement('div');
@@ -736,6 +818,7 @@ export class UIManager {
       (next) => {
         this.selectedLoadout = next;
         this.selectedAccessory = loadoutPrimaryAccessory(next);
+        syncHeroSummary();
         if (this.callbacks.onSelectLoadout) {
           this.callbacks.onSelectLoadout(next);
         } else {
@@ -744,11 +827,17 @@ export class UIManager {
       },
       'ap-acc-grid'
     );
+    const doneWardrobeBtn = document.createElement('button');
+    doneWardrobeBtn.type = 'button';
+    doneWardrobeBtn.className = 'ap-btn ap-btn-green ap-btn-sm';
+    doneWardrobeBtn.textContent = '🎮 Xong — Về Chơi Ngay ›';
+    doneWardrobeBtn.addEventListener('click', () => switchMenuTab('play'));
+
     wardrobeWrap.append(glbRow, accPills);
-    charCard.appendChild(wardrobeWrap);
+    charCard.append(wardrobeWrap, doneWardrobeBtn);
     this.syncCustomGlbUI();
 
-    dock.appendChild(charCard);
+    wardrobePane.appendChild(charCard);
 
     // 3. Solo + AI Bots Card
     const soloCard = document.createElement('div');
@@ -965,7 +1054,7 @@ export class UIManager {
     const playBtn = document.createElement('button');
     playBtn.type = 'button';
     playBtn.className = 'ap-btn ap-btn-green ap-btn-lg';
-    playBtn.textContent = 'VÀO TRẬN!';
+    playBtn.textContent = 'VÀO TRẬN NGAY!';
     playBtn.addEventListener('click', () => {
       const chosenMap =
         this.soloMode === 'boss_raid'
@@ -989,7 +1078,7 @@ export class UIManager {
       });
     });
     soloCard.appendChild(playBtn);
-    dock.appendChild(soloCard);
+    playPane.appendChild(soloCard);
 
     // 4. Multiplayer LAN / Online Card
     const multiCard = document.createElement('div');
@@ -1074,7 +1163,8 @@ export class UIManager {
 
     lanRow.append(createBtn, codeInput, joinBtn);
     multiCard.appendChild(lanRow);
-    dock.appendChild(multiCard);
+    playPane.appendChild(multiCard);
+    dock.append(playPane, wardrobePane);
 
     // Hint on preview side
     const previewHint = document.createElement('div');
@@ -1981,8 +2071,8 @@ export class UIManager {
     this.controlsToggleBtn = toggleBtn;
 
     const controlsText = document.createElement('span');
-    controlsText.textContent =
-      'WASD Chạy · Space Nhảy · J/Chuột trái Đấm(Giữ tụ) · K/Chuột phải Túm/Cứu · R/G Khiên · C Né · X Tuyệt chiêu · L/Q Đá · F/E Húc';
+    controlsText.innerHTML =
+      '<span class="ap-kbd">WASD</span> Chạy · <span class="ap-kbd">Space</span> Nhảy · <span class="ap-kbd">J</span>/<span class="ap-kbd">Chuột trái</span> Đấm · <span class="ap-kbd">K</span>/<span class="ap-kbd">Chuột phải</span> Túm/Cứu · <span class="ap-kbd">X</span> Tuyệt chiêu · <span class="ap-kbd">L</span>/<span class="ap-kbd">Q</span> Đá · <span class="ap-kbd">F</span>/<span class="ap-kbd">E</span> Húc · <span class="ap-kbd">C</span> Né · <span class="ap-kbd">R</span> Khiên';
     if (this.controlsCollapsed) {
       controlsText.classList.add('ap-hidden');
     }
