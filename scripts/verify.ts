@@ -1,0 +1,744 @@
+import assert from 'node:assert/strict';
+import { spawn, type ChildProcess } from 'node:child_process';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import WebSocket from 'ws';
+import { DEFAULT_INPUT, PHYSICS } from '../shared/constants';
+import { GameSimulation } from '../shared/simulation/GameSimulation';
+import type {
+  ClientMessage,
+  FighterSnapshot,
+  GameEventType,
+  GameSnapshot,
+  LanInfo,
+  LobbyState,
+  MapId,
+  PlayerInput,
+  RosterEntry,
+  ServerMessage,
+} from '../shared/types';
+
+function assertFiniteSnapshot(snap: GameSnapshot, context: string): void {
+  for (const f of snap.fighters) {
+    const nums = [f.x, f.y, f.z, f.vx, f.vy, f.vz, f.facing, f.hp, f.stamina];
+    for (const n of nums) {
+      assert.ok(Number.isFinite(n), `${context}: Non-finite value on fighter ${f.id} (${f.name})`);
+    }
+  }
+  for (const w of snap.weapons) {
+    const nums = [w.x, w.y, w.z, w.vx, w.vy, w.vz, w.rotY, w.fuseTimer];
+    for (const n of nums) {
+      assert.ok(Number.isFinite(n), `${context}: Non-finite value on weapon ${w.id} (${w.type})`);
+    }
+  }
+}
+
+function makeInput(overrides: Partial<PlayerInput> = {}): PlayerInput {
+  return { ...DEFAULT_INPUT, ...overrides };
+}
+
+function makeRoster(humanCount: number, botCount: number): RosterEntry[] {
+  const animals = ['corgi', 'cat', 'duck', 'panda', 'bunny', 'croc'] as const;
+  const colors = ['#ff595e', '#ffca3a', '#8ac926', '#1982c4', '#9b5de5', '#ff7b00'];
+  const accessories = ['goggles', 'beanie', 'scarf', 'sunglasses', 'cape', 'none'] as const;
+  const roster: RosterEntry[] = [];
+  for (let i = 0; i < humanCount; i++) {
+    roster.push({
+      id: `human_${i + 1}`,
+      name: `Player ${i + 1}`,
+      animal: animals[i % animals.length],
+      isBot: false,
+      color: colors[i % colors.length],
+      accessory: accessories[i % accessories.length],
+    });
+  }
+  for (let i = 0; i < botCount; i++) {
+    const idx = humanCount + i;
+    roster.push({
+      id: `bot_${i + 1}`,
+      name: `Bot ${i + 1}`,
+      animal: animals[idx % animals.length],
+      isBot: true,
+      color: colors[idx % colors.length],
+    });
+  }
+  return roster;
+}
+
+function verifyScriptedCombatAndWeapons(): void {
+  console.log('1) Testing scripted combat (punch, dropkick, headbutt, grab/throw) & bomb weapon...');
+
+  // 1a. Close-quarters scripted combat on submarine (3 passive targets so round doesn't end early)
+  const sim = new GameSimulation({
+    map: 'submarine',
+    targetScore: 3,
+    roster: makeRoster(3, 0),
+  });
+
+  const eventsSeen = new Set<GameEventType>();
+  let sawCarrying = false;
+  let sawDropkickAction = false;
+  let sawHeadbuttAction = false;
+  let sawKoAction = false;
+
+  const collectEvents = (snap: GameSnapshot) => {
+    assertFiniteSnapshot(snap, 'scripted-combat');
+    for (const ev of snap.events) {
+      eventsSeen.add(ev.type);
+    }
+  };
+
+  // Phase 1: Position p1 and p2 safely along the wide deck (around x=4..6, z=0),
+  // punch -> headbutt to KO -> grab overhead -> throw -> dropkick p3.
+  let stage: 'position' | 'punch' | 'headbutt' | 'grab' | 'throw' | 'dropkick_prep' | 'dropkick' | 'done' =
+    'position';
+  let stageTicks = 0;
+
+  for (let tick = 0; tick < 900 && stage !== 'done'; tick++) {
+    const snapBefore = sim.getSnapshot();
+    const p1 = snapBefore.fighters.find((f) => f.id === 'human_1')!;
+    const p2 = snapBefore.fighters.find((f) => f.id === 'human_2')!;
+    const p3 = snapBefore.fighters.find((f) => f.id === 'human_3')!;
+
+    let input1: PlayerInput = makeInput();
+    let input2: PlayerInput = makeInput();
+    let input3: PlayerInput = makeInput();
+    stageTicks++;
+
+    if (stage === 'position') {
+      // Walk p2 to (5.2, 0.0) and p1 to (4.0, 0.0) away from deck edges
+      const d2x = 5.2 - p2.x;
+      const d2z = 0.0 - p2.z;
+      const d2 = Math.hypot(d2x, d2z);
+      if (d2 > 0.25) {
+        input2 = makeInput({ moveX: d2x / d2, moveZ: d2z / d2, sprint: true });
+      }
+      const d1x = 4.0 - p1.x;
+      const d1z = 0.0 - p1.z;
+      const d1 = Math.hypot(d1x, d1z);
+      if (d1 > 0.25) {
+        input1 = makeInput({ moveX: d1x / d1, moveZ: d1z / d1, sprint: true });
+      }
+      // Keep p3 centered on left deck (-5.5, 0.0)
+      const d3x = -5.5 - p3.x;
+      const d3z = 0.0 - p3.z;
+      const d3 = Math.hypot(d3x, d3z);
+      if (d3 > 0.25) {
+        input3 = makeInput({ moveX: d3x / d3, moveZ: d3z / d3, sprint: true });
+      }
+
+      const dist12 = Math.hypot(p2.x - p1.x, p2.z - p1.z);
+      if ((d1 <= 0.45 && d2 <= 0.45 && dist12 < 1.55) || stageTicks > 150) {
+        stage = 'punch';
+        stageTicks = 0;
+      }
+    } else if (stage === 'punch') {
+      const dx = p2.x - p1.x;
+      const dz = p2.z - p1.z;
+      const dist = Math.hypot(dx, dz);
+      const dirX = dist > 0.01 ? dx / dist : 1;
+      const dirZ = dist > 0.01 ? dz / dist : 0;
+      input1 = makeInput({ moveX: dirX, moveZ: dirZ, punch: stageTicks === 1 });
+      if (eventsSeen.has('hit') && stageTicks > 30) {
+        stage = 'headbutt';
+        stageTicks = 0;
+      }
+    } else if (stage === 'headbutt') {
+      const dx = p2.x - p1.x;
+      const dz = p2.z - p1.z;
+      const dist = Math.hypot(dx, dz);
+      const dirX = dist > 0.01 ? dx / dist : 1;
+      const dirZ = dist > 0.01 ? dz / dist : 0;
+      input1 = makeInput({
+        moveX: dirX,
+        moveZ: dirZ,
+        headbutt: dist <= 1.5 && stageTicks % 46 === 1,
+      });
+      if (p1.action === 'headbutt') sawHeadbuttAction = true;
+      if (p2.action === 'ko') {
+        sawKoAction = true;
+        stage = 'grab';
+        stageTicks = 0;
+      }
+    } else if (stage === 'grab') {
+      const dx = p2.x - p1.x;
+      const dz = p2.z - p1.z;
+      const dist = Math.hypot(dx, dz);
+      const dirX = dist > 0.01 ? dx / dist : 1;
+      const dirZ = dist > 0.01 ? dz / dist : 0;
+      input1 = makeInput({
+        moveX: dist > 1.2 ? dirX : 0,
+        moveZ: dist > 1.2 ? dirZ : 0,
+        grab: dist <= 1.65,
+      });
+      if (p1.action === 'carrying') {
+        sawCarrying = true;
+        stage = 'throw';
+        stageTicks = 0;
+      }
+    } else if (stage === 'throw') {
+      if (stageTicks < 6) {
+        input1 = makeInput({ moveX: 0, moveZ: 1, grab: true });
+      } else {
+        input1 = makeInput({ moveX: 0, moveZ: 1, grab: false, punch: true });
+      }
+      if (eventsSeen.has('throw')) {
+        stage = 'dropkick_prep';
+        stageTicks = 0;
+      }
+    } else if (stage === 'dropkick_prep') {
+      if (stageTicks > 25) {
+        stage = 'dropkick';
+        stageTicks = 0;
+      }
+    } else if (stage === 'dropkick') {
+      const dx = p3.x - p1.x;
+      const dz = p3.z - p1.z;
+      const dist = Math.hypot(dx, dz);
+      const dirX = dist > 0.01 ? dx / dist : -1;
+      const dirZ = dist > 0.01 ? dz / dist : 0;
+      input1 = makeInput({
+        moveX: dirX,
+        moveZ: dirZ,
+        dropkick: stageTicks === 1,
+      });
+      if (p1.action === 'dropkick') sawDropkickAction = true;
+      if (eventsSeen.has('dropkick') && sawDropkickAction && stageTicks > 10) {
+        stage = 'done';
+      }
+    }
+
+    sim.setInput('human_1', input1);
+    sim.setInput('human_2', input2);
+    sim.setInput('human_3', input3);
+    sim.step(PHYSICS.FIXED_DT);
+    collectEvents(sim.flushSnapshot());
+  }
+
+  assert.ok(eventsSeen.has('roundStart'), 'Expected roundStart event');
+  assert.ok(eventsSeen.has('hit'), 'Expected punch/attack hit event');
+  assert.ok(eventsSeen.has('dropkick') && sawDropkickAction, 'Expected dropkick event and action');
+  assert.ok(eventsSeen.has('headbutt') && sawHeadbuttAction, 'Expected headbutt event and action');
+  assert.ok(eventsSeen.has('ko') && sawKoAction, 'Expected KO event and state');
+  assert.ok(eventsSeen.has('grab') && sawCarrying, 'Expected grab/carrying overhead state');
+  assert.ok(eventsSeen.has('throw'), 'Expected throw event');
+
+  sim.dispose();
+
+  // 1b. Deterministic weapon pickup + bomb fuse + detonation test
+  const origRandom = Math.random;
+  try {
+    // Returning 0.45 guarantees:
+    // - WEAPON_TYPES[Math.floor(0.45 * 5)] === 'bomb'
+    // - submarine getSafeDropPoint: zone=0.45 (main deck), side=-1 (left deck near p1), x=-4.53, z=-0.26, y=0
+    Math.random = () => 0.45;
+
+    const bombSim = new GameSimulation({
+      map: 'submarine',
+      targetScore: 3,
+      roster: makeRoster(2, 0),
+    });
+
+    const bombEvents = new Set<GameEventType>();
+    let pickedUpBomb = false;
+    let aimTicks = 0;
+    let threwBomb = false;
+
+    for (let tick = 0; tick < 700; tick++) {
+      const snap = bombSim.getSnapshot();
+      const p1 = snap.fighters.find((f) => f.id === 'human_1')!;
+      const p2 = snap.fighters.find((f) => f.id === 'human_2')!;
+      const bomb = snap.weapons.find((w) => w.type === 'bomb');
+
+      let input = makeInput();
+      if (bomb && !bomb.holderId && !bomb.dropping && !pickedUpBomb) {
+        const dx = bomb.x - p1.x;
+        const dz = bomb.z - p1.z;
+        const dist = Math.hypot(dx, dz);
+        input = makeInput({
+          moveX: dist > 0.15 ? dx / dist : 0,
+          moveZ: dist > 0.15 ? dz / dist : 0,
+          grab: dist < 1.75 && tick % 2 === 0,
+        });
+      } else if (p1.weaponType === 'bomb' && !threwBomb) {
+        pickedUpBomb = true;
+        aimTicks++;
+        // Aim toward center tower / opposite deck (2.0, 0.0) so thrown bomb stays on deck
+        const dx = 2.0 - p1.x;
+        const dz = 0.0 - p1.z;
+        const d = Math.hypot(dx, dz) || 1;
+        const shouldThrow = aimTicks >= 20;
+        input = makeInput({ moveX: dx / d, moveZ: dz / d, punch: shouldThrow });
+        if (shouldThrow) threwBomb = true;
+      }
+
+      bombSim.setInput('human_1', input);
+      bombSim.setInput('human_2', makeInput());
+      bombSim.step(PHYSICS.FIXED_DT);
+
+      const flushed = bombSim.flushSnapshot();
+      assertFiniteSnapshot(flushed, 'bomb-test');
+      for (const ev of flushed.events) {
+        bombEvents.add(ev.type);
+      }
+      if (bombEvents.has('explosion')) break;
+    }
+
+    assert.ok(bombEvents.has('weaponDrop'), 'Expected weaponDrop event');
+    assert.ok(pickedUpBomb && bombEvents.has('pickup'), 'Expected bomb pickup event');
+    assert.ok(threwBomb && bombEvents.has('throw'), 'Expected bomb throw event');
+    assert.ok(bombEvents.has('explosion'), 'Expected bomb explosion event');
+    bombSim.dispose();
+  } finally {
+    Math.random = origRandom;
+  }
+
+  console.log('   ✓ Scripted punch, dropkick, headbutt, KO, grab/throw, and bomb explosion passed.');
+}
+
+function verifyMapSimulation(mapId: MapId): void {
+  console.log(`2) Testing 600-tick + hazard/elimination simulation on map "${mapId}"...`);
+  const sim = new GameSimulation({
+    map: mapId,
+    targetScore: 3,
+    roster: makeRoster(1, 5),
+  });
+
+  const eventsSeen = new Set<GameEventType>();
+  let sawWeaponSpawn = false;
+  let sawWaterRise = false;
+  let sawIceShaking = false;
+  let sawIceSinkingOrGone = false;
+  let sawSkyWindGust = false;
+  let sawSkyTilt = false;
+  let sawElimination = false;
+
+  // First 600 ticks: required baseline check with scripted player inputs + 5 bots
+  // Then continue up to 2100 ticks (35s) to guarantee full hazard progression & eliminations
+  const maxTicks = 2100;
+  for (let tick = 0; tick < maxTicks; tick++) {
+    const angle = tick * 0.045;
+    const input = makeInput({
+      moveX: Math.cos(angle),
+      moveZ: Math.sin(angle),
+      sprint: tick % 90 < 35,
+      jump: tick % 75 === 10,
+      punch: tick % 25 === 5,
+      dropkick: tick % 110 === 20,
+      headbutt: tick % 85 === 40,
+      grab: tick % 120 >= 60 && tick % 120 <= 78,
+      emote: tick === 30 ? 'wave' : tick === 150 ? 'dance' : null,
+    });
+
+    sim.setInput('human_1', input);
+    sim.step(PHYSICS.FIXED_DT);
+
+    const snap = sim.flushSnapshot();
+    assertFiniteSnapshot(snap, `${mapId}@tick_${tick}`);
+
+    for (const ev of snap.events) {
+      eventsSeen.add(ev.type);
+      if (ev.type === 'splash' || ev.type === 'fallout') {
+        sawElimination = true;
+      }
+    }
+    if (snap.fighters.some((f) => !f.alive)) {
+      sawElimination = true;
+    }
+    if (snap.weapons.length > 0) {
+      sawWeaponSpawn = true;
+    }
+
+    if (snap.hazard.map === 'submarine') {
+      if (snap.hazard.rising && snap.hazard.waterLevel > -1.2) {
+        sawWaterRise = true;
+      }
+    } else if (snap.hazard.map === 'iceberg') {
+      for (const t of snap.hazard.tiles) {
+        if (t.state === 'shaking') sawIceShaking = true;
+        if (t.state === 'sinking' || t.state === 'gone' || t.sinkY < -0.1) {
+          sawIceSinkingOrGone = true;
+        }
+      }
+    } else if (snap.hazard.map === 'skywing') {
+      if (snap.hazard.windStrength > 1.0) sawSkyWindGust = true;
+      if (Math.abs(snap.hazard.planeTiltZ) > 0.02) sawSkyTilt = true;
+    }
+
+    if (tick === 599) {
+      assert.ok(sawWeaponSpawn || eventsSeen.has('weaponDrop'), `${mapId}: weapons should spawn within 600 ticks`);
+      assert.ok(
+        eventsSeen.has('hit') || eventsSeen.has('dropkick') || eventsSeen.has('headbutt'),
+        `${mapId}: combat events should emit within 600 ticks`
+      );
+    }
+
+    // Once past 600 ticks and all map-specific checks are observed, we can finish cleanly
+    if (tick >= 600 && sawElimination) {
+      if (mapId === 'submarine' && sawWaterRise) break;
+      if (mapId === 'iceberg' && sawIceShaking && sawIceSinkingOrGone) break;
+      if (mapId === 'skywing' && sawSkyWindGust && sawSkyTilt) break;
+    }
+  }
+
+  if (mapId === 'submarine' && !sawWaterRise) {
+    // Rapid 6-fighter brawls can end rounds before the 18s tide trigger; verify tide rise + splash directly
+    const hazardSim = new GameSimulation({
+      map: 'submarine',
+      targetScore: 3,
+      roster: makeRoster(2, 0),
+    });
+    let tideSplash = false;
+    for (let t = 0; t < 2400; t++) {
+      hazardSim.setInput('human_1', makeInput());
+      hazardSim.setInput('human_2', makeInput());
+      hazardSim.step(PHYSICS.FIXED_DT);
+      const hSnap = hazardSim.flushSnapshot();
+      assertFiniteSnapshot(hSnap, 'submarine-hazard');
+      if (hSnap.hazard.map === 'submarine' && hSnap.hazard.rising && hSnap.hazard.waterLevel > 0.35) {
+        sawWaterRise = true;
+      }
+      if (hSnap.events.some((e) => e.type === 'splash')) {
+        tideSplash = true;
+      }
+      if (sawWaterRise && tideSplash) break;
+    }
+    hazardSim.dispose();
+    assert.ok(tideSplash, 'submarine: rising water should eliminate deck fighters via splash');
+  }
+
+  if (mapId === 'iceberg' && (!sawIceShaking || !sawIceSinkingOrGone)) {
+    const hazardSim = new GameSimulation({
+      map: 'iceberg',
+      targetScore: 3,
+      roster: makeRoster(2, 0),
+    });
+    for (let t = 0; t < 1200; t++) {
+      hazardSim.setInput('human_1', makeInput());
+      hazardSim.setInput('human_2', makeInput());
+      hazardSim.step(PHYSICS.FIXED_DT);
+      const hSnap = hazardSim.flushSnapshot();
+      assertFiniteSnapshot(hSnap, 'iceberg-hazard');
+      if (hSnap.hazard.map === 'iceberg') {
+        for (const tile of hSnap.hazard.tiles) {
+          if (tile.state === 'shaking') sawIceShaking = true;
+          if (tile.state === 'sinking' || tile.state === 'gone' || tile.sinkY < -0.1) {
+            sawIceSinkingOrGone = true;
+          }
+        }
+      }
+      if (sawIceShaking && sawIceSinkingOrGone) break;
+    }
+    hazardSim.dispose();
+  }
+
+  if (mapId === 'submarine') {
+    assert.ok(sawWaterRise, 'submarine: waterLevel should rise');
+  } else if (mapId === 'iceberg') {
+    assert.ok(sawIceShaking, 'iceberg: outer tiles should shake');
+    assert.ok(sawIceSinkingOrGone, 'iceberg: shaking tiles should sink/gone');
+  } else if (mapId === 'skywing') {
+    assert.ok(sawSkyWindGust, 'skywing: wind gusts should activate');
+    assert.ok(sawSkyTilt, 'skywing: plane should tilt during wind gust');
+  }
+  assert.ok(sawElimination, `${mapId}: expected at least one elimination`);
+
+  sim.dispose();
+  console.log(
+    `   ✓ ${mapId}: zero NaNs, weapons spawned, events=${[...eventsSeen].join(',')}, hazards & eliminations verified.`
+  );
+}
+
+class WsTestClient {
+  readonly ws: WebSocket;
+  readonly messages: ServerMessage[] = [];
+  playerId: string | null = null;
+  latestLobby: LobbyState | null = null;
+  snapshots: GameSnapshot[] = [];
+
+  private waiters: Array<{
+    predicate: (msg: ServerMessage) => boolean;
+    resolve: (msg: ServerMessage) => void;
+    reject: (err: Error) => void;
+  }> = [];
+
+  constructor(url: string) {
+    this.ws = new WebSocket(url);
+    this.ws.on('message', (data) => {
+      const msg = JSON.parse(data.toString()) as ServerMessage;
+      this.messages.push(msg);
+      if (msg.type === 'room_joined') {
+        this.playerId = msg.playerId;
+        this.latestLobby = msg.lobby;
+      } else if (msg.type === 'lobby_state') {
+        this.latestLobby = msg.lobby;
+      } else if (msg.type === 'game_snapshot') {
+        this.snapshots.push(msg.snapshot);
+      }
+
+      for (let i = this.waiters.length - 1; i >= 0; i--) {
+        const w = this.waiters[i];
+        if (w.predicate(msg)) {
+          this.waiters.splice(i, 1);
+          w.resolve(msg);
+        }
+      }
+    });
+  }
+
+  async open(): Promise<void> {
+    if (this.ws.readyState === WebSocket.OPEN) return;
+    await new Promise<void>((resolve, reject) => {
+      this.ws.once('open', () => resolve());
+      this.ws.once('error', (err) => reject(err));
+    });
+  }
+
+  send(msg: ClientMessage): void {
+    this.ws.send(JSON.stringify(msg));
+  }
+
+  waitFor(predicate: (msg: ServerMessage) => boolean, timeoutMs = 6000): Promise<ServerMessage> {
+    const existing = this.messages.find(predicate);
+    if (existing) return Promise.resolve(existing);
+
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const idx = this.waiters.findIndex((w) => w.resolve === resolve);
+        if (idx !== -1) this.waiters.splice(idx, 1);
+        reject(new Error(`Timed out after ${timeoutMs}ms waiting for WebSocket message`));
+      }, timeoutMs);
+
+      this.waiters.push({
+        predicate,
+        resolve: (msg) => {
+          clearTimeout(timer);
+          resolve(msg);
+        },
+        reject: (err) => {
+          clearTimeout(timer);
+          reject(err);
+        },
+      });
+    });
+  }
+
+  close(): void {
+    try {
+      this.ws.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function waitForServer(url: string, timeoutMs = 10000): Promise<Response> {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const res = await fetch(url);
+      if (res.ok) return res;
+    } catch {
+      // Retry until ready
+    }
+    await delay(120);
+  }
+  throw new Error(`Server at ${url} did not respond within ${timeoutMs}ms`);
+}
+
+async function terminateProcess(proc: ChildProcess): Promise<void> {
+  if (proc.exitCode !== null || proc.killed) return;
+  proc.kill('SIGTERM');
+  await Promise.race([
+    new Promise<void>((resolve) => proc.once('exit', () => resolve())),
+    delay(2500),
+  ]);
+  if (proc.exitCode === null && process.platform === 'win32' && proc.pid) {
+    await new Promise<void>((resolve) => {
+      const killer = spawn('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
+        stdio: 'ignore',
+      });
+      killer.once('exit', () => resolve());
+      killer.once('error', () => resolve());
+    });
+  }
+}
+
+async function verifyMultiplayerServerE2E(): Promise<void> {
+  console.log('3) Testing dist/server/index.js HTTP + WebSocket multiplayer E2E on PORT=3456...');
+  const serverPath = path.resolve(process.cwd(), 'dist/server/index.js');
+  const proc = spawn(process.execPath, [serverPath], {
+    cwd: process.cwd(),
+    env: { ...process.env, PORT: '3456' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  let stdout = '';
+  let stderr = '';
+  proc.stdout?.on('data', (chunk) => {
+    stdout += chunk.toString();
+  });
+  proc.stderr?.on('data', (chunk) => {
+    stderr += chunk.toString();
+  });
+
+  let c1: WsTestClient | null = null;
+  let c2: WsTestClient | null = null;
+
+  try {
+    const lanRes = await waitForServer('http://127.0.0.1:3456/api/lan-info');
+    const lanInfo = (await lanRes.json()) as LanInfo;
+    assert.ok(Array.isArray(lanInfo.ips), 'lan-info ips must be an array');
+    assert.equal(lanInfo.port, 3456, 'lan-info port must equal 3456');
+    assert.ok('publicUrl' in lanInfo, 'lan-info must include publicUrl field');
+
+    const htmlRes = await fetch('http://127.0.0.1:3456/');
+    assert.equal(htmlRes.status, 200, 'GET / should return 200');
+    const html = await htmlRes.text();
+    assert.ok(html.includes('Animal Party'), 'GET / should serve dist/client/index.html');
+
+    const manifestRes = await fetch('http://127.0.0.1:3456/models/manifest.json');
+    assert.equal(manifestRes.status, 200, 'GET /models/manifest.json should return 200');
+    const manifestJson = (await manifestRes.json()) as { models?: Record<string, string> };
+    assert.ok(manifestJson && typeof manifestJson.models === 'object', 'manifest.json must contain models object');
+
+    const client1 = new WsTestClient('ws://127.0.0.1:3456/ws');
+    const client2 = new WsTestClient('ws://127.0.0.1:3456/ws');
+    c1 = client1;
+    c2 = client2;
+    await Promise.all([client1.open(), client2.open()]);
+
+    // Host creates room with initial accessory
+    client1.send({ type: 'create_room', name: 'HostCorgi', animal: 'corgi', accessory: 'goggles' });
+    const joined1 = await client1.waitFor((m) => m.type === 'room_joined');
+    assert.equal(joined1.type, 'room_joined');
+    const roomCode = joined1.roomCode;
+    assert.match(roomCode, /^[A-Z0-9]{4}$/, `Room code should be 4 chars, got ${roomCode}`);
+    assert.equal(joined1.lobby.players[0]?.accessory, 'goggles', 'Host initial accessory should be goggles');
+
+    // Guest joins room with initial accessory
+    client2.send({ type: 'join_room', roomCode, name: 'GuestCat', animal: 'cat', accessory: 'scarf' });
+    const joined2 = await client2.waitFor((m) => m.type === 'room_joined');
+    assert.equal(joined2.type, 'room_joined');
+    assert.equal(joined2.roomCode, roomCode);
+    await client1.waitFor((m) => m.type === 'lobby_state' && m.lobby.players.length === 2);
+
+    // Switch animals + accessories + ready + update settings
+    client1.send({ type: 'select_animal', animal: 'panda' });
+    client1.send({ type: 'select_accessory', accessory: 'beanie' });
+    client2.send({ type: 'select_animal', animal: 'duck' });
+    client2.send({ type: 'select_accessory', accessory: 'cape' });
+    client2.send({ type: 'toggle_ready' });
+    client1.send({ type: 'update_settings', settings: { map: 'iceberg', botCount: 2, targetScore: 2 } });
+
+    await client2.waitFor(
+      (m) =>
+        m.type === 'lobby_state' &&
+        m.lobby.settings.map === 'iceberg' &&
+        m.lobby.settings.botCount === 2 &&
+        m.lobby.players.some(
+          (p) => p.id === client1.playerId && p.animal === 'panda' && p.accessory === 'beanie'
+        ) &&
+        m.lobby.players.some(
+          (p) => p.id === client2.playerId && p.animal === 'duck' && p.accessory === 'cape' && p.ready
+        )
+    );
+
+    // Start match
+    client1.send({ type: 'start_game' });
+    const [firstSnapMsg1, firstSnapMsg2] = await Promise.all([
+      client1.waitFor((m) => m.type === 'game_snapshot'),
+      client2.waitFor((m) => m.type === 'game_snapshot'),
+    ]);
+    assert.equal(firstSnapMsg1.type, 'game_snapshot');
+    assert.equal(firstSnapMsg2.type, 'game_snapshot');
+    assert.equal(firstSnapMsg1.snapshot.map, 'iceberg');
+    assert.equal(firstSnapMsg1.snapshot.fighters.length, 4, 'Expected 2 players + 2 bots = 4 fighters');
+    assert.equal(
+      firstSnapMsg1.snapshot.fighters.find((f) => f.id === client1.playerId)?.accessory,
+      'beanie',
+      'Player 1 accessory should carry into match snapshot'
+    );
+    assert.equal(
+      firstSnapMsg1.snapshot.fighters.find((f) => f.id === client2.playerId)?.accessory,
+      'cape',
+      'Player 2 accessory should carry into match snapshot'
+    );
+
+    const initialPos = new Map<string, { x: number; z: number }>();
+    for (const f of firstSnapMsg1.snapshot.fighters) {
+      initialPos.set(f.id, { x: f.x, z: f.z });
+    }
+
+    // Drive both players with inputs over ~1.2 seconds
+    for (let step = 0; step < 30; step++) {
+      client1.send({
+        type: 'input',
+        input: makeInput({
+          moveX: 1,
+          moveZ: 0.35,
+          sprint: true,
+          jump: step === 4,
+          punch: step === 10 || step === 20,
+        }),
+      });
+      client2.send({
+        type: 'input',
+        input: makeInput({
+          moveX: -1,
+          moveZ: -0.35,
+          sprint: true,
+          headbutt: step === 12,
+        }),
+      });
+      await delay(40);
+    }
+
+    assert.ok(client1.snapshots.length >= 10, `Expected c1 to receive >=10 snapshots, got ${client1.snapshots.length}`);
+    assert.ok(client2.snapshots.length >= 10, `Expected c2 to receive >=10 snapshots, got ${client2.snapshots.length}`);
+
+    const latest1 = client1.snapshots[client1.snapshots.length - 1];
+    const latest2 = client2.snapshots[client2.snapshots.length - 1];
+    assertFiniteSnapshot(latest1, 'ws-c1-latest');
+    assertFiniteSnapshot(latest2, 'ws-c2-latest');
+
+    const movedEnough = (f: FighterSnapshot): boolean => {
+      const init = initialPos.get(f.id)!;
+      return Math.hypot(f.x - init.x, f.z - init.z) > 0.4;
+    };
+
+    const p1Latest = latest1.fighters.find((f) => f.id === client1.playerId)!;
+    const p2Latest = latest2.fighters.find((f) => f.id === client2.playerId)!;
+    const botsLatest = latest1.fighters.filter((f) => f.isBot);
+
+    assert.ok(movedEnough(p1Latest), 'Player 1 should move from spawn in game_snapshot');
+    assert.ok(movedEnough(p2Latest), 'Player 2 should move from spawn in game_snapshot');
+    assert.ok(botsLatest.some(movedEnough), 'Bots should move in game_snapshot');
+
+    console.log(
+      `   ✓ Server /api/lan-info, room ${roomCode}, animal switch, match start, and ${client1.snapshots.length}/${client2.snapshots.length} synced snapshots verified.`
+    );
+  } catch (err) {
+    console.error('Server stdout:', stdout);
+    console.error('Server stderr:', stderr);
+    throw err;
+  } finally {
+    c1?.close();
+    c2?.close();
+    await terminateProcess(proc);
+  }
+}
+
+async function main(): Promise<void> {
+  verifyScriptedCombatAndWeapons();
+  for (const mapId of ['submarine', 'iceberg', 'skywing'] as const) {
+    verifyMapSimulation(mapId);
+  }
+  await verifyMultiplayerServerE2E();
+  console.log('\nALL AUTOMATED VERIFICATION CHECKS PASSED!');
+}
+
+main().catch((err) => {
+  console.error('\nVERIFICATION FAILED:', err);
+  process.exit(1);
+});

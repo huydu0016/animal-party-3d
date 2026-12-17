@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: animal-party-3d
+    runtime: node
+    plan: free
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/lan-info
+    envVars:
+      - key: NODE_VERSION
+        value: 22.14.0

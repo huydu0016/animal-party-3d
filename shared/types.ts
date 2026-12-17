@@ -1,0 +1,267 @@
+export type AnimalId = 'corgi' | 'cat' | 'duck' | 'panda' | 'bunny' | 'croc';
+
+export type MapId = 'submarine' | 'iceberg' | 'skywing';
+
+export type MapChoice = MapId | 'random';
+
+export type WeaponType = 'pan' | 'bat' | 'bomb' | 'mallet' | 'candy';
+
+export type FighterAction =
+  | 'idle'
+  | 'run'
+  | 'jump'
+  | 'punch'
+  | 'dropkick'
+  | 'headbutt'
+  | 'grabbing'
+  | 'carrying'
+  | 'ko'
+  | 'eliminated'
+  | 'celebrate';
+
+export type EmoteType = 'wave' | 'dance' | 'angry';
+
+export type AccessoryId = 'none' | 'goggles' | 'sunglasses' | 'beanie' | 'scarf' | 'cape';
+
+export interface AccessoryMetadata {
+  id: AccessoryId;
+  name: string;
+  emoji: string;
+  description: string;
+}
+
+export interface PlayerInput {
+  moveX: number;
+  moveZ: number;
+  sprint: boolean;
+  jump: boolean;
+  punch: boolean;
+  grab: boolean;
+  dropkick: boolean;
+  headbutt: boolean;
+  emote?: EmoteType | null;
+  seq?: number;
+}
+
+export interface RosterEntry {
+  id: string;
+  name: string;
+  animal: AnimalId;
+  isBot: boolean;
+  color: string;
+  accessory?: AccessoryId;
+}
+
+export interface MatchConfig {
+  map: MapChoice;
+  targetScore: number;
+  roster: RosterEntry[];
+}
+
+export interface FighterSnapshot {
+  id: string;
+  name: string;
+  animal: AnimalId;
+  isBot: boolean;
+  color: string;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  facing: number;
+  tiltX: number;
+  tiltZ: number;
+  spinY: number;
+  grounded: boolean;
+  stamina: number;
+  maxStamina: number;
+  hp: number;
+  maxHp: number;
+  koTimer: number;
+  maxKoTimer: number;
+  action: FighterAction;
+  actionTimer: number;
+  punchHand: 'left' | 'right';
+  grabTargetId: string | null;
+  grabbedById: string | null;
+  weaponId: string | null;
+  weaponType: WeaponType | null;
+  powerTimer: number;
+  alive: boolean;
+  score: number;
+  emote: EmoteType | null;
+  emoteTimer: number;
+  invulnTimer: number;
+  accessory?: AccessoryId;
+}
+
+export interface WeaponSnapshot {
+  id: string;
+  type: WeaponType;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  rotY: number;
+  holderId: string | null;
+  fuseTimer: number;
+  maxFuse: number;
+  dropping: boolean;
+  dropTargetY: number;
+}
+
+export interface IceTileState {
+  id: number;
+  x: number;
+  z: number;
+  state: 'solid' | 'shaking' | 'sinking' | 'gone';
+  sinkY: number;
+}
+
+export type HazardSnapshot =
+  | { map: 'submarine'; waterLevel: number; rising: boolean; warning: string | null }
+  | { map: 'iceberg'; tiles: IceTileState[]; warning: string | null }
+  | {
+      map: 'skywing';
+      windX: number;
+      windZ: number;
+      windStrength: number;
+      planeTiltZ: number;
+      warning: string | null;
+    };
+
+export type GameEventType =
+  | 'hit'
+  | 'ko'
+  | 'wake'
+  | 'grab'
+  | 'throw'
+  | 'dropkick'
+  | 'headbutt'
+  | 'pickup'
+  | 'weaponDrop'
+  | 'explosion'
+  | 'splash'
+  | 'fallout'
+  | 'powerup'
+  | 'roundStart'
+  | 'roundEnd'
+  | 'matchEnd'
+  | 'emote';
+
+export interface GameEvent {
+  id: string;
+  type: GameEventType;
+  x: number;
+  y: number;
+  z: number;
+  actorId?: string;
+  targetId?: string;
+  weaponType?: WeaponType;
+  animal?: AnimalId;
+  text?: string;
+  intensity?: number;
+}
+
+export interface GameSnapshot {
+  phase: 'playing' | 'round_end' | 'match_end';
+  map: MapId;
+  round: number;
+  targetScore: number;
+  roundTimer: number;
+  phaseTimer: number;
+  winnerId: string | null;
+  winnerName: string | null;
+  fighters: FighterSnapshot[];
+  weapons: WeaponSnapshot[];
+  hazard: HazardSnapshot;
+  events: GameEvent[];
+}
+
+export interface LobbyPlayer {
+  id: string;
+  name: string;
+  animal: AnimalId;
+  color: string;
+  isHost: boolean;
+  ready: boolean;
+  accessory?: AccessoryId;
+}
+
+export interface LobbySettings {
+  map: MapChoice;
+  botCount: number;
+  targetScore: number;
+}
+
+export interface LobbyState {
+  roomCode: string;
+  hostId: string;
+  phase: 'lobby' | 'playing';
+  settings: LobbySettings;
+  players: LobbyPlayer[];
+  maxFighters: number;
+}
+
+export interface LanInfo {
+  ips: string[];
+  port: number;
+  publicUrl?: string | null;
+}
+
+export type ClientMessage =
+  | { type: 'create_room'; name: string; animal: AnimalId; accessory?: AccessoryId }
+  | { type: 'join_room'; roomCode: string; name: string; animal: AnimalId; accessory?: AccessoryId }
+  | { type: 'select_animal'; animal: AnimalId }
+  | { type: 'select_accessory'; accessory: AccessoryId }
+  | { type: 'update_settings'; settings: Partial<LobbySettings> }
+  | { type: 'toggle_ready' }
+  | { type: 'start_game' }
+  | { type: 'input'; input: PlayerInput }
+  | { type: 'play_again' }
+  | { type: 'leave_room' };
+
+export type ServerMessage =
+  | { type: 'room_joined'; roomCode: string; playerId: string; lobby: LobbyState }
+  | { type: 'lobby_state'; lobby: LobbyState }
+  | { type: 'game_snapshot'; snapshot: GameSnapshot }
+  | { type: 'error'; message: string };
+
+export interface AnimalMetadata {
+  id: AnimalId;
+  name: string;
+  subtitle: string;
+  emoji: string;
+  primaryColor: string;
+  secondaryColor: string;
+  accentColor: string;
+  tagline: string;
+}
+
+export interface MapMetadata {
+  id: MapId;
+  name: string;
+  description: string;
+  hazardLabel: string;
+  friction: number;
+  killY: number;
+  roundDuration: number;
+  spawnPoints: Array<[number, number, number]>;
+}
+
+export interface WeaponMetadata {
+  type: WeaponType;
+  name: string;
+  range: number;
+  damage: number;
+  knockback: number;
+  stunDuration: number;
+  uses: number;
+  cooldown: number;
+  fuseTime: number;
+  isConsumable?: boolean;
+}

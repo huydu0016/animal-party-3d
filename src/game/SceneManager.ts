@@ -1,0 +1,965 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import type {
+  AccessoryId,
+  AnimalId,
+  FighterSnapshot,
+  GameEvent,
+  GameSnapshot,
+  HazardSnapshot,
+  MapId,
+} from '../../shared/types';
+import { AnimalMeshFactory, type AnimalRig } from './AnimalMeshFactory';
+import { ArenaRenderer } from './ArenaRenderer';
+import { CustomModelLoader } from './CustomModelLoader';
+import { VfxManager } from './VfxManager';
+import {
+  WeaponMeshFactory,
+  disposeHierarchy,
+  type WeaponVisual,
+} from './WeaponMeshFactory';
+
+type SceneMode = 'menu' | 'match' | 'podium';
+
+interface FighterInterp {
+  pos: THREE.Vector3;
+  facing: number;
+  lastDustAt: number;
+}
+
+interface PodiumEntry {
+  rig: AnimalRig;
+  rank: number;
+}
+
+function shortestAngleDiff(from: number, to: number): number {
+  let diff = (to - from) % (Math.PI * 2);
+  if (diff > Math.PI) diff -= Math.PI * 2;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return diff;
+}
+
+export class SceneManager {
+  private readonly container: HTMLElement;
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene: THREE.Scene;
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly envRenderTarget: THREE.WebGLRenderTarget;
+
+  private readonly sunLight: THREE.DirectionalLight;
+  private readonly hemiLight: THREE.HemisphereLight;
+  private readonly skyUniforms: {
+    topColor: { value: THREE.Color };
+    bottomColor: { value: THREE.Color };
+  };
+  private readonly skyDome: THREE.Mesh;
+
+  private readonly animalFactory = new AnimalMeshFactory();
+  private readonly weaponFactory = new WeaponMeshFactory();
+  private readonly arenaRenderer = new ArenaRenderer();
+  private readonly vfx = new VfxManager();
+  private readonly customModels = new CustomModelLoader();
+
+  private mode: SceneMode = 'menu';
+  private elapsedTime = 0;
+
+  // Menu diorama & turntable drag state
+  private readonly menuGroup = new THREE.Group();
+  private menuTurntable: THREE.Group | null = null;
+  private menuClouds: THREE.Group[] = [];
+  private menuRig: AnimalRig | null = null;
+  private menuAnimalId: AnimalId = 'corgi';
+  private menuAccessoryId: AccessoryId = 'none';
+  private menuCelebrateTimer = 0;
+  private menuTurntableAngle = -0.3;
+  private menuPopScale = 1;
+  private menuDragging = false;
+  private menuDragPointerId = -1;
+  private menuLastPointerX = 0;
+  private menuDragVel = 0;
+  private menuAutoSpinPause = 0;
+
+  // Match state
+  private readonly matchGroup = new THREE.Group();
+  private readonly fighterRigs = new Map<string, AnimalRig>();
+  private readonly fighterInterp = new Map<string, FighterInterp>();
+  private readonly weaponVisuals = new Map<string, WeaponVisual>();
+  private latestHazard: HazardSnapshot | null = null;
+
+  // Dynamic camera & shake state
+  private readonly camTargetPos = new THREE.Vector3(0, 10.5, 16.5);
+  private readonly camTargetLook = new THREE.Vector3(0, 0.5, 0);
+  private readonly camCurrentLook = new THREE.Vector3(0, 0.5, 0);
+  private readonly camBasePos = new THREE.Vector3(0, 10.5, 16.5);
+  private shakeIntensity = 0;
+
+  // Podium state
+  private readonly podiumGroup = new THREE.Group();
+  private podiumEntries: PodiumEntry[] = [];
+
+  private disposed = false;
+
+  private readonly onPointerDown = (e: PointerEvent): void => {
+    if (this.mode !== 'menu' || e.button !== 0) return;
+    this.menuDragging = true;
+    this.menuDragPointerId = e.pointerId;
+    this.menuLastPointerX = e.clientX;
+    this.menuDragVel = 0;
+    this.renderer.domElement.style.cursor = 'grabbing';
+    try {
+      this.renderer.domElement.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore capture errors on synthetic events
+    }
+  };
+
+  private readonly onPointerMove = (e: PointerEvent): void => {
+    if (!this.menuDragging || e.pointerId !== this.menuDragPointerId || this.mode !== 'menu') {
+      return;
+    }
+    const dx = e.clientX - this.menuLastPointerX;
+    this.menuLastPointerX = e.clientX;
+    const deltaAngle = dx * 0.011;
+    this.menuTurntableAngle += deltaAngle;
+    this.menuDragVel = THREE.MathUtils.clamp(deltaAngle * 42, -10, 10);
+    this.menuAutoSpinPause = 1.1;
+  };
+
+  private readonly onPointerUp = (e: PointerEvent): void => {
+    if (!this.menuDragging || e.pointerId !== this.menuDragPointerId) return;
+    this.menuDragging = false;
+    this.menuDragPointerId = -1;
+    this.renderer.domElement.style.cursor = this.mode === 'menu' ? 'grab' : '';
+    try {
+      if (this.renderer.domElement.hasPointerCapture(e.pointerId)) {
+        this.renderer.domElement.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore release errors
+    }
+  };
+
+  constructor(container: HTMLElement) {
+    this.container = container;
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.domElement.style.touchAction = 'none';
+
+    this.container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x88dcff);
+    this.scene.fog = new THREE.Fog(0x9ee5ff, 38, 98);
+
+    // Soft studio Image-Based Lighting (RoomEnvironment) for plush sheen & clearcoat highlights
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const roomEnv = new RoomEnvironment();
+    this.envRenderTarget = pmrem.fromScene(roomEnv, 0.04);
+    this.scene.environment = this.envRenderTarget.texture;
+    this.scene.environmentIntensity = 0.42;
+    roomEnv.dispose();
+    pmrem.dispose();
+
+    this.camera = new THREE.PerspectiveCamera(45, 1, 0.1, 220);
+
+    // Bright gradient sky dome
+    this.skyUniforms = {
+      topColor: { value: new THREE.Color(0x4eb8ff) },
+      bottomColor: { value: new THREE.Color(0xe3f7ff) },
+    };
+    const skyMat = new THREE.ShaderMaterial({
+      uniforms: this.skyUniforms,
+      side: THREE.BackSide,
+      depthWrite: false,
+      vertexShader: `
+        varying vec3 vWorldPosition;
+        void main() {
+          vec4 worldPosition = modelMatrix * vec4(position, 1.0);
+          vWorldPosition = worldPosition.xyz;
+          gl_Position = projectionMatrix * viewMatrix * worldPosition;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 topColor;
+        uniform vec3 bottomColor;
+        varying vec3 vWorldPosition;
+        void main() {
+          float h = normalize(vWorldPosition + vec3(0.0, 20.0, 0.0)).y;
+          float t = clamp(h * 1.15, 0.0, 1.0);
+          gl_FragColor = vec4(mix(bottomColor, topColor, pow(t, 0.72)), 1.0);
+        }
+      `,
+    });
+    this.skyDome = new THREE.Mesh(new THREE.SphereGeometry(110, 24, 16), skyMat);
+    this.scene.add(this.skyDome);
+
+    // Warm cheerful lighting
+    this.hemiLight = new THREE.HemisphereLight(0xaee9ff, 0xffd7a8, 0.95);
+    this.scene.add(this.hemiLight);
+
+    this.sunLight = new THREE.DirectionalLight(0xfff6e5, 2.05);
+    this.sunLight.position.set(12, 22, 14);
+    this.sunLight.castShadow = true;
+    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.camera.near = 1;
+    this.sunLight.shadow.camera.far = 65;
+    this.sunLight.shadow.camera.left = -16;
+    this.sunLight.shadow.camera.right = 16;
+    this.sunLight.shadow.camera.top = 16;
+    this.sunLight.shadow.camera.bottom = -16;
+    this.sunLight.shadow.bias = -0.0004;
+    this.sunLight.shadow.normalBias = 0.025;
+    this.scene.add(this.sunLight);
+
+    const rimLight = new THREE.DirectionalLight(0xdaf4ff, 0.58);
+    rimLight.position.set(-14, 9, -12);
+    this.scene.add(rimLight);
+
+    // Root mode containers
+    this.matchGroup.add(this.arenaRenderer.root);
+    this.scene.add(this.menuGroup, this.matchGroup, this.podiumGroup, this.vfx.root);
+
+    const canvas = this.renderer.domElement;
+    canvas.addEventListener('pointerdown', this.onPointerDown);
+    window.addEventListener('pointermove', this.onPointerMove);
+    window.addEventListener('pointerup', this.onPointerUp);
+    window.addEventListener('pointercancel', this.onPointerUp);
+
+    void this.customModels.initFromManifest().then(() => {
+      if (!this.disposed && this.menuRig && this.customModels.hasCustomModel(this.menuRig.animal)) {
+        this.animalFactory.applyCustomModel(this.menuRig, this.customModels);
+      }
+    });
+
+    this.resize();
+  }
+
+  public setModeMenu(animal: AnimalId, accessory?: AccessoryId): void {
+    this.clearMatchState();
+    this.clearPodiumState();
+    this.vfx.clear();
+
+    this.mode = 'menu';
+    this.menuGroup.visible = true;
+    this.matchGroup.visible = false;
+    this.podiumGroup.visible = false;
+    this.renderer.domElement.style.cursor = 'grab';
+
+    if (accessory !== undefined) {
+      this.menuAccessoryId = accessory;
+    }
+
+    this.applySkyPalette(0x52c2ff, 0xe8f9ff, 0x9ce3ff);
+
+    if (!this.menuTurntable) {
+      this.buildMenuDiorama();
+    }
+
+    this.menuTurntableAngle = -0.3;
+    this.menuDragVel = 0;
+    this.menuAutoSpinPause = 0;
+    if (this.menuTurntable) {
+      this.menuTurntable.rotation.y = this.menuTurntableAngle;
+    }
+
+    this.setMenuAnimal(animal, false, this.menuAccessoryId);
+    this.menuCelebrateTimer = 0;
+    this.menuPopScale = 1;
+    if (this.menuRig) {
+      this.menuRig.root.scale.setScalar(1);
+    }
+    this.snapMenuCamera();
+  }
+
+  public setMenuAnimal(animal: AnimalId, celebrate = false, accessory?: AccessoryId): void {
+    if (accessory !== undefined) {
+      this.menuAccessoryId = accessory;
+    }
+
+    const changed = !this.menuRig || this.menuAnimalId !== animal;
+    this.menuAnimalId = animal;
+
+    if (changed) {
+      if (this.menuRig && this.menuTurntable) {
+        this.menuTurntable.remove(this.menuRig.root);
+        this.animalFactory.disposeRig(this.menuRig);
+        this.menuRig = null;
+      }
+      const rig = this.animalFactory.createRig(
+        'menu-preview',
+        animal,
+        '',
+        '#ffd13b',
+        false,
+        this.menuAccessoryId,
+        this.customModels
+      );
+      rig.root.position.set(0, 0.55, 0);
+      this.menuTurntable?.add(rig.root);
+      this.menuRig = rig;
+      this.menuPopScale = 0.72;
+    } else if (this.menuRig) {
+      this.animalFactory.setRigAccessory(this.menuRig, this.menuAccessoryId);
+    }
+
+    if (celebrate) {
+      this.menuCelebrateTimer = 1.15;
+    } else if (changed) {
+      this.menuCelebrateTimer = 0;
+    }
+  }
+
+  public setMenuAccessory(accessory: AccessoryId): void {
+    const changed = this.menuAccessoryId !== accessory;
+    this.menuAccessoryId = accessory;
+    if (this.menuRig) {
+      this.animalFactory.setRigAccessory(this.menuRig, accessory);
+      if (changed) {
+        this.menuPopScale = 0.88;
+        this.menuCelebrateTimer = Math.max(this.menuCelebrateTimer, 0.55);
+      }
+    }
+  }
+
+  public async loadCustomAnimalGlb(animal: AnimalId, file: File): Promise<boolean> {
+    const ok = await this.customModels.loadFromFile(animal, file);
+    if (!ok || this.disposed) return false;
+    this.refreshAnimalRigs(animal);
+    if (this.mode === 'menu' && this.menuAnimalId === animal) {
+      this.menuPopScale = 0.76;
+      this.menuCelebrateTimer = 0.65;
+    }
+    return true;
+  }
+
+  public clearCustomAnimalGlb(animal: AnimalId): void {
+    this.customModels.clearCustomModel(animal);
+    this.refreshAnimalRigs(animal);
+    if (this.mode === 'menu' && this.menuAnimalId === animal) {
+      this.menuPopScale = 0.84;
+    }
+  }
+
+  public hasCustomAnimalGlb(animal: AnimalId): boolean {
+    return this.customModels.hasCustomModel(animal);
+  }
+
+  public setModeMatch(map: MapId): void {
+    this.clearMenuState();
+    this.clearPodiumState();
+    this.clearMatchState();
+    this.vfx.clear();
+
+    this.mode = 'match';
+    this.menuGroup.visible = false;
+    this.matchGroup.visible = true;
+    this.podiumGroup.visible = false;
+    this.menuDragging = false;
+    this.renderer.domElement.style.cursor = '';
+
+    if (this.camera.fov !== 45) {
+      this.camera.fov = 45;
+      this.camera.updateProjectionMatrix();
+    }
+
+    this.arenaRenderer.loadMap(map);
+    const sky = this.arenaRenderer.getSkyColor(map);
+    if (map === 'iceberg') {
+      this.applySkyPalette(0x6fd0ff, 0xecf9ff, 0xb2ebff);
+    } else if (map === 'skywing') {
+      this.applySkyPalette(0x3ea8ff, 0xdef5ff, sky);
+    } else {
+      this.applySkyPalette(0x4fc3ff, 0xd8f6ff, sky);
+    }
+
+    this.camBasePos.set(0, 10.5, 16.5);
+    this.camTargetPos.copy(this.camBasePos);
+    this.camCurrentLook.set(0, 0.4, 0);
+    this.camTargetLook.copy(this.camCurrentLook);
+    this.camera.position.copy(this.camBasePos);
+    this.camera.lookAt(this.camCurrentLook);
+  }
+
+  public setModePodium(snapshot: GameSnapshot): void {
+    this.clearMenuState();
+    this.clearMatchState();
+    this.clearPodiumState();
+    this.vfx.clear();
+
+    this.mode = 'podium';
+    this.menuGroup.visible = false;
+    this.matchGroup.visible = false;
+    this.podiumGroup.visible = true;
+    this.menuDragging = false;
+    this.renderer.domElement.style.cursor = '';
+
+    if (this.camera.fov !== 45) {
+      this.camera.fov = 45;
+      this.camera.updateProjectionMatrix();
+    }
+
+    this.applySkyPalette(0x62b6ff, 0xfff1d6, 0xbce6ff);
+    this.buildPodiumStage(snapshot);
+    this.vfx.setConfettiActive(true, new THREE.Vector3(0, 6.4, 0));
+    this.snapPodiumCamera();
+  }
+
+  public updateMatch(snapshot: GameSnapshot, dt: number, localPlayerId?: string | null): void {
+    if (this.mode !== 'match') return;
+
+    this.latestHazard = snapshot.hazard;
+    this.arenaRenderer.update(snapshot.hazard, dt, this.elapsedTime);
+
+    let maxScore = 0;
+    for (const f of snapshot.fighters) {
+      if (f.score > maxScore) maxScore = f.score;
+    }
+
+    const activeFighterIds = new Set<string>();
+    const alivePoints: THREE.Vector3[] = [];
+    let localPos: THREE.Vector3 | null = null;
+
+    for (const f of snapshot.fighters) {
+      activeFighterIds.add(f.id);
+
+      let rig = this.fighterRigs.get(f.id);
+      if (!rig || rig.animal !== f.animal) {
+        if (rig) {
+          this.matchGroup.remove(rig.root);
+          this.animalFactory.disposeRig(rig);
+        }
+        rig = this.animalFactory.createRig(
+          f.id,
+          f.animal,
+          f.name,
+          f.color,
+          true,
+          f.accessory ?? 'none',
+          this.customModels
+        );
+        this.fighterRigs.set(f.id, rig);
+        this.matchGroup.add(rig.root);
+      }
+
+      let interp = this.fighterInterp.get(f.id);
+      if (!interp) {
+        interp = {
+          pos: new THREE.Vector3(f.x, f.y, f.z),
+          facing: f.facing,
+          lastDustAt: 0,
+        };
+        this.fighterInterp.set(f.id, interp);
+      } else {
+        const distSq =
+          (f.x - interp.pos.x) ** 2 + (f.y - interp.pos.y) ** 2 + (f.z - interp.pos.z) ** 2;
+        if (distSq > 20) {
+          interp.pos.set(f.x, f.y, f.z);
+          interp.facing = f.facing;
+        } else {
+          const alpha = 1 - Math.exp(-20 * dt);
+          interp.pos.x += (f.x - interp.pos.x) * alpha;
+          interp.pos.y += (f.y - interp.pos.y) * alpha;
+          interp.pos.z += (f.z - interp.pos.z) * alpha;
+          interp.facing += shortestAngleDiff(interp.facing, f.facing) * alpha;
+        }
+      }
+
+      if (f.alive && f.grounded && f.action === 'run' && this.elapsedTime - interp.lastDustAt > 0.22) {
+        interp.lastDustAt = this.elapsedTime;
+        this.vfx.spawnDust(interp.pos.x, interp.pos.y - 0.52, interp.pos.z);
+      }
+
+      this.animalFactory.updateRig(rig, f, dt, this.elapsedTime, {
+        isLeader: maxScore > 0 && f.score === maxScore,
+        showHud: true,
+        renderPos: interp.pos,
+        renderFacing: interp.facing,
+      });
+
+      if (f.alive) {
+        alivePoints.push(interp.pos);
+        if (localPlayerId && f.id === localPlayerId) {
+          localPos = interp.pos;
+        }
+      }
+    }
+
+    for (const [id, rig] of this.fighterRigs.entries()) {
+      if (!activeFighterIds.has(id)) {
+        this.matchGroup.remove(rig.root);
+        this.animalFactory.disposeRig(rig);
+        this.fighterRigs.delete(id);
+        this.fighterInterp.delete(id);
+      }
+    }
+
+    const activeWeaponIds = new Set<string>();
+    for (const w of snapshot.weapons) {
+      activeWeaponIds.add(w.id);
+      let visual = this.weaponVisuals.get(w.id);
+      if (!visual || visual.type !== w.type) {
+        if (visual) {
+          this.matchGroup.remove(visual.root);
+          this.weaponFactory.disposeWeaponVisual(visual);
+        }
+        visual = this.weaponFactory.createWeaponVisual(w);
+        this.weaponVisuals.set(w.id, visual);
+        this.matchGroup.add(visual.root);
+      }
+      this.weaponFactory.updateWeaponVisual(visual, w, this.elapsedTime);
+    }
+
+    for (const [id, visual] of this.weaponVisuals.entries()) {
+      if (!activeWeaponIds.has(id)) {
+        this.matchGroup.remove(visual.root);
+        this.weaponFactory.disposeWeaponVisual(visual);
+        this.weaponVisuals.delete(id);
+      }
+    }
+
+    this.updateMatchCamera(alivePoints, localPos, dt);
+  }
+
+  public handleEvents(events: GameEvent[]): void {
+    if (!events || events.length === 0) return;
+    this.vfx.handleEvents(events);
+
+    for (const ev of events) {
+      const intensity = ev.intensity ?? 1;
+      if (ev.type === 'explosion') {
+        this.shakeIntensity = Math.min(0.75, Math.max(this.shakeIntensity, 0.52 * intensity));
+      } else if (ev.type === 'ko') {
+        this.shakeIntensity = Math.min(0.55, Math.max(this.shakeIntensity, 0.3));
+      } else if (ev.type === 'hit') {
+        const boost =
+          ev.weaponType === 'pan' || ev.weaponType === 'mallet' || ev.weaponType === 'bat'
+            ? 0.22
+            : 0.12;
+        this.shakeIntensity = Math.min(0.45, Math.max(this.shakeIntensity, boost * intensity));
+      } else if (ev.type === 'headbutt') {
+        this.shakeIntensity = Math.min(0.4, Math.max(this.shakeIntensity, 0.18));
+      }
+    }
+  }
+
+  public render(dt: number): void {
+    if (this.disposed) return;
+
+    const clampedDt = Math.min(Math.max(dt, 0.001), 0.05);
+    this.elapsedTime += clampedDt;
+    this.skyDome.position.copy(this.camera.position);
+
+    if (this.mode === 'menu') {
+      this.renderMenu(clampedDt);
+    } else if (this.mode === 'match') {
+      this.renderMatch(clampedDt);
+    } else if (this.mode === 'podium') {
+      this.renderPodium(clampedDt);
+    }
+
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  public resize(): void {
+    if (this.disposed) return;
+    const width = Math.max(1, this.container.clientWidth || window.innerWidth);
+    const height = Math.max(1, this.container.clientHeight || window.innerHeight);
+
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(width, height, false);
+
+    if (this.mode === 'menu') {
+      this.snapMenuCamera();
+    } else if (this.mode === 'podium') {
+      this.snapPodiumCamera();
+    }
+  }
+
+  public getCanvas(): HTMLCanvasElement {
+    return this.renderer.domElement;
+  }
+
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+
+    const canvas = this.renderer.domElement;
+    canvas.removeEventListener('pointerdown', this.onPointerDown);
+    window.removeEventListener('pointermove', this.onPointerMove);
+    window.removeEventListener('pointerup', this.onPointerUp);
+    window.removeEventListener('pointercancel', this.onPointerUp);
+
+    this.clearMenuState();
+    this.clearMatchState();
+    this.clearPodiumState();
+    this.arenaRenderer.dispose();
+    this.vfx.dispose();
+    this.customModels.dispose();
+    this.scene.environment = null;
+    this.envRenderTarget.dispose();
+    disposeHierarchy(this.skyDome);
+    this.renderer.dispose();
+    if (canvas.parentElement === this.container) {
+      this.container.removeChild(canvas);
+    }
+  }
+
+  private refreshAnimalRigs(animal: AnimalId): void {
+    if (this.menuRig && this.menuRig.animal === animal) {
+      this.animalFactory.applyCustomModel(this.menuRig, this.customModels);
+    }
+    for (const rig of this.fighterRigs.values()) {
+      if (rig.animal === animal) {
+        this.animalFactory.applyCustomModel(rig, this.customModels);
+      }
+    }
+  }
+
+  private renderMenu(dt: number): void {
+    if (this.menuCelebrateTimer > 0) {
+      this.menuCelebrateTimer = Math.max(0, this.menuCelebrateTimer - dt);
+    }
+    if (this.menuAutoSpinPause > 0) {
+      this.menuAutoSpinPause = Math.max(0, this.menuAutoSpinPause - dt);
+    }
+    this.menuPopScale += (1 - this.menuPopScale) * Math.min(1, dt * 14);
+
+    if (this.menuTurntable) {
+      if (!this.menuDragging) {
+        if (Math.abs(this.menuDragVel) > 0.02) {
+          this.menuTurntableAngle += this.menuDragVel * dt;
+          this.menuDragVel *= Math.exp(-5.5 * dt);
+        } else if (this.menuAutoSpinPause <= 0) {
+          const spinSpeed = this.menuCelebrateTimer > 0 ? 3.0 : 0.42;
+          this.menuTurntableAngle += dt * spinSpeed;
+        }
+      }
+      this.menuTurntable.rotation.y = this.menuTurntableAngle;
+    }
+
+    if (this.menuRig) {
+      this.menuRig.root.scale.setScalar(this.menuPopScale);
+      this.animalFactory.updateMenuPose(
+        this.menuRig,
+        dt,
+        this.elapsedTime,
+        this.menuCelebrateTimer > 0
+      );
+    }
+
+    for (let i = 0; i < this.menuClouds.length; i++) {
+      const c = this.menuClouds[i];
+      c.position.y += Math.sin(this.elapsedTime * 1.1 + i * 1.4) * dt * 0.14;
+    }
+  }
+
+  private renderMatch(dt: number): void {
+    if (this.latestHazard) {
+      this.arenaRenderer.update(this.latestHazard, dt, this.elapsedTime);
+    }
+    this.vfx.update(dt);
+
+    const camSmooth = 1 - Math.exp(-5.5 * dt);
+    this.camBasePos.lerp(this.camTargetPos, camSmooth);
+    this.camCurrentLook.lerp(this.camTargetLook, camSmooth);
+
+    this.camera.position.copy(this.camBasePos);
+    if (this.shakeIntensity > 0.005) {
+      this.camera.position.x += (Math.random() - 0.5) * this.shakeIntensity;
+      this.camera.position.y += (Math.random() - 0.5) * this.shakeIntensity * 0.7;
+      this.camera.position.z += (Math.random() - 0.5) * this.shakeIntensity * 0.5;
+      this.shakeIntensity *= Math.exp(-12 * dt);
+    } else {
+      this.shakeIntensity = 0;
+    }
+    this.camera.lookAt(this.camCurrentLook);
+  }
+
+  private renderPodium(dt: number): void {
+    this.vfx.update(dt);
+    for (const entry of this.podiumEntries) {
+      this.animalFactory.updatePodiumPose(entry.rig, dt, this.elapsedTime, entry.rank);
+    }
+    const wide = this.camera.aspect >= 1.05;
+    const baseX = wide ? -0.95 : 0;
+    const baseY = wide ? 2.4 : 2.1;
+    this.camera.position.set(
+      baseX + Math.sin(this.elapsedTime * 0.45) * 0.45,
+      baseY,
+      8.8
+    );
+    this.camera.lookAt(baseX, 1.35, 0);
+  }
+
+  private updateMatchCamera(
+    alivePoints: THREE.Vector3[],
+    localPos: THREE.Vector3 | null,
+    _dt: number
+  ): void {
+    if (alivePoints.length === 0) {
+      this.camTargetLook.set(0, 0.5, 0);
+      this.camTargetPos.set(0, 11.2, 17.8);
+      return;
+    }
+
+    const centroid = new THREE.Vector3();
+    for (const p of alivePoints) {
+      centroid.add(p);
+    }
+    centroid.divideScalar(alivePoints.length);
+
+    if (localPos) {
+      centroid.lerp(localPos, 0.25);
+    }
+    centroid.lerp(new THREE.Vector3(0, 0.5, 0), 0.22);
+
+    let maxSpan = 3.5;
+    for (const p of alivePoints) {
+      const dx = Math.abs(p.x - centroid.x);
+      const dz = Math.abs(p.z - centroid.z);
+      const dy = Math.abs(p.y - centroid.y);
+      maxSpan = Math.max(maxSpan, dx * 1.15, dz * 1.35, dy * 1.2);
+    }
+
+    const dist = THREE.MathUtils.clamp(11.2 + maxSpan * 1.15, 13.5, 25.0);
+    this.camTargetLook.set(centroid.x, Math.max(-0.5, centroid.y + 0.35), centroid.z);
+    this.camTargetPos.set(
+      this.camTargetLook.x,
+      this.camTargetLook.y + dist * 0.62,
+      this.camTargetLook.z + dist * 0.88
+    );
+  }
+
+  private buildMenuDiorama(): void {
+    const turntable = new THREE.Group();
+    this.menuGroup.add(turntable);
+    this.menuTurntable = turntable;
+
+    const woodMat = new THREE.MeshStandardMaterial({
+      color: 0xb06d3b,
+      roughness: 0.72,
+      metalness: 0.04,
+    });
+    const grassMat = new THREE.MeshStandardMaterial({
+      color: 0x5bd46e,
+      roughness: 0.84,
+      metalness: 0.02,
+    });
+    const rimMat = new THREE.MeshStandardMaterial({
+      color: 0xffd13b,
+      roughness: 0.45,
+      metalness: 0.12,
+    });
+
+    const woodBase = new THREE.Mesh(new THREE.CylinderGeometry(1.45, 1.2, 0.46, 28), woodMat);
+    woodBase.position.y = -0.34;
+    woodBase.receiveShadow = true;
+    woodBase.castShadow = true;
+    turntable.add(woodBase);
+
+    const grassTop = new THREE.Mesh(new THREE.CylinderGeometry(1.52, 1.48, 0.22, 28), grassMat);
+    grassTop.position.y = -0.11;
+    grassTop.receiveShadow = true;
+    grassTop.castShadow = true;
+    turntable.add(grassTop);
+
+    const goldRing = new THREE.Mesh(new THREE.TorusGeometry(1.48, 0.045, 8, 32), rimMat);
+    goldRing.rotation.x = Math.PI / 2;
+    goldRing.position.y = -0.22;
+    turntable.add(goldRing);
+
+    const petalMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 });
+    const centerMat = new THREE.MeshStandardMaterial({ color: 0xffca3a, roughness: 0.5 });
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + 0.3;
+      const r = 1.18 + (i % 2) * 0.12;
+      const fx = Math.cos(a) * r;
+      const fz = Math.sin(a) * r;
+      const flower = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.06, 0.04, 6), petalMat);
+      flower.position.set(fx, 0.02, fz);
+      turntable.add(flower);
+
+      const dot = new THREE.Mesh(new THREE.SphereGeometry(0.04, 8, 8), centerMat);
+      dot.position.set(fx, 0.045, fz);
+      turntable.add(dot);
+    }
+
+    const cloudMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.9,
+      metalness: 0,
+    });
+    const cloudPositions = [
+      new THREE.Vector3(-4.2, 2.2, -5.5),
+      new THREE.Vector3(3.4, 2.5, -6.2),
+      new THREE.Vector3(0.5, -1.6, -5.0),
+    ];
+    for (const cp of cloudPositions) {
+      const cg = new THREE.Group();
+      for (let p = 0; p < 3; p++) {
+        const s = p === 1 ? 0.85 : 0.62;
+        const puff = new THREE.Mesh(new THREE.SphereGeometry(s, 10, 8), cloudMat);
+        puff.scale.set(1.25, 0.8, 0.9);
+        puff.position.set((p - 1) * 0.72, p === 1 ? 0.2 : 0, 0);
+        cg.add(puff);
+      }
+      cg.position.copy(cp);
+      this.menuGroup.add(cg);
+      this.menuClouds.push(cg);
+    }
+  }
+
+  private buildPodiumStage(snapshot: GameSnapshot): void {
+    const floorMat = new THREE.MeshStandardMaterial({
+      color: 0x5bd46e,
+      roughness: 0.8,
+      metalness: 0.04,
+    });
+    const stage = new THREE.Mesh(new THREE.CylinderGeometry(5.5, 5.8, 0.6, 36), floorMat);
+    stage.position.y = -0.3;
+    stage.receiveShadow = true;
+    this.podiumGroup.add(stage);
+
+    const ranked: FighterSnapshot[] = [...snapshot.fighters].sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      if (a.id === snapshot.winnerId) return -1;
+      if (b.id === snapshot.winnerId) return 1;
+      return Number(b.alive) - Number(a.alive);
+    });
+
+    const stepConfigs = [
+      { x: 0, h: 1.55, color: 0xffd23f, trim: 0xfff3b0 },
+      { x: -1.9, h: 1.05, color: 0xc8d3e3, trim: 0xffffff },
+      { x: 1.9, h: 0.72, color: 0xe2955d, trim: 0xffd6b8 },
+    ];
+
+    const top3 = ranked.slice(0, 3);
+    for (let i = 0; i < top3.length; i++) {
+      const fighter = top3[i];
+      const step = stepConfigs[i];
+
+      const pedMat = new THREE.MeshStandardMaterial({
+        color: step.color,
+        roughness: 0.42,
+        metalness: 0.16,
+      });
+      const trimMat = new THREE.MeshStandardMaterial({
+        color: step.trim,
+        roughness: 0.35,
+        metalness: 0.25,
+      });
+
+      const ped = new THREE.Mesh(new THREE.BoxGeometry(1.55, step.h, 1.55), pedMat);
+      ped.position.set(step.x, step.h * 0.5, 0);
+      ped.castShadow = true;
+      ped.receiveShadow = true;
+      this.podiumGroup.add(ped);
+
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(1.68, 0.14, 1.68), trimMat);
+      cap.position.set(step.x, step.h, 0);
+      cap.castShadow = true;
+      cap.receiveShadow = true;
+      this.podiumGroup.add(cap);
+
+      const rig = this.animalFactory.createRig(
+        `podium-${fighter.id}`,
+        fighter.animal,
+        fighter.name,
+        fighter.color,
+        false,
+        fighter.accessory ?? 'none',
+        this.customModels
+      );
+      rig.root.position.set(step.x, step.h + 0.62, 0);
+      rig.crownMesh.visible = !rig.hasCustomModel && i === 0;
+      this.podiumGroup.add(rig.root);
+      this.podiumEntries.push({ rig, rank: i });
+    }
+  }
+
+  private snapMenuCamera(): void {
+    if (this.camera.fov !== 39) {
+      this.camera.fov = 39;
+      this.camera.updateProjectionMatrix();
+    }
+    const wide = this.camera.aspect >= 1.05;
+    if (wide) {
+      this.camera.position.set(-0.98, 1.38, 3.85);
+      this.camera.lookAt(-0.94, 0.56, 0);
+    } else {
+      this.camera.position.set(0, 1.36, 4.35);
+      this.camera.lookAt(0, 0.18, 0);
+    }
+  }
+
+  private snapPodiumCamera(): void {
+    if (this.camera.fov !== 45) {
+      this.camera.fov = 45;
+      this.camera.updateProjectionMatrix();
+    }
+    const wide = this.camera.aspect >= 1.05;
+    const x = wide ? -0.95 : 0;
+    const y = wide ? 2.4 : 2.1;
+    this.camera.position.set(x, y, 8.8);
+    this.camera.lookAt(x, 1.35, 0);
+  }
+
+  private applySkyPalette(topHex: number, bottomHex: number, fogHex: number): void {
+    this.skyUniforms.topColor.value.setHex(topHex);
+    this.skyUniforms.bottomColor.value.setHex(bottomHex);
+    this.scene.background = new THREE.Color(fogHex);
+    if (this.scene.fog instanceof THREE.Fog) {
+      this.scene.fog.color.setHex(fogHex);
+    }
+  }
+
+  private clearMenuState(): void {
+    if (this.menuRig && this.menuTurntable) {
+      this.menuTurntable.remove(this.menuRig.root);
+      this.animalFactory.disposeRig(this.menuRig);
+      this.menuRig = null;
+    }
+    disposeHierarchy(this.menuGroup);
+    this.menuGroup.clear();
+    this.menuTurntable = null;
+    this.menuClouds = [];
+  }
+
+  private clearMatchState(): void {
+    this.arenaRenderer.clear();
+    for (const rig of this.fighterRigs.values()) {
+      this.matchGroup.remove(rig.root);
+      this.animalFactory.disposeRig(rig);
+    }
+    this.fighterRigs.clear();
+    this.fighterInterp.clear();
+
+    for (const visual of this.weaponVisuals.values()) {
+      this.matchGroup.remove(visual.root);
+      this.weaponFactory.disposeWeaponVisual(visual);
+    }
+    this.weaponVisuals.clear();
+    this.latestHazard = null;
+    this.shakeIntensity = 0;
+  }
+
+  private clearPodiumState(): void {
+    for (const entry of this.podiumEntries) {
+      this.podiumGroup.remove(entry.rig.root);
+      this.animalFactory.disposeRig(entry.rig);
+    }
+    this.podiumEntries = [];
+    disposeHierarchy(this.podiumGroup);
+    this.podiumGroup.clear();
+  }
+}

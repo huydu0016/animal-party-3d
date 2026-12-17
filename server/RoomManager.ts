@@ -1,0 +1,535 @@
+import { WebSocket } from 'ws';
+import type {
+  AccessoryId,
+  AnimalId,
+  ClientMessage,
+  LobbyPlayer,
+  LobbySettings,
+  LobbyState,
+  MapChoice,
+  PlayerInput,
+  RosterEntry,
+  ServerMessage,
+} from '../shared/types';
+import {
+  ACCESSORY_IDS,
+  ANIMAL_IDS,
+  BOT_NAMES,
+  MAP_IDS,
+  PHYSICS,
+  PLAYER_COLORS,
+} from '../shared/constants';
+import { GameSimulation } from '../shared/simulation/GameSimulation';
+
+const ROOM_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+interface RoomPlayer extends LobbyPlayer {
+  ws: WebSocket;
+}
+
+interface Room {
+  code: string;
+  hostId: string;
+  phase: 'lobby' | 'playing';
+  settings: LobbySettings;
+  players: RoomPlayer[];
+  simulation: GameSimulation | null;
+  lastTickMs: number;
+  broadcastAccum: number;
+}
+
+interface ClientSession {
+  playerId: string;
+  roomCode: string | null;
+}
+
+export class RoomManager {
+  private rooms = new Map<string, Room>();
+  private sessions = new Map<WebSocket, ClientSession>();
+  private playerSeq = 0;
+  private tickHandle: ReturnType<typeof setInterval>;
+  private pingHandle: ReturnType<typeof setInterval>;
+
+  constructor() {
+    this.tickHandle = setInterval(() => this.tickAllRooms(), 1000 / 60);
+    this.pingHandle = setInterval(() => {
+      for (const ws of this.sessions.keys()) {
+        if (ws.readyState === WebSocket.OPEN) {
+          try {
+            ws.ping();
+          } catch {
+            // Ignore transient close during keepalive ping
+          }
+        }
+      }
+    }, 25000);
+  }
+
+  handleConnection(ws: WebSocket): void {
+    const playerId = `p_${++this.playerSeq}`;
+    this.sessions.set(ws, { playerId, roomCode: null });
+
+    ws.on('message', (data) => {
+      this.handleRawMessage(ws, data.toString());
+    });
+
+    ws.on('close', () => {
+      this.handleDisconnect(ws);
+    });
+
+    ws.on('error', () => {
+      this.handleDisconnect(ws);
+    });
+  }
+
+  private handleRawMessage(ws: WebSocket, raw: string): void {
+    let msg: ClientMessage;
+    try {
+      msg = JSON.parse(raw) as ClientMessage;
+    } catch {
+      this.send(ws, { type: 'error', message: 'Dữ liệu gửi lên không hợp lệ!' });
+      return;
+    }
+
+    if (!msg || typeof msg.type !== 'string') {
+      this.send(ws, { type: 'error', message: 'Tin nhắn không hợp lệ!' });
+      return;
+    }
+
+    this.handleMessage(ws, msg);
+  }
+
+  private handleMessage(ws: WebSocket, msg: ClientMessage): void {
+    const session = this.sessions.get(ws);
+    if (!session) return;
+
+    switch (msg.type) {
+      case 'create_room': {
+        this.leaveCurrentRoom(ws, session);
+        const code = this.generateRoomCode();
+        const name = this.sanitizeName(msg.name);
+        const animal = this.sanitizeAnimal(msg.animal);
+        const accessory = this.sanitizeAccessory(msg.accessory);
+        const hostPlayer: RoomPlayer = {
+          id: session.playerId,
+          name,
+          animal,
+          accessory,
+          color: PLAYER_COLORS[0],
+          isHost: true,
+          ready: true,
+          ws,
+        };
+
+        const room: Room = {
+          code,
+          hostId: session.playerId,
+          phase: 'lobby',
+          settings: {
+            map: 'random',
+            botCount: 3,
+            targetScore: PHYSICS.DEFAULT_TARGET_SCORE,
+          },
+          players: [hostPlayer],
+          simulation: null,
+          lastTickMs: Date.now(),
+          broadcastAccum: 0,
+        };
+
+        this.rooms.set(code, room);
+        session.roomCode = code;
+        const lobby = this.toLobbyState(room);
+        this.send(ws, {
+          type: 'room_joined',
+          roomCode: code,
+          playerId: session.playerId,
+          lobby,
+        });
+        break;
+      }
+
+      case 'join_room': {
+        const code = (msg.roomCode || '').trim().toUpperCase();
+        const room = this.rooms.get(code);
+        if (!room) {
+          this.send(ws, { type: 'error', message: `Không tìm thấy phòng "${code}"!` });
+          return;
+        }
+        if (room.phase !== 'lobby') {
+          this.send(ws, { type: 'error', message: 'Phòng này đang trong trận đấu!' });
+          return;
+        }
+        if (room.players.length >= PHYSICS.MAX_FIGHTERS) {
+          this.send(ws, { type: 'error', message: 'Phòng đã đủ tối đa 6 người chơi!' });
+          return;
+        }
+
+        if (session.roomCode && session.roomCode !== code) {
+          this.leaveCurrentRoom(ws, session);
+        }
+
+        if (room.players.some((p) => p.id === session.playerId)) {
+          const lobby = this.toLobbyState(room);
+          this.send(ws, {
+            type: 'room_joined',
+            roomCode: code,
+            playerId: session.playerId,
+            lobby,
+          });
+          return;
+        }
+
+        const usedColors = new Set(room.players.map((p) => p.color));
+        const color =
+          PLAYER_COLORS.find((c) => !usedColors.has(c)) ??
+          PLAYER_COLORS[room.players.length % PLAYER_COLORS.length];
+
+        const player: RoomPlayer = {
+          id: session.playerId,
+          name: this.sanitizeName(msg.name),
+          animal: this.sanitizeAnimal(msg.animal),
+          accessory: this.sanitizeAccessory(msg.accessory),
+          color,
+          isHost: false,
+          ready: false,
+          ws,
+        };
+
+        room.players.push(player);
+        room.settings.botCount = Math.min(
+          room.settings.botCount,
+          Math.max(0, PHYSICS.MAX_FIGHTERS - room.players.length),
+        );
+        session.roomCode = code;
+
+        const lobby = this.toLobbyState(room);
+        this.send(ws, {
+          type: 'room_joined',
+          roomCode: code,
+          playerId: session.playerId,
+          lobby,
+        });
+        this.broadcastLobby(room);
+        break;
+      }
+
+      case 'select_animal': {
+        const room = this.getRoomForSession(session);
+        if (!room || room.phase !== 'lobby') return;
+        const player = room.players.find((p) => p.id === session.playerId);
+        if (!player) return;
+        player.animal = this.sanitizeAnimal(msg.animal);
+        this.broadcastLobby(room);
+        break;
+      }
+
+      case 'select_accessory': {
+        const room = this.getRoomForSession(session);
+        if (!room || room.phase !== 'lobby') return;
+        const player = room.players.find((p) => p.id === session.playerId);
+        if (!player) return;
+        player.accessory = this.sanitizeAccessory(msg.accessory);
+        this.broadcastLobby(room);
+        break;
+      }
+
+      case 'update_settings': {
+        const room = this.getRoomForSession(session);
+        if (!room || room.phase !== 'lobby') return;
+        if (room.hostId !== session.playerId) {
+          this.send(ws, { type: 'error', message: 'Chỉ chủ phòng mới được chỉnh cài đặt!' });
+          return;
+        }
+        if (msg.settings.map !== undefined) {
+          room.settings.map = this.sanitizeMapChoice(msg.settings.map);
+        }
+        if (msg.settings.botCount !== undefined && Number.isFinite(msg.settings.botCount)) {
+          const maxBots = Math.max(0, PHYSICS.MAX_FIGHTERS - room.players.length);
+          room.settings.botCount = Math.max(0, Math.min(maxBots, Math.round(msg.settings.botCount)));
+        }
+        if (msg.settings.targetScore !== undefined && Number.isFinite(msg.settings.targetScore)) {
+          room.settings.targetScore = Math.max(1, Math.min(10, Math.round(msg.settings.targetScore)));
+        }
+        this.broadcastLobby(room);
+        break;
+      }
+
+      case 'toggle_ready': {
+        const room = this.getRoomForSession(session);
+        if (!room || room.phase !== 'lobby') return;
+        const player = room.players.find((p) => p.id === session.playerId);
+        if (!player) return;
+        player.ready = !player.ready;
+        this.broadcastLobby(room);
+        break;
+      }
+
+      case 'start_game': {
+        const room = this.getRoomForSession(session);
+        if (!room || room.phase !== 'lobby') return;
+        if (room.hostId !== session.playerId) {
+          this.send(ws, { type: 'error', message: 'Chỉ chủ phòng mới được bắt đầu trận!' });
+          return;
+        }
+        const totalFighters = room.players.length + room.settings.botCount;
+        if (totalFighters < 2) {
+          this.send(ws, {
+            type: 'error',
+            message: 'Cần ít nhất 2 đấu sĩ (hãy thêm Bot hoặc mời bạn bè)!',
+          });
+          return;
+        }
+
+        const roster = this.buildRoster(room);
+        if (room.simulation) {
+          room.simulation.dispose();
+        }
+        room.simulation = new GameSimulation({
+          map: room.settings.map,
+          targetScore: room.settings.targetScore,
+          roster,
+        });
+        room.phase = 'playing';
+        room.lastTickMs = Date.now();
+        room.broadcastAccum = 0;
+
+        this.broadcastLobby(room);
+        this.broadcastToRoom(room, {
+          type: 'game_snapshot',
+          snapshot: room.simulation.flushSnapshot(),
+        });
+        break;
+      }
+
+      case 'input': {
+        const room = this.getRoomForSession(session);
+        if (!room || room.phase !== 'playing' || !room.simulation) return;
+        room.simulation.setInput(session.playerId, msg.input as PlayerInput);
+        break;
+      }
+
+      case 'play_again': {
+        const room = this.getRoomForSession(session);
+        if (!room || room.phase !== 'playing' || !room.simulation) return;
+        const snap = room.simulation.getSnapshot();
+        if (room.hostId !== session.playerId && snap.phase !== 'match_end') {
+          return;
+        }
+        room.simulation.resetMatch();
+        room.lastTickMs = Date.now();
+        room.broadcastAccum = 0;
+        this.broadcastToRoom(room, {
+          type: 'game_snapshot',
+          snapshot: room.simulation.flushSnapshot(),
+        });
+        break;
+      }
+
+      case 'leave_room': {
+        this.leaveCurrentRoom(ws, session);
+        break;
+      }
+    }
+  }
+
+  handleDisconnect(ws: WebSocket): void {
+    const session = this.sessions.get(ws);
+    if (!session) return;
+    this.leaveCurrentRoom(ws, session);
+    this.sessions.delete(ws);
+  }
+
+  private leaveCurrentRoom(_ws: WebSocket, session: ClientSession): void {
+    if (!session.roomCode) return;
+    const room = this.rooms.get(session.roomCode);
+    session.roomCode = null;
+    if (!room) return;
+
+    const idx = room.players.findIndex((p) => p.id === session.playerId);
+    if (idx !== -1) {
+      room.players.splice(idx, 1);
+    }
+
+    if (room.players.length === 0) {
+      if (room.simulation) {
+        room.simulation.dispose();
+        room.simulation = null;
+      }
+      this.rooms.delete(room.code);
+      return;
+    }
+
+    if (room.hostId === session.playerId) {
+      room.hostId = room.players[0].id;
+      room.players[0].isHost = true;
+      room.players[0].ready = true;
+    }
+
+    this.broadcastLobby(room);
+  }
+
+  private tickAllRooms(): void {
+    const now = Date.now();
+    for (const room of this.rooms.values()) {
+      if (room.phase !== 'playing' || !room.simulation) continue;
+
+      const dt = Math.min(0.1, Math.max(0.001, (now - room.lastTickMs) / 1000));
+      room.lastTickMs = now;
+
+      const prevPhase = room.simulation.getSnapshot().phase;
+      room.simulation.step(dt);
+      const currPhase = room.simulation.getSnapshot().phase;
+
+      room.broadcastAccum += dt;
+      if (currPhase !== prevPhase || room.broadcastAccum >= 0.04) {
+        room.broadcastAccum = currPhase !== prevPhase ? 0 : room.broadcastAccum % 0.04;
+        const snapshot = room.simulation.flushSnapshot();
+        this.broadcastToRoom(room, { type: 'game_snapshot', snapshot });
+      }
+    }
+  }
+
+  private buildRoster(room: Room): RosterEntry[] {
+    const roster: RosterEntry[] = room.players.map((p) => ({
+      id: p.id,
+      name: p.name,
+      animal: p.animal,
+      accessory: p.accessory ?? 'none',
+      isBot: false,
+      color: p.color,
+    }));
+
+    const usedNames = new Set(roster.map((r) => r.name));
+    const usedColors = new Set(roster.map((r) => r.color));
+    const usedAnimals = new Set(roster.map((r) => r.animal));
+
+    const maxBots = Math.min(
+      room.settings.botCount,
+      Math.max(0, PHYSICS.MAX_FIGHTERS - roster.length),
+    );
+
+    for (let i = 0; i < maxBots; i++) {
+      const botName =
+        BOT_NAMES.find((n) => !usedNames.has(n)) ?? `Bot ${i + 1}`;
+      usedNames.add(botName);
+
+      const botColor =
+        PLAYER_COLORS.find((c) => !usedColors.has(c)) ??
+        PLAYER_COLORS[(roster.length + i) % PLAYER_COLORS.length];
+      usedColors.add(botColor);
+
+      const botAnimal =
+        ANIMAL_IDS.find((a) => !usedAnimals.has(a)) ??
+        ANIMAL_IDS[(roster.length + i) % ANIMAL_IDS.length];
+      usedAnimals.add(botAnimal);
+
+      roster.push({
+        id: `bot_${i + 1}`,
+        name: botName,
+        animal: botAnimal,
+        isBot: true,
+        color: botColor,
+      });
+    }
+
+    return roster;
+  }
+
+  private toLobbyState(room: Room): LobbyState {
+    return {
+      roomCode: room.code,
+      hostId: room.hostId,
+      phase: room.phase,
+      settings: { ...room.settings },
+      players: room.players.map((p) => ({
+        id: p.id,
+        name: p.name,
+        animal: p.animal,
+        accessory: p.accessory ?? 'none',
+        color: p.color,
+        isHost: p.isHost,
+        ready: p.ready,
+      })),
+      maxFighters: PHYSICS.MAX_FIGHTERS,
+    };
+  }
+
+  private broadcastLobby(room: Room): void {
+    this.broadcastToRoom(room, {
+      type: 'lobby_state',
+      lobby: this.toLobbyState(room),
+    });
+  }
+
+  private broadcastToRoom(room: Room, message: ServerMessage): void {
+    const payload = JSON.stringify(message);
+    for (const player of room.players) {
+      if (player.ws.readyState === WebSocket.OPEN) {
+        player.ws.send(payload);
+      }
+    }
+  }
+
+  private send(ws: WebSocket, message: ServerMessage): void {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(message));
+    }
+  }
+
+  private getRoomForSession(session: ClientSession): Room | null {
+    if (!session.roomCode) return null;
+    return this.rooms.get(session.roomCode) ?? null;
+  }
+
+  private generateRoomCode(): string {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      let code = '';
+      for (let i = 0; i < 4; i++) {
+        code += ROOM_CODE_CHARS[Math.floor(Math.random() * ROOM_CODE_CHARS.length)];
+      }
+      if (!this.rooms.has(code)) return code;
+    }
+    return `${Date.now().toString(36).slice(-4).toUpperCase()}`;
+  }
+
+  private sanitizeName(name: unknown): string {
+    if (typeof name !== 'string') return 'Người Chơi';
+    const trimmed = name.trim().slice(0, 16);
+    return trimmed || 'Người Chơi';
+  }
+
+  private sanitizeAnimal(animal: unknown): AnimalId {
+    if (typeof animal === 'string' && ANIMAL_IDS.includes(animal as AnimalId)) {
+      return animal as AnimalId;
+    }
+    return 'corgi';
+  }
+
+  private sanitizeAccessory(accessory: unknown): AccessoryId {
+    if (typeof accessory === 'string' && ACCESSORY_IDS.includes(accessory as AccessoryId)) {
+      return accessory as AccessoryId;
+    }
+    return 'none';
+  }
+
+  private sanitizeMapChoice(choice: unknown): MapChoice {
+    if (choice === 'random') return 'random';
+    if (typeof choice === 'string' && MAP_IDS.includes(choice as (typeof MAP_IDS)[number])) {
+      return choice as MapChoice;
+    }
+    return 'random';
+  }
+
+  dispose(): void {
+    clearInterval(this.tickHandle);
+    clearInterval(this.pingHandle);
+    for (const room of this.rooms.values()) {
+      if (room.simulation) {
+        room.simulation.dispose();
+        room.simulation = null;
+      }
+    }
+    this.rooms.clear();
+    this.sessions.clear();
+  }
+}

@@ -1,0 +1,6 @@
+node_modules/
+dist/
+.share-url.json
+package-lock.json
+.DS_Store
+*.log
