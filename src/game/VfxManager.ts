@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import type { GameEvent } from '../../shared/types';
 
+export type SwingArcStyle = 'bat' | 'pan' | 'mallet' | 'haymaker';
+
 interface ParticleItem {
   mesh: THREE.Mesh;
   mat: THREE.MeshBasicMaterial;
@@ -27,7 +29,18 @@ interface RingItem {
 interface SwingArcItem {
   mesh: THREE.Mesh;
   mat: THREE.MeshBasicMaterial;
+  style: SwingArcStyle;
   baseYaw: number;
+  life: number;
+  maxLife: number;
+  active: boolean;
+}
+
+interface FinisherStarItem {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  vel: THREE.Vector3;
+  rotSpeed: THREE.Vector3;
   life: number;
   maxLife: number;
   active: boolean;
@@ -70,6 +83,7 @@ export class VfxManager {
   private readonly particles: ParticleItem[] = [];
   private readonly rings: RingItem[] = [];
   private readonly swingArcs: SwingArcItem[] = [];
+  private readonly finisherStars: FinisherStarItem[] = [];
   private readonly popups: PopupItem[] = [];
   private readonly confetti: ConfettiItem[] = [];
   private readonly textTextureCache = new Map<string, THREE.CanvasTexture>();
@@ -77,8 +91,10 @@ export class VfxManager {
 
   private readonly sparkGeo = new THREE.OctahedronGeometry(0.14, 0);
   private readonly puffGeo = new THREE.SphereGeometry(0.16, 8, 8);
+  private readonly starGeo = this.createStarGeometry();
   private readonly ringGeo = new THREE.RingGeometry(0.32, 0.5, 24);
   private readonly swingArcGeo = new THREE.RingGeometry(0.68, 1.24, 18, 1, -Math.PI * 0.42, Math.PI * 0.84);
+  private readonly batArcGeo = new THREE.RingGeometry(0.76, 1.5, 26, 1, -Math.PI * 0.58, Math.PI * 1.16);
   private readonly confettiGeo = new THREE.PlaneGeometry(0.18, 0.11);
 
   private readonly seenEventIds = new Set<string>();
@@ -91,9 +107,11 @@ export class VfxManager {
     this.ringGeo.rotateX(-Math.PI / 2);
     this.swingArcGeo.rotateX(-Math.PI / 2);
     this.swingArcGeo.rotateY(-Math.PI / 2);
+    this.batArcGeo.rotateX(-Math.PI / 2);
+    this.batArcGeo.rotateY(-Math.PI / 2);
 
-    // Pre-allocate particle pool (160)
-    for (let i = 0; i < 160; i++) {
+    // Pre-allocate particle pool (200)
+    for (let i = 0; i < 200; i++) {
       const mat = new THREE.MeshBasicMaterial({
         color: 0xffffff,
         transparent: true,
@@ -116,8 +134,8 @@ export class VfxManager {
       });
     }
 
-    // Pre-allocate shockwave ring pool (20)
-    for (let i = 0; i < 20; i++) {
+    // Pre-allocate shockwave ring pool (28)
+    for (let i = 0; i < 28; i++) {
       const mat = new THREE.MeshBasicMaterial({
         color: 0xffffff,
         transparent: true,
@@ -139,8 +157,8 @@ export class VfxManager {
       });
     }
 
-    // Pre-allocate weapon swing arc pool (12)
-    for (let i = 0; i < 12; i++) {
+    // Pre-allocate weapon swing arc pool (16)
+    for (let i = 0; i < 16; i++) {
       const mat = new THREE.MeshBasicMaterial({
         color: 0xffe066,
         transparent: true,
@@ -149,14 +167,38 @@ export class VfxManager {
         depthWrite: false,
       });
       const mesh = new THREE.Mesh(this.swingArcGeo, mat);
+      mesh.rotation.order = 'YXZ';
       mesh.visible = false;
       this.root.add(mesh);
       this.swingArcs.push({
         mesh,
         mat,
+        style: 'bat',
         baseYaw: 0,
         life: 0,
         maxLife: 0.2,
+        active: false,
+      });
+    }
+
+    // Pre-allocate comic finisher star burst pool (32)
+    for (let i = 0; i < 32; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xffd13b,
+        transparent: true,
+        opacity: 1,
+        side: THREE.DoubleSide,
+      });
+      const mesh = new THREE.Mesh(this.starGeo, mat);
+      mesh.visible = false;
+      this.root.add(mesh);
+      this.finisherStars.push({
+        mesh,
+        mat,
+        vel: new THREE.Vector3(),
+        rotSpeed: new THREE.Vector3(),
+        life: 0,
+        maxLife: 0.6,
         active: false,
       });
     }
@@ -208,17 +250,23 @@ export class VfxManager {
       this.rememberEvent(ev.id);
 
       const intensity = Math.max(0.5, Math.min(1.6, ev.intensity ?? 1));
+      const isFinisher = (ev.intensity ?? 1) >= 1.5;
 
       switch (ev.type) {
         case 'hit': {
           const isHeavy =
-            ev.weaponType === 'pan' || ev.weaponType === 'mallet' || ev.weaponType === 'bat';
+            ev.weaponType === 'pan' ||
+            ev.weaponType === 'mallet' ||
+            ev.weaponType === 'bat' ||
+            ev.text === 'MEGA POW!';
           this.spawnBurst(
             ev.x,
             ev.y + 0.3,
             ev.z,
             isHeavy ? 14 : 9,
-            [0xffd13b, 0xff7b00, 0xffffff],
+            ev.text === 'MEGA POW!'
+              ? [0xff9f1c, 0xffd13b, 0xffffff]
+              : [0xffd13b, 0xff7b00, 0xffffff],
             5.5 * intensity,
             0.42,
             -10
@@ -232,6 +280,9 @@ export class VfxManager {
             2.2 * intensity,
             0.32
           );
+          if (isFinisher) {
+            this.spawnFinisherStars(ev.x, ev.y + 0.45, ev.z);
+          }
           const defaultText =
             ev.weaponType === 'pan'
               ? 'BONK!'
@@ -245,8 +296,8 @@ export class VfxManager {
             ev.y + 1.0,
             ev.z,
             ev.text ?? defaultText,
-            isHeavy ? '#ffd23f' : '#ffffff',
-            false
+            ev.text === 'MEGA POW!' ? '#ff9f1c' : isHeavy ? '#ffd23f' : '#ffffff',
+            isFinisher || ev.text === 'MEGA POW!'
           );
           break;
         }
@@ -269,13 +320,16 @@ export class VfxManager {
             ev.x,
             ev.y + 0.5,
             ev.z,
-            16,
+            isFinisher ? 22 : 16,
             [0xffd13b, 0xff595e, 0xffffff],
-            6.5,
+            6.5 * (isFinisher ? 1.25 : 1),
             0.6,
             -12
           );
-          this.spawnRing(ev.x, ev.y + 0.2, ev.z, 0xff595e, 0.4, 2.8, 0.4);
+          this.spawnRing(ev.x, ev.y + 0.2, ev.z, 0xff595e, 0.4, isFinisher ? 3.9 : 2.8, 0.4);
+          if (isFinisher) {
+            this.spawnFinisherStars(ev.x, ev.y + 0.65, ev.z);
+          }
           this.spawnPopup(ev.x, ev.y + 1.25, ev.z, ev.text ?? 'KO!', '#ff595e', true);
           break;
         }
@@ -311,20 +365,36 @@ export class VfxManager {
             ev.x,
             ev.y + 0.2,
             ev.z,
-            22,
+            isFinisher ? 28 : 22,
             [0x48cae4, 0x90e0ef, 0xffffff],
-            7.2,
+            7.2 * (isFinisher ? 1.18 : 1),
             0.68,
             -18,
             1.35
           );
-          this.spawnRing(ev.x, ev.y + 0.08, ev.z, 0xffffff, 0.5, 4.0, 0.52);
+          this.spawnRing(ev.x, ev.y + 0.08, ev.z, 0xffffff, 0.5, isFinisher ? 4.8 : 4.0, 0.52);
+          if (isFinisher) {
+            this.spawnFinisherStars(ev.x, ev.y + 0.85, ev.z);
+          }
           this.spawnPopup(ev.x, ev.y + 1.2, ev.z, 'SPLASH!', '#4cc9f0', true);
           break;
         }
 
         case 'fallout': {
-          this.spawnBurst(ev.x, ev.y + 0.5, ev.z, 14, [0xffffff, 0xcaf0f8], 5.0, 0.55, -4, 1.4);
+          this.spawnBurst(
+            ev.x,
+            ev.y + 0.5,
+            ev.z,
+            isFinisher ? 20 : 14,
+            [0xffffff, 0xcaf0f8],
+            5.0 * (isFinisher ? 1.22 : 1),
+            0.55,
+            -4,
+            1.4
+          );
+          if (isFinisher) {
+            this.spawnFinisherStars(ev.x, ev.y + 0.75, ev.z);
+          }
           this.spawnPopup(ev.x, ev.y + 1.4, ev.z, 'QUẠC!', '#ffffff', true);
           break;
         }
@@ -343,6 +413,9 @@ export class VfxManager {
           );
           this.spawnRing(ev.x, ev.y + 0.15, ev.z, 0xff7b00, 0.5, 5.8 * intensity, 0.45);
           this.spawnRing(ev.x, ev.y + 0.2, ev.z, 0xffe66d, 0.3, 4.2 * intensity, 0.35);
+          if (isFinisher) {
+            this.spawnFinisherStars(ev.x, ev.y + 0.65, ev.z);
+          }
           this.spawnPopup(ev.x, ev.y + 1.4, ev.z, 'BOOM!', '#ff595e', true);
           break;
         }
@@ -363,20 +436,90 @@ export class VfxManager {
     }
   }
 
-  public spawnSwingArc(x: number, y: number, z: number, facing: number, colorHex: number): void {
+  public spawnSwingArc(
+    x: number,
+    y: number,
+    z: number,
+    facing: number,
+    colorHex: number,
+    style: SwingArcStyle = 'bat'
+  ): void {
     for (const arc of this.swingArcs) {
       if (arc.active) continue;
       arc.active = true;
       arc.life = 0;
-      arc.maxLife = 0.2;
+      arc.style = style;
       arc.baseYaw = facing;
-      arc.mesh.position.set(x, y + 0.1, z);
-      arc.mesh.rotation.set(0.15, facing - 0.55, 0);
-      arc.mesh.scale.setScalar(0.85);
       arc.mat.color.setHex(colorHex);
-      arc.mat.opacity = 0.92;
+      arc.mat.opacity = 0.94;
+      arc.mesh.geometry = style === 'bat' ? this.batArcGeo : this.swingArcGeo;
+
+      if (style === 'bat') {
+        // Wide ~208° horizontal homerun sweep
+        arc.maxLife = 0.24;
+        arc.mesh.position.set(x, y + 0.08, z);
+        arc.mesh.rotation.set(0.06, facing - 1.15, 0);
+        arc.mesh.scale.setScalar(0.92);
+      } else if (style === 'pan') {
+        // Crisp downward vertical silver-blue skillet arc
+        arc.maxLife = 0.21;
+        arc.mesh.position.set(x + Math.sin(facing) * 0.18, y + 0.24, z + Math.cos(facing) * 0.18);
+        arc.mesh.rotation.set(-0.95, facing, Math.PI / 2);
+        arc.mesh.scale.setScalar(0.88);
+      } else if (style === 'mallet') {
+        // Heavy vertical downward slam arc
+        arc.maxLife = 0.24;
+        arc.mesh.position.set(x + Math.sin(facing) * 0.24, y + 0.26, z + Math.cos(facing) * 0.24);
+        arc.mesh.rotation.set(-1.05, facing, Math.PI / 2);
+        arc.mesh.scale.setScalar(1.06);
+      } else {
+        // Fiery diagonal haymaker uppercut arc
+        arc.maxLife = 0.22;
+        arc.mesh.position.set(x + Math.sin(facing) * 0.15, y + 0.06, z + Math.cos(facing) * 0.15);
+        arc.mesh.rotation.set(0.55, facing - 0.75, 0.58);
+        arc.mesh.scale.setScalar(0.85);
+      }
+
       arc.mesh.visible = true;
       break;
+    }
+  }
+
+  public spawnMalletShockwave(x: number, groundY: number, z: number): void {
+    this.spawnRing(x, groundY + 0.05, z, 0xff5ca8, 0.45, 4.3, 0.34);
+    this.spawnRing(x, groundY + 0.07, z, 0xffd13b, 0.28, 3.1, 0.26);
+    this.spawnBurst(x, groundY + 0.15, z, 10, [0xffd13b, 0xff5ca8, 0xffffff], 5.2, 0.36, -12, 0.9);
+  }
+
+  public spawnFinisherStars(x: number, y: number, z: number): void {
+    this.spawnRing(x, y, z, 0xffd13b, 0.5, 4.6, 0.42);
+    this.spawnRing(x, y + 0.08, z, 0xffffff, 0.35, 3.5, 0.34);
+
+    const starColors = [0xffd13b, 0xffffff, 0x38e8ff, 0xff595e];
+    let spawned = 0;
+    for (const st of this.finisherStars) {
+      if (st.active) continue;
+      const angle = (spawned / 12) * Math.PI * 2 + (Math.random() - 0.5) * 0.3;
+      const elev = 0.25 + Math.random() * 0.85;
+      const spd = 6.2 + Math.random() * 4.5;
+
+      st.active = true;
+      st.life = 0;
+      st.maxLife = 0.52 + Math.random() * 0.18;
+      st.mesh.position.set(x, y, z);
+      st.mesh.scale.setScalar(1.35 + Math.random() * 0.55);
+      st.vel.set(
+        Math.cos(angle) * Math.cos(elev) * spd,
+        Math.sin(elev) * spd + 1.8,
+        Math.sin(angle) * Math.cos(elev) * spd
+      );
+      st.rotSpeed.set(8 + Math.random() * 8, 8 + Math.random() * 8, 8 + Math.random() * 8);
+      st.mat.color.setHex(starColors[spawned % starColors.length]);
+      st.mat.opacity = 1;
+      st.mesh.visible = true;
+
+      spawned += 1;
+      if (spawned >= 12) break;
     }
   }
 
@@ -446,9 +589,39 @@ export class VfxManager {
         continue;
       }
       const t = arc.life / arc.maxLife;
-      arc.mesh.rotation.y = arc.baseYaw - 0.55 + t * 1.15;
-      arc.mesh.scale.setScalar(THREE.MathUtils.lerp(0.85, 1.32, t));
-      arc.mat.opacity = (1 - t) * 0.92;
+      if (arc.style === 'bat') {
+        arc.mesh.rotation.y = arc.baseYaw - 1.15 + t * 2.15;
+        arc.mesh.scale.setScalar(THREE.MathUtils.lerp(0.92, 1.38, t));
+      } else if (arc.style === 'pan') {
+        arc.mesh.rotation.x = THREE.MathUtils.lerp(-0.95, 0.42, t);
+        arc.mesh.scale.setScalar(THREE.MathUtils.lerp(0.88, 1.24, t));
+      } else if (arc.style === 'mallet') {
+        arc.mesh.rotation.x = THREE.MathUtils.lerp(-1.05, 0.48, t);
+        arc.mesh.scale.setScalar(THREE.MathUtils.lerp(1.06, 1.38, t));
+      } else {
+        arc.mesh.rotation.y = arc.baseYaw - 0.75 + t * 1.6;
+        arc.mesh.rotation.x = THREE.MathUtils.lerp(0.55, -0.45, t);
+        arc.mesh.scale.setScalar(THREE.MathUtils.lerp(0.85, 1.34, t));
+      }
+      arc.mat.opacity = (1 - t) * 0.94;
+    }
+
+    for (const st of this.finisherStars) {
+      if (!st.active) continue;
+      st.life += dt;
+      if (st.life >= st.maxLife) {
+        st.active = false;
+        st.mesh.visible = false;
+        continue;
+      }
+      const t = st.life / st.maxLife;
+      st.vel.y -= 10 * dt;
+      st.mesh.position.addScaledVector(st.vel, dt);
+      st.mesh.rotation.x += st.rotSpeed.x * dt;
+      st.mesh.rotation.y += st.rotSpeed.y * dt;
+      st.mesh.rotation.z += st.rotSpeed.z * dt;
+      st.mesh.scale.setScalar(THREE.MathUtils.lerp(1.6, 0.15, t));
+      st.mat.opacity = 1 - t * t;
     }
 
     for (const pop of this.popups) {
@@ -498,6 +671,10 @@ export class VfxManager {
       arc.active = false;
       arc.mesh.visible = false;
     }
+    for (const st of this.finisherStars) {
+      st.active = false;
+      st.mesh.visible = false;
+    }
     for (const pop of this.popups) {
       pop.active = false;
       pop.sprite.visible = false;
@@ -511,16 +688,36 @@ export class VfxManager {
     this.clear();
     this.sparkGeo.dispose();
     this.puffGeo.dispose();
+    this.starGeo.dispose();
     this.ringGeo.dispose();
     this.swingArcGeo.dispose();
+    this.batArcGeo.dispose();
     this.confettiGeo.dispose();
     for (const p of this.particles) p.mat.dispose();
     for (const r of this.rings) r.mat.dispose();
     for (const arc of this.swingArcs) arc.mat.dispose();
+    for (const st of this.finisherStars) st.mat.dispose();
     for (const pop of this.popups) pop.mat.dispose();
     for (const c of this.confetti) (c.mesh.material as THREE.Material).dispose();
     for (const tex of this.textTextureCache.values()) tex.dispose();
     this.textTextureCache.clear();
+  }
+
+  private createStarGeometry(): THREE.BufferGeometry {
+    const shape = new THREE.Shape();
+    const spikes = 4;
+    const outerR = 0.22;
+    const innerR = 0.085;
+    for (let i = 0; i < spikes * 2; i++) {
+      const r = i % 2 === 0 ? outerR : innerR;
+      const a = (i / (spikes * 2)) * Math.PI * 2;
+      const px = Math.cos(a) * r;
+      const py = Math.sin(a) * r;
+      if (i === 0) shape.moveTo(px, py);
+      else shape.lineTo(px, py);
+    }
+    shape.closePath();
+    return new THREE.ShapeGeometry(shape);
   }
 
   private spawnBurst(

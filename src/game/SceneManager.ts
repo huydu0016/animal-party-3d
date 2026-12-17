@@ -52,6 +52,8 @@ export class SceneManager {
 
   private readonly sunLight: THREE.DirectionalLight;
   private readonly hemiLight: THREE.HemisphereLight;
+  private readonly rimLight: THREE.DirectionalLight;
+  private readonly fillLight: THREE.DirectionalLight;
   private readonly skyUniforms: {
     topColor: { value: THREE.Color };
     bottomColor: { value: THREE.Color };
@@ -76,7 +78,7 @@ export class SceneManager {
   private menuAnimalId: AnimalId = 'corgi';
   private menuAccessoryId: AccessoryId = 'none';
   private menuCelebrateTimer = 0;
-  private menuTurntableAngle = -0.28;
+  private menuTurntableAngle = -0.2;
   private menuTargetAngle: number | null = null;
   private menuPopScale = 1;
   private menuDragging = false;
@@ -99,6 +101,8 @@ export class SceneManager {
   private localPredAction: FighterSnapshot['action'] | null = null;
   private localPredTimer = 0;
   private localPredHand: 'left' | 'right' = 'left';
+  private localPredComboStep: 0 | 1 | 2 | 3 = 0;
+  private localPredComboWindow = 0;
 
   // Dynamic camera, shake & hitstop state
   private readonly camTargetPos = new THREE.Vector3(0, 10.5, 16.5);
@@ -219,11 +223,11 @@ export class SceneManager {
     this.skyDome = new THREE.Mesh(new THREE.SphereGeometry(110, 24, 16), skyMat);
     this.scene.add(this.skyDome);
 
-    // Warm cheerful lighting
-    this.hemiLight = new THREE.HemisphereLight(0xaee9ff, 0xffd7a8, 0.95);
+    // Pixar-style 3-point plush lighting (warm key sun + sky/ground bounce + velvety peach rim + soft sky fill)
+    this.hemiLight = new THREE.HemisphereLight(0xb6ecff, 0xffdca8, 1.0);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff6e5, 2.05);
+    this.sunLight = new THREE.DirectionalLight(0xfff6e6, 2.1);
     this.sunLight.position.set(12, 22, 14);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(1024, 1024);
@@ -237,9 +241,13 @@ export class SceneManager {
     this.sunLight.shadow.normalBias = 0.025;
     this.scene.add(this.sunLight);
 
-    const rimLight = new THREE.DirectionalLight(0xdaf4ff, 0.58);
-    rimLight.position.set(-14, 9, -12);
-    this.scene.add(rimLight);
+    this.rimLight = new THREE.DirectionalLight(0xffe2c6, 1.16);
+    this.rimLight.position.set(-10, 8.5, -11);
+    this.scene.add(this.rimLight);
+
+    this.fillLight = new THREE.DirectionalLight(0xdbeeff, 0.44);
+    this.fillLight.position.set(-12, 4.5, 10);
+    this.scene.add(this.fillLight);
 
     // Root mode containers
     this.matchGroup.add(this.arenaRenderer.root);
@@ -296,16 +304,17 @@ export class SceneManager {
       this.menuAccessoryId = accessory;
     }
 
+    this.applyLightingForMode('menu');
     this.applySkyPalette(0x52c2ff, 0xe8f9ff, 0x9ce3ff);
 
     if (!this.menuTurntable) {
       this.buildMenuDiorama();
     }
 
-    this.menuTurntableAngle = -0.28;
+    this.menuTurntableAngle = -0.2;
     this.menuTargetAngle = null;
     this.menuDragVel = 0;
-    this.menuAutoSpinPause = 0;
+    this.menuAutoSpinPause = 2.4;
     if (this.menuTurntable) {
       this.menuTurntable.rotation.y = this.menuTurntableAngle;
     }
@@ -348,8 +357,9 @@ export class SceneManager {
       this.menuRig = rig;
       this.menuPopScale = 0.72;
       if (!this.menuDragging) {
-        this.menuTargetAngle = -0.28;
+        this.menuTargetAngle = -0.2;
         this.menuDragVel = 0;
+        this.menuAutoSpinPause = 2.6;
       }
     } else if (this.menuRig) {
       this.animalFactory.setRigAccessory(this.menuRig, this.menuAccessoryId);
@@ -357,6 +367,11 @@ export class SceneManager {
 
     if (celebrate) {
       this.menuCelebrateTimer = 1.15;
+      if (!this.menuDragging) {
+        this.menuTargetAngle = -0.2;
+        this.menuDragVel = 0;
+        this.menuAutoSpinPause = Math.max(this.menuAutoSpinPause, 2.6);
+      }
     } else if (changed) {
       this.menuCelebrateTimer = 0;
     }
@@ -369,7 +384,12 @@ export class SceneManager {
       this.animalFactory.setRigAccessory(this.menuRig, accessory);
       if (changed) {
         this.menuPopScale = 0.88;
-        this.menuCelebrateTimer = Math.max(this.menuCelebrateTimer, 0.55);
+        this.menuCelebrateTimer = Math.max(this.menuCelebrateTimer, 0.65);
+        if (!this.menuDragging) {
+          this.menuTargetAngle = -0.2;
+          this.menuDragVel = 0;
+          this.menuAutoSpinPause = Math.max(this.menuAutoSpinPause, 2.6);
+        }
       }
     }
   }
@@ -415,6 +435,7 @@ export class SceneManager {
       this.camera.updateProjectionMatrix();
     }
 
+    this.applyLightingForMode('match');
     this.arenaRenderer.loadMap(map);
     const sky = this.arenaRenderer.getSkyColor(map);
     if (map === 'iceberg') {
@@ -451,6 +472,7 @@ export class SceneManager {
       this.camera.updateProjectionMatrix();
     }
 
+    this.applyLightingForMode('podium');
     this.applySkyPalette(0x62b6ff, 0xfff1d6, 0xbce6ff);
     this.buildPodiumStage(snapshot);
     this.vfx.setConfettiActive(true, new THREE.Vector3(0, 6.4, 0));
@@ -485,10 +507,21 @@ export class SceneManager {
         this.localPredAction = null;
       }
     }
+    if (this.localPredComboWindow > 0 && !frozenByHitstop) {
+      this.localPredComboWindow = Math.max(0, this.localPredComboWindow - dt);
+    }
 
     let maxScore = 0;
     for (const f of snapshot.fighters) {
       if (f.score > maxScore) maxScore = f.score;
+    }
+
+    const heldBombUrgencyByFighter = new Map<string, number>();
+    for (const w of snapshot.weapons) {
+      if (w.holderId && w.type === 'bomb' && w.maxFuse > 0) {
+        const urgency = 1 - Math.max(0, Math.min(1, w.fuseTimer / w.maxFuse));
+        heldBombUrgencyByFighter.set(w.holderId, urgency);
+      }
     }
 
     const activeFighterIds = new Set<string>();
@@ -599,25 +632,51 @@ export class SceneManager {
             if (dropkickRising) {
               this.localPredAction = 'dropkick';
               this.localPredTimer = 0.32;
+              this.localPredComboStep = 0;
+              this.localPredComboWindow = 0;
             } else if (headbuttRising) {
               this.localPredAction = 'headbutt';
               this.localPredTimer = 0.32;
+              this.localPredComboStep = 0;
+              this.localPredComboWindow = 0;
             } else if (punchRising) {
-              this.localPredHand =
-                f.weaponType === 'pan' || f.weaponType === 'bat' || f.weaponType === 'mallet'
-                  ? 'right'
-                  : this.localPredHand === 'left'
-                  ? 'right'
-                  : 'left';
-              this.localPredAction = 'punch';
-              this.localPredTimer = 0.24;
+              if (f.action === 'carrying' || f.weaponType === 'bomb') {
+                this.localPredHand = 'right';
+                this.localPredAction = 'punch';
+                this.localPredTimer = 0.22;
+                this.localPredComboStep = 0;
+                this.localPredComboWindow = 0;
+              } else if (!f.weaponType) {
+                this.localPredComboStep = (
+                  this.localPredComboWindow > 0 && this.localPredComboStep < 3
+                    ? this.localPredComboStep + 1
+                    : 1
+                ) as 1 | 2 | 3;
+                this.localPredComboWindow = this.localPredComboStep === 3 ? 0 : 0.9;
+                this.localPredHand = this.localPredComboStep === 1 ? 'left' : 'right';
+                this.localPredAction = 'punch';
+                this.localPredTimer = this.localPredComboStep === 3 ? 0.34 : 0.26;
+              } else {
+                this.localPredComboStep = 0;
+                this.localPredComboWindow = 0;
+                this.localPredHand = 'right';
+                this.localPredAction = 'punch';
+                this.localPredTimer =
+                  f.weaponType === 'mallet' ? 0.34 : f.weaponType === 'bat' ? 0.3 : 0.28;
+              }
             } else if (jumpRising && f.grounded) {
               this.localPredAction = 'jump';
               this.localPredTimer = 0.24;
             }
           }
 
-          if (this.localPredTimer > 0 && this.localPredAction && (f.action === 'idle' || f.action === 'run')) {
+          if (
+            this.localPredTimer > 0 &&
+            this.localPredAction &&
+            (f.action === 'idle' ||
+              f.action === 'run' ||
+              (f.action === 'carrying' && this.localPredAction === 'punch'))
+          ) {
             rigSnapshot = {
               ...f,
               action: this.localPredAction,
@@ -674,6 +733,7 @@ export class SceneManager {
           showHud: true,
           renderPos: interp.pos,
           renderFacing: interp.facing,
+          heldBombUrgency: heldBombUrgencyByFighter.get(f.id),
         });
       }
 
@@ -734,40 +794,67 @@ export class SceneManager {
   }
 
   public handleEvents(events: GameEvent[]): void {
-    if (!events || events.length === 0) return;
+    if (!events || events.length === 0 || this.mode !== 'match') return;
     this.vfx.handleEvents(events);
 
     for (const ev of events) {
       const intensity = ev.intensity ?? 1;
+      const isFinisher = intensity >= 1.5;
+
       if (ev.type === 'explosion') {
-        this.shakeIntensity = Math.min(0.75, Math.max(this.shakeIntensity, 0.52 * intensity));
-        this.hitstopTimer = Math.max(this.hitstopTimer, 0.036);
+        this.shakeIntensity = Math.min(0.85, Math.max(this.shakeIntensity, 0.52 * intensity));
+        this.hitstopTimer = Math.max(this.hitstopTimer, isFinisher ? 0.065 : 0.038);
       } else if (ev.type === 'ko') {
-        this.shakeIntensity = Math.min(0.55, Math.max(this.shakeIntensity, 0.3));
-        this.hitstopTimer = Math.max(this.hitstopTimer, 0.036);
+        this.shakeIntensity = Math.min(0.7, Math.max(this.shakeIntensity, isFinisher ? 0.52 : 0.3));
+        this.hitstopTimer = Math.max(this.hitstopTimer, isFinisher ? 0.065 : 0.036);
+      } else if (ev.type === 'splash' || ev.type === 'fallout') {
+        if (isFinisher) {
+          this.shakeIntensity = Math.min(0.72, Math.max(this.shakeIntensity, 0.48));
+          this.hitstopTimer = Math.max(this.hitstopTimer, 0.065);
+        }
       } else if (ev.type === 'hit') {
         const isHeavyWeapon =
           ev.weaponType === 'pan' || ev.weaponType === 'mallet' || ev.weaponType === 'bat';
-        const boost = isHeavyWeapon ? 0.24 : 0.12;
-        this.shakeIntensity = Math.min(0.45, Math.max(this.shakeIntensity, boost * intensity));
+        const isHaymaker = ev.text === 'MEGA POW!';
+        const boost = isFinisher ? 0.48 : isHeavyWeapon || isHaymaker ? 0.24 : 0.12;
+        this.shakeIntensity = Math.min(0.75, Math.max(this.shakeIntensity, boost * intensity));
 
-        if (isHeavyWeapon) {
+        if (isFinisher) {
+          this.hitstopTimer = Math.max(this.hitstopTimer, 0.065);
+        } else if (isHaymaker) {
+          this.hitstopTimer = Math.max(this.hitstopTimer, 0.044);
+        } else if (isHeavyWeapon && ev.text !== 'BOING!') {
           this.hitstopTimer = Math.max(this.hitstopTimer, 0.036);
+        }
+
+        if (isHeavyWeapon || isHaymaker) {
           const actor = ev.actorId ? this.fighterInterp.get(ev.actorId) : undefined;
           const arcX = actor ? actor.pos.x : ev.x;
           const arcY = actor ? actor.pos.y : ev.y;
           const arcZ = actor ? actor.pos.z : ev.z;
           const arcYaw = actor ? actor.facing : 0;
-          const arcColor =
-            ev.weaponType === 'pan'
-              ? 0x90e0ef
-              : ev.weaponType === 'mallet'
-              ? 0xff6b9d
-              : 0xffe066;
-          this.vfx.spawnSwingArc(arcX, arcY, arcZ, arcYaw, arcColor);
+
+          if (ev.weaponType === 'pan') {
+            this.vfx.spawnSwingArc(arcX, arcY, arcZ, arcYaw, 0x90e0ef, 'pan');
+          } else if (ev.weaponType === 'mallet') {
+            if (ev.text !== 'BOING!') {
+              this.vfx.spawnSwingArc(arcX, arcY, arcZ, arcYaw, 0xff5ca8, 'mallet');
+              const slamX = arcX + Math.sin(arcYaw) * 0.72;
+              const slamZ = arcZ + Math.cos(arcYaw) * 0.72;
+              const slamGroundY =
+                this.arenaRenderer.getGroundYAt(slamX, slamZ, this.latestHazard) ?? arcY - 0.52;
+              this.vfx.spawnMalletShockwave(slamX, slamGroundY, slamZ);
+            }
+          } else if (ev.weaponType === 'bat') {
+            this.vfx.spawnSwingArc(arcX, arcY, arcZ, arcYaw, 0xffe066, 'bat');
+          } else if (isHaymaker) {
+            this.vfx.spawnSwingArc(arcX, arcY, arcZ, arcYaw, 0xff9f1c, 'haymaker');
+          }
         }
       } else if (ev.type === 'headbutt') {
-        this.shakeIntensity = Math.min(0.4, Math.max(this.shakeIntensity, 0.18));
+        this.shakeIntensity = Math.min(0.42, Math.max(this.shakeIntensity, 0.18));
+      } else if (ev.type === 'roundEnd' && isFinisher) {
+        this.hitstopTimer = Math.max(this.hitstopTimer, 0.065);
       }
     }
   }
@@ -859,20 +946,23 @@ export class SceneManager {
       if (!this.menuDragging) {
         if (this.menuTargetAngle !== null) {
           const diff = shortestAngleDiff(this.menuTurntableAngle, this.menuTargetAngle);
-          this.menuTurntableAngle += diff * (1 - Math.exp(-10 * dt));
-          if (Math.abs(diff) < 0.015) {
+          this.menuTurntableAngle += diff * (1 - Math.exp(-11 * dt));
+          if (Math.abs(diff) < 0.012) {
             this.menuTurntableAngle = this.menuTargetAngle;
             this.menuTargetAngle = null;
           }
         } else if (Math.abs(this.menuDragVel) > 0.02) {
           this.menuTurntableAngle += this.menuDragVel * dt;
           this.menuDragVel *= Math.exp(-5.5 * dt);
-        } else if (this.menuAutoSpinPause <= 0) {
-          const spinSpeed = this.menuCelebrateTimer > 0 ? 3.0 : 0.42;
-          this.menuTurntableAngle += dt * spinSpeed;
+        } else if (this.menuCelebrateTimer <= 0 && this.menuAutoSpinPause <= 0) {
+          this.menuTurntableAngle += dt * 0.22;
         }
       }
-      this.menuTurntable.rotation.y = this.menuTurntableAngle;
+      const celebrateSway =
+        !this.menuDragging && this.menuCelebrateTimer > 0
+          ? Math.sin(this.elapsedTime * 9.5) * 0.1 * Math.min(1, this.menuCelebrateTimer * 2.2)
+          : 0;
+      this.menuTurntable.rotation.y = this.menuTurntableAngle + celebrateSway;
     }
 
     if (this.menuRig) {
@@ -992,57 +1082,189 @@ export class SceneManager {
     this.menuTurntable = turntable;
 
     const woodMat = new THREE.MeshStandardMaterial({
-      color: 0xb06d3b,
+      color: 0xb6703d,
       roughness: 0.72,
       metalness: 0.04,
     });
+    const stoneRootMat = new THREE.MeshStandardMaterial({
+      color: 0x915730,
+      roughness: 0.82,
+      metalness: 0.03,
+    });
     const grassMat = new THREE.MeshStandardMaterial({
-      color: 0x5bd46e,
-      roughness: 0.84,
+      color: 0x59d46c,
+      roughness: 0.82,
+      metalness: 0.02,
+    });
+    const mossRimMat = new THREE.MeshStandardMaterial({
+      color: 0x6ae07b,
+      roughness: 0.8,
       metalness: 0.02,
     });
     const rimMat = new THREE.MeshStandardMaterial({
-      color: 0xffd13b,
-      roughness: 0.45,
-      metalness: 0.12,
+      color: 0xffd24c,
+      roughness: 0.42,
+      metalness: 0.16,
+    });
+    const pebbleMat = new THREE.MeshStandardMaterial({
+      color: 0xf1e7da,
+      roughness: 0.76,
+      metalness: 0.02,
     });
 
-    const woodBase = new THREE.Mesh(new THREE.CylinderGeometry(1.45, 1.2, 0.46, 28), woodMat);
+    // Sculpted layered floating storybook island base
+    const woodBase = new THREE.Mesh(new THREE.CylinderGeometry(1.46, 1.16, 0.42, 32), woodMat);
     woodBase.position.y = -0.34;
     woodBase.receiveShadow = true;
     woodBase.castShadow = true;
     turntable.add(woodBase);
 
-    const grassTop = new THREE.Mesh(new THREE.CylinderGeometry(1.52, 1.48, 0.22, 28), grassMat);
+    const lowerRoot = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.13, 0.52, 0.36, 28),
+      stoneRootMat
+    );
+    lowerRoot.position.y = -0.71;
+    lowerRoot.castShadow = true;
+    turntable.add(lowerRoot);
+
+    const rootTip = new THREE.Mesh(new THREE.SphereGeometry(0.52, 20, 14), stoneRootMat);
+    rootTip.scale.set(1, 0.62, 1);
+    rootTip.position.y = -0.88;
+    turntable.add(rootTip);
+
+    // Top meadow lawn (top surface flush at y = 0.0)
+    const grassTop = new THREE.Mesh(new THREE.CylinderGeometry(1.54, 1.5, 0.22, 36), grassMat);
     grassTop.position.y = -0.11;
     grassTop.receiveShadow = true;
     grassTop.castShadow = true;
     turntable.add(grassTop);
 
-    const goldRing = new THREE.Mesh(new THREE.TorusGeometry(1.48, 0.045, 8, 32), rimMat);
+    // Soft pillowed moss bevel around the outer edge
+    const mossBevel = new THREE.Mesh(new THREE.TorusGeometry(1.49, 0.082, 12, 36), mossRimMat);
+    mossBevel.rotation.x = Math.PI / 2;
+    mossBevel.position.y = -0.066;
+    mossBevel.receiveShadow = true;
+    turntable.add(mossBevel);
+
+    const goldRing = new THREE.Mesh(new THREE.TorusGeometry(1.48, 0.045, 10, 36), rimMat);
     goldRing.rotation.x = Math.PI / 2;
     goldRing.position.y = -0.22;
     turntable.add(goldRing);
 
-    const petalMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 });
-    const centerMat = new THREE.MeshStandardMaterial({ color: 0xffca3a, roughness: 0.5 });
+    // Smooth pastel stepping pebbles near the outer meadow edge
+    const pebbleSpecs = [
+      { a: -0.62, r: 1.14, s: 1.0, rot: 0.3 },
+      { a: -0.44, r: 1.25, s: 0.76, rot: -0.5 },
+      { a: 2.35, r: 1.2, s: 0.88, rot: 0.8 },
+    ];
+    const pebbleGeo = new THREE.SphereGeometry(0.082, 12, 8);
+    for (const ps of pebbleSpecs) {
+      const pebble = new THREE.Mesh(pebbleGeo, pebbleMat);
+      pebble.scale.set(1.28 * ps.s, 0.34 * ps.s, 0.95 * ps.s);
+      pebble.position.set(Math.cos(ps.a) * ps.r, 0.012, Math.sin(ps.a) * ps.r);
+      pebble.rotation.y = ps.rot;
+      pebble.receiveShadow = true;
+      turntable.add(pebble);
+    }
+
+    // 3D multi-petal clustered daisies around the rim
+    const petalMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55 });
+    const centerMat = new THREE.MeshStandardMaterial({ color: 0xffca3a, roughness: 0.48 });
+    const leafMat = new THREE.MeshStandardMaterial({ color: 0x3eb853, roughness: 0.72 });
+    const petalGeo = new THREE.SphereGeometry(0.045, 8, 6);
+    const centerGeo = new THREE.SphereGeometry(0.043, 10, 8);
+    const leafGeo = new THREE.SphereGeometry(0.048, 8, 6);
+
     for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2 + 0.3;
-      const r = 1.18 + (i % 2) * 0.12;
+      const a = (i / 6) * Math.PI * 2 + 0.28;
+      const r = 1.2 + (i % 2) * 0.12;
       const fx = Math.cos(a) * r;
       const fz = Math.sin(a) * r;
-      const flower = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.06, 0.04, 6), petalMat);
-      flower.position.set(fx, 0.02, fz);
-      turntable.add(flower);
 
-      const dot = new THREE.Mesh(new THREE.SphereGeometry(0.04, 8, 8), centerMat);
-      dot.position.set(fx, 0.045, fz);
-      turntable.add(dot);
+      const daisy = new THREE.Group();
+      daisy.position.set(fx, 0.022, fz);
+      daisy.rotation.set(
+        Math.sin(i * 1.9) * 0.06,
+        i * 0.85,
+        Math.cos(i * 1.4) * 0.06
+      );
+
+      for (let l = 0; l < 2; l++) {
+        const leaf = new THREE.Mesh(leafGeo, leafMat);
+        const la = l * 2.1 + 0.4;
+        leaf.scale.set(1.55, 0.24, 0.72);
+        leaf.position.set(Math.cos(la) * 0.068, -0.008, Math.sin(la) * 0.068);
+        leaf.rotation.y = -la;
+        daisy.add(leaf);
+      }
+
+      const petalCount = 7;
+      for (let p = 0; p < petalCount; p++) {
+        const pa = (p / petalCount) * Math.PI * 2;
+        const petal = new THREE.Mesh(petalGeo, petalMat);
+        petal.scale.set(1.52, 0.36, 0.72);
+        petal.position.set(Math.cos(pa) * 0.056, 0.006, Math.sin(pa) * 0.056);
+        petal.rotation.y = -pa;
+        petal.rotation.z = 0.14;
+        daisy.add(petal);
+      }
+
+      const pollen = new THREE.Mesh(centerGeo, centerMat);
+      pollen.scale.set(1, 0.68, 1);
+      pollen.position.y = 0.018;
+      daisy.add(pollen);
+
+      turntable.add(daisy);
+    }
+
+    // Cute tiny spotted storybook toadstool mushrooms tucked along the grass rim
+    const stemMat = new THREE.MeshStandardMaterial({ color: 0xfff5e4, roughness: 0.74 });
+    const spotMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 });
+    const capColors = [0xff5d6c, 0xff7b54, 0xff6b8b];
+    const shroomAngles = [0.82, 2.92, 5.02];
+    const stemGeo = new THREE.CylinderGeometry(0.025, 0.035, 0.082, 10);
+    const capGeo = new THREE.SphereGeometry(0.074, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.56);
+    const spotGeo = new THREE.SphereGeometry(0.014, 6, 6);
+
+    for (let m = 0; m < shroomAngles.length; m++) {
+      const ma = shroomAngles[m];
+      const mr = 1.29;
+      const shroom = new THREE.Group();
+      shroom.position.set(Math.cos(ma) * mr, 0.005, Math.sin(ma) * mr);
+      shroom.rotation.set(0.05, ma + 0.6, -0.06);
+      const sc = m === 1 ? 0.86 : 1.0;
+      shroom.scale.setScalar(sc);
+
+      const stem = new THREE.Mesh(stemGeo, stemMat);
+      stem.position.y = 0.04;
+      stem.castShadow = true;
+      shroom.add(stem);
+
+      const capMat = new THREE.MeshStandardMaterial({
+        color: capColors[m],
+        roughness: 0.56,
+        metalness: 0.02,
+      });
+      const cap = new THREE.Mesh(capGeo, capMat);
+      cap.scale.set(1, 0.86, 1);
+      cap.position.y = 0.068;
+      cap.castShadow = true;
+      shroom.add(cap);
+
+      for (let sp = 0; sp < 4; sp++) {
+        const sa = (sp / 4) * Math.PI * 2 + 0.4;
+        const spot = new THREE.Mesh(spotGeo, spotMat);
+        spot.scale.set(1, 0.55, 1);
+        spot.position.set(Math.cos(sa) * 0.044, 0.104, Math.sin(sa) * 0.044);
+        shroom.add(spot);
+      }
+
+      turntable.add(shroom);
     }
 
     const cloudMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      roughness: 0.9,
+      roughness: 0.88,
       metalness: 0,
     });
     const cloudPositions = [
@@ -1052,11 +1274,16 @@ export class SceneManager {
     ];
     for (const cp of cloudPositions) {
       const cg = new THREE.Group();
-      for (let p = 0; p < 3; p++) {
-        const s = p === 1 ? 0.85 : 0.62;
-        const puff = new THREE.Mesh(new THREE.SphereGeometry(s, 10, 8), cloudMat);
-        puff.scale.set(1.25, 0.8, 0.9);
-        puff.position.set((p - 1) * 0.72, p === 1 ? 0.2 : 0, 0);
+      const puffSpecs = [
+        { x: -0.76, y: -0.04, z: 0, r: 0.62 },
+        { x: -0.24, y: 0.2, z: 0.08, r: 0.84 },
+        { x: 0.34, y: 0.14, z: -0.05, r: 0.76 },
+        { x: 0.82, y: -0.05, z: 0.04, r: 0.56 },
+      ];
+      for (const ps of puffSpecs) {
+        const puff = new THREE.Mesh(new THREE.SphereGeometry(ps.r, 14, 12), cloudMat);
+        puff.scale.set(1.22, 0.82, 0.92);
+        puff.position.set(ps.x, ps.y, ps.z);
         cg.add(puff);
       }
       cg.position.copy(cp);
@@ -1065,7 +1292,7 @@ export class SceneManager {
     }
 
     // Subtle floating sunlit sparkle motes around the menu pedestal
-    const moteCount = 28;
+    const moteCount = 30;
     const motePos = new Float32Array(moteCount * 3);
     for (let i = 0; i < moteCount; i++) {
       const angle = Math.random() * Math.PI * 2;
@@ -1183,6 +1410,20 @@ export class SceneManager {
     this.camera.lookAt(x, 1.35, 0);
   }
 
+  private applyLightingForMode(mode: SceneMode): void {
+    if (mode === 'menu' || mode === 'podium') {
+      this.sunLight.intensity = 2.12;
+      this.hemiLight.intensity = 1.02;
+      this.rimLight.intensity = 1.18;
+      this.fillLight.intensity = 0.46;
+    } else {
+      this.sunLight.intensity = 2.05;
+      this.hemiLight.intensity = 0.96;
+      this.rimLight.intensity = 0.68;
+      this.fillLight.intensity = 0.34;
+    }
+  }
+
   private applySkyPalette(topHex: number, bottomHex: number, fogHex: number): void {
     this.skyUniforms.topColor.value.setHex(topHex);
     this.skyUniforms.bottomColor.value.setHex(bottomHex);
@@ -1229,6 +1470,9 @@ export class SceneManager {
     this.prevPredInput = null;
     this.localPredAction = null;
     this.localPredTimer = 0;
+    this.localPredHand = 'left';
+    this.localPredComboStep = 0;
+    this.localPredComboWindow = 0;
     this.shakeIntensity = 0;
     this.hitstopTimer = 0;
   }

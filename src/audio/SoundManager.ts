@@ -141,7 +141,11 @@ export class SoundManager {
       const intensity = Math.max(0.4, Math.min(1.6, ev.intensity ?? 1));
       switch (ev.type) {
         case 'hit': {
-          this.playHitWeapon(ctx, ev.weaponType, intensity);
+          if (ev.text === 'BOING!') {
+            this.playBoing(ctx, intensity);
+          } else {
+            this.playHitWeapon(ctx, ev.weaponType, intensity);
+          }
           break;
         }
         case 'headbutt': {
@@ -509,6 +513,23 @@ export class SoundManager {
         break;
       }
     }
+  }
+
+  private playBoing(ctx: AudioContext, intensity: number): void {
+    const t = ctx.currentTime;
+    this.tonePitchCurve(
+      ctx,
+      t,
+      'sine',
+      [
+        [0, 220],
+        [0.05, 580],
+        [0.11, 360],
+        [0.17, 490],
+      ],
+      0.2,
+      0.22 * intensity
+    );
   }
 
   private playHeadbutt(ctx: AudioContext, intensity: number): void {

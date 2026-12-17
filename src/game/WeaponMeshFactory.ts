@@ -15,7 +15,7 @@ export interface WeaponVisual {
 }
 
 /**
- * Builds a cute readable 3D weapon model centered near its grip/center.
+ * Builds a tactile, toy-box 3D weapon model centered near its grip/center.
  * Shared by both ground weapon pickups and fighter hand-mounted weapons.
  */
 export function createWeaponModel(type: WeaponType): {
@@ -31,217 +31,310 @@ export function createWeaponModel(type: WeaponType): {
 
   switch (type) {
     case 'pan': {
-      const ironMat = new THREE.MeshStandardMaterial({
-        color: 0x2b303a,
-        roughness: 0.42,
-        metalness: 0.65,
+      const ironMat = new THREE.MeshPhysicalMaterial({
+        color: 0x262b35,
+        roughness: 0.36,
+        metalness: 0.68,
+        clearcoat: 0.25,
+        clearcoatRoughness: 0.35,
       });
       const rimMat = new THREE.MeshStandardMaterial({
-        color: 0x8e99a8,
-        roughness: 0.3,
-        metalness: 0.8,
+        color: 0x9aa6b8,
+        roughness: 0.26,
+        metalness: 0.84,
       });
-      const woodMat = new THREE.MeshStandardMaterial({
-        color: 0xb06d3b,
-        roughness: 0.68,
-        metalness: 0.05,
+      const woodMat = new THREE.MeshPhysicalMaterial({
+        color: 0xb6703c,
+        roughness: 0.58,
+        metalness: 0.04,
+        clearcoat: 0.2,
       });
 
-      const panDisc = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.31, 0.1, 18), ironMat);
-      panDisc.position.set(0, 0, 0.45);
-      panDisc.castShadow = true;
-      panDisc.receiveShadow = true;
-      group.add(panDisc);
+      // Beveled recessed cast-iron skillet dish via LatheGeometry
+      const panProfile = [
+        new THREE.Vector2(0.001, -0.045),
+        new THREE.Vector2(0.28, -0.045),
+        new THREE.Vector2(0.32, -0.03),
+        new THREE.Vector2(0.37, 0.045),
+        new THREE.Vector2(0.355, 0.055),
+        new THREE.Vector2(0.335, 0.042),
+        new THREE.Vector2(0.285, -0.02),
+        new THREE.Vector2(0.001, -0.02),
+      ];
+      const panDish = new THREE.Mesh(new THREE.LatheGeometry(panProfile, 26), ironMat);
+      panDish.position.set(0, 0, 0.46);
+      panDish.castShadow = true;
+      panDish.receiveShadow = true;
+      group.add(panDish);
 
-      const panRim = new THREE.Mesh(new THREE.TorusGeometry(0.35, 0.032, 8, 20), rimMat);
+      const panRim = new THREE.Mesh(new THREE.TorusGeometry(0.355, 0.022, 10, 26), rimMat);
       panRim.rotation.x = Math.PI / 2;
-      panRim.position.set(0, 0.045, 0.45);
+      panRim.position.set(0, 0.048, 0.46);
       group.add(panRim);
 
-      const neck = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.06, 0.18), ironMat);
-      neck.position.set(0, 0.01, 0.12);
-      neck.castShadow = true;
-      group.add(neck);
+      // Riveted steel collar bracket
+      const collar = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.052, 0.18), ironMat);
+      collar.position.set(0, 0.012, 0.11);
+      collar.castShadow = true;
+      group.add(collar);
 
-      const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.052, 0.42, 10), woodMat);
+      for (const side of [-1, 1]) {
+        const rivet = new THREE.Mesh(new THREE.SphereGeometry(0.016, 8, 8), rimMat);
+        rivet.position.set(side * 0.034, 0.042, 0.145);
+        group.add(rivet);
+      }
+
+      // Turned hardwood handle + hanging loop ring
+      const handle = new THREE.Mesh(new THREE.CapsuleGeometry(0.044, 0.34, 8, 14), woodMat);
       handle.rotation.x = Math.PI / 2;
-      handle.position.set(0, 0.02, -0.14);
+      handle.position.set(0, 0.018, -0.14);
       handle.castShadow = true;
       group.add(handle);
+
+      const hangLoop = new THREE.Mesh(new THREE.TorusGeometry(0.034, 0.01, 8, 16), rimMat);
+      hangLoop.rotation.x = Math.PI / 2;
+      hangLoop.position.set(0, 0.018, -0.36);
+      group.add(hangLoop);
       break;
     }
 
     case 'bat': {
-      const woodMat = new THREE.MeshStandardMaterial({
-        color: 0xdba362,
-        roughness: 0.52,
-        metalness: 0.06,
+      const woodMat = new THREE.MeshPhysicalMaterial({
+        color: 0xdfaa68,
+        roughness: 0.44,
+        metalness: 0.04,
+        clearcoat: 0.35,
+        clearcoatRoughness: 0.28,
       });
       const tapeMat = new THREE.MeshStandardMaterial({
         color: 0xef476f,
-        roughness: 0.72,
-        metalness: 0.04,
+        roughness: 0.74,
+        metalness: 0.03,
+      });
+      const whiteTapeMat = new THREE.MeshStandardMaterial({
+        color: 0xfff5e8,
+        roughness: 0.76,
       });
 
-      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.042, 0.96, 14), woodMat);
-      barrel.rotation.x = Math.PI / 2;
-      barrel.position.set(0, 0, 0.36);
-      barrel.castShadow = true;
-      barrel.receiveShadow = true;
-      group.add(barrel);
+      // Smooth pro-lathed baseball bat silhouette (knob -> handle -> barrel -> rounded tip)
+      const batProfile = [
+        new THREE.Vector2(0.001, -0.22),
+        new THREE.Vector2(0.068, -0.2),
+        new THREE.Vector2(0.068, -0.165),
+        new THREE.Vector2(0.042, -0.14),
+        new THREE.Vector2(0.044, 0.12),
+        new THREE.Vector2(0.062, 0.34),
+        new THREE.Vector2(0.094, 0.62),
+        new THREE.Vector2(0.098, 0.8),
+        new THREE.Vector2(0.075, 0.86),
+        new THREE.Vector2(0.001, 0.885),
+      ];
+      const batMesh = new THREE.Mesh(new THREE.LatheGeometry(batProfile, 20), woodMat);
+      batMesh.rotation.x = Math.PI / 2;
+      batMesh.castShadow = true;
+      batMesh.receiveShadow = true;
+      group.add(batMesh);
 
-      const tipCap = new THREE.Mesh(new THREE.SphereGeometry(0.095, 12, 10), woodMat);
-      tipCap.position.set(0, 0, 0.84);
-      tipCap.scale.set(1, 1, 0.55);
-      group.add(tipCap);
-
-      const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.048, 0.28, 12), tapeMat);
+      // Wrapped athletic grip tape + barrel accent rings
+      const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.046, 0.25, 14), tapeMat);
       grip.rotation.x = Math.PI / 2;
-      grip.position.set(0, 0, -0.04);
+      grip.position.set(0, 0, -0.02);
       group.add(grip);
 
-      const stripe = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.072, 0.07, 12), tapeMat);
-      stripe.rotation.x = Math.PI / 2;
-      stripe.position.set(0, 0, 0.58);
-      group.add(stripe);
+      for (let r = 0; r < 4; r++) {
+        const wrap = new THREE.Mesh(new THREE.TorusGeometry(0.047, 0.005, 6, 14), whiteTapeMat);
+        wrap.position.set(0, 0, -0.11 + r * 0.06);
+        wrap.rotation.y = 0.22;
+        group.add(wrap);
+      }
 
-      const knob = new THREE.Mesh(new THREE.CylinderGeometry(0.064, 0.056, 0.05, 12), woodMat);
-      knob.rotation.x = Math.PI / 2;
-      knob.position.set(0, 0, -0.18);
-      group.add(knob);
+      const barrelBand = new THREE.Mesh(new THREE.CylinderGeometry(0.092, 0.088, 0.065, 16), tapeMat);
+      barrelBand.rotation.x = Math.PI / 2;
+      barrelBand.position.set(0, 0, 0.58);
+      group.add(barrelBand);
       break;
     }
 
     case 'bomb': {
       bombBodyMat = new THREE.MeshStandardMaterial({
-        color: 0x1e222b,
-        roughness: 0.28,
-        metalness: 0.52,
+        color: 0x1b1f29,
+        roughness: 0.22,
+        metalness: 0.58,
         emissive: 0x000000,
         emissiveIntensity: 0,
       });
       const brassMat = new THREE.MeshStandardMaterial({
-        color: 0xe9b44c,
-        roughness: 0.35,
-        metalness: 0.72,
+        color: 0xf0ba4e,
+        roughness: 0.28,
+        metalness: 0.78,
       });
       const ropeMat = new THREE.MeshStandardMaterial({
-        color: 0xd9c29c,
+        color: 0xdec69e,
         roughness: 0.88,
       });
-      const sparkMat = new THREE.MeshBasicMaterial({ color: 0xff5a1f });
 
-      const sphere = new THREE.Mesh(new THREE.SphereGeometry(0.29, 18, 16), bombBodyMat);
+      const sphere = new THREE.Mesh(new THREE.SphereGeometry(0.295, 24, 20), bombBodyMat);
       sphere.position.set(0, 0.05, 0.14);
       sphere.castShadow = true;
       sphere.receiveShadow = true;
       group.add(sphere);
 
-      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 0.1, 12), brassMat);
-      cap.position.set(0, 0.34, 0.14);
+      const collarRim = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.022, 8, 18), brassMat);
+      collarRim.rotation.x = Math.PI / 2;
+      collarRim.position.set(0, 0.32, 0.14);
+      group.add(collarRim);
+
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.115, 0.09, 16), brassMat);
+      cap.position.set(0, 0.355, 0.14);
       cap.castShadow = true;
       group.add(cap);
 
-      const fuse = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.18, 8), ropeMat);
-      fuse.position.set(0.04, 0.45, 0.14);
-      fuse.rotation.z = -0.35;
+      // Curved braided S-arc fuse
+      const fuseCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 0.39, 0.14),
+        new THREE.Vector3(0.03, 0.47, 0.15),
+        new THREE.Vector3(0.095, 0.53, 0.14),
+      ]);
+      const fuse = new THREE.Mesh(new THREE.TubeGeometry(fuseCurve, 12, 0.022, 8, false), ropeMat);
       group.add(fuse);
 
-      fuseSpark = new THREE.Mesh(new THREE.OctahedronGeometry(0.075, 0), sparkMat);
-      fuseSpark.position.set(0.08, 0.54, 0.14);
+      const sparkCoreMat = new THREE.MeshBasicMaterial({ color: 0xfff3b0 });
+      const sparkOuterMat = new THREE.MeshBasicMaterial({ color: 0xff5a1f });
+      fuseSpark = new THREE.Mesh(new THREE.OctahedronGeometry(0.082, 0), sparkOuterMat);
+      fuseSpark.position.set(0.1, 0.54, 0.14);
+      const innerStar = new THREE.Mesh(new THREE.OctahedronGeometry(0.052, 0), sparkCoreMat);
+      innerStar.rotation.y = Math.PI / 4;
+      fuseSpark.add(innerStar);
       group.add(fuseSpark);
 
-      // Cute warning skull/star emblem on front
+      // Crisp danger emblem on front
       const badge = new THREE.Mesh(
-        new THREE.CircleGeometry(0.09, 12),
+        new THREE.CircleGeometry(0.088, 16),
         new THREE.MeshBasicMaterial({ color: 0xff595e })
       );
-      badge.position.set(0, 0.07, 0.435);
+      badge.position.set(0, 0.065, 0.438);
       group.add(badge);
       break;
     }
 
     case 'mallet': {
-      const redMat = new THREE.MeshStandardMaterial({
+      const redMat = new THREE.MeshPhysicalMaterial({
         color: 0xff3b5c,
-        roughness: 0.55,
-        metalness: 0.08,
-      });
-      const yellowMat = new THREE.MeshStandardMaterial({
-        color: 0xffd23f,
-        roughness: 0.48,
-        metalness: 0.08,
-      });
-      const gripMat = new THREE.MeshStandardMaterial({
-        color: 0x3a86ff,
-        roughness: 0.6,
+        roughness: 0.42,
         metalness: 0.06,
+        clearcoat: 0.35,
+      });
+      const yellowMat = new THREE.MeshPhysicalMaterial({
+        color: 0xffd23f,
+        roughness: 0.38,
+        metalness: 0.08,
+        clearcoat: 0.35,
+      });
+      const creamMat = new THREE.MeshStandardMaterial({
+        color: 0xfff8ea,
+        roughness: 0.45,
+      });
+      const gripMat = new THREE.MeshPhysicalMaterial({
+        color: 0x3a86ff,
+        roughness: 0.48,
+        metalness: 0.06,
+        clearcoat: 0.25,
       });
 
-      const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.055, 0.72, 12), gripMat);
+      const handle = new THREE.Mesh(new THREE.CapsuleGeometry(0.05, 0.66, 8, 14), gripMat);
       handle.rotation.x = Math.PI / 2;
       handle.position.set(0, 0, 0.2);
       handle.castShadow = true;
       group.add(handle);
 
-      const head = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.62, 16), redMat);
+      const pommel = new THREE.Mesh(new THREE.SphereGeometry(0.072, 12, 10), yellowMat);
+      pommel.position.set(0, 0, -0.15);
+      group.add(pommel);
+
+      const head = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.58, 22), redMat);
       head.rotation.z = Math.PI / 2;
       head.position.set(0, 0, 0.58);
       head.castShadow = true;
       head.receiveShadow = true;
       group.add(head);
 
+      // Domed squeaky carnival accordion end-caps
       for (const side of [-1, 1]) {
-        const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.26, 0.1, 16), yellowMat);
-        cap.rotation.z = Math.PI / 2;
-        cap.position.set(side * 0.31, 0, 0.58);
-        cap.castShadow = true;
-        group.add(cap);
+        const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.262, 0.262, 0.08, 22), yellowMat);
+        ring.rotation.z = Math.PI / 2;
+        ring.position.set(side * 0.295, 0, 0.58);
+        ring.castShadow = true;
+        group.add(ring);
+
+        const squeaker = new THREE.Mesh(new THREE.SphereGeometry(0.225, 18, 14), creamMat);
+        squeaker.scale.set(0.32, 1, 1);
+        squeaker.position.set(side * 0.34, 0, 0.58);
+        squeaker.castShadow = true;
+        group.add(squeaker);
       }
 
-      const band = new THREE.Mesh(new THREE.CylinderGeometry(0.255, 0.255, 0.12, 16), yellowMat);
+      // Studded central collar band
+      const band = new THREE.Mesh(new THREE.CylinderGeometry(0.256, 0.256, 0.13, 22), yellowMat);
       band.rotation.z = Math.PI / 2;
       band.position.set(0, 0, 0.58);
       group.add(band);
+
+      for (let s = 0; s < 6; s++) {
+        const a = (s / 6) * Math.PI * 2;
+        const stud = new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 8), creamMat);
+        stud.position.set(0, Math.cos(a) * 0.255, 0.58 + Math.sin(a) * 0.255);
+        group.add(stud);
+      }
       break;
     }
 
     case 'candy': {
       candyGlowMat = new THREE.MeshStandardMaterial({
         color: 0xffd13b,
-        roughness: 0.25,
-        metalness: 0.35,
+        roughness: 0.22,
+        metalness: 0.38,
         emissive: 0xff9f1c,
         emissiveIntensity: 0.55,
       });
-      const wrapMat = new THREE.MeshStandardMaterial({
+      const wrapMat = new THREE.MeshPhysicalMaterial({
         color: 0xff5ca8,
-        roughness: 0.42,
-        metalness: 0.12,
+        roughness: 0.34,
+        metalness: 0.14,
+        clearcoat: 0.5,
       });
       const starMat = new THREE.MeshStandardMaterial({
         color: 0xffffff,
         emissive: 0xffe66d,
-        emissiveIntensity: 0.6,
-        roughness: 0.2,
+        emissiveIntensity: 0.68,
+        roughness: 0.18,
       });
 
-      const core = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.42, 16), candyGlowMat);
+      // Plump rounded golden candy core
+      const core = new THREE.Mesh(new THREE.CapsuleGeometry(0.185, 0.18, 12, 20), candyGlowMat);
       core.position.set(0, 0.15, 0);
       core.castShadow = true;
       group.add(core);
 
+      // Fluted wrapper fan twists on top & bottom
       for (const dir of [-1, 1]) {
-        const twist = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.2, 8), wrapMat);
-        twist.position.set(0, 0.15 + dir * 0.27, 0);
+        const twist = new THREE.Mesh(new THREE.ConeGeometry(0.175, 0.2, 10), wrapMat);
+        twist.position.set(0, 0.15 + dir * 0.31, 0);
         twist.rotation.x = dir > 0 ? Math.PI : 0;
         twist.castShadow = true;
         group.add(twist);
+
+        const knotRing = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.022, 8, 14), wrapMat);
+        knotRing.rotation.x = Math.PI / 2;
+        knotRing.position.set(0, 0.15 + dir * 0.22, 0);
+        group.add(knotRing);
       }
 
-      const starBadge = new THREE.Mesh(new THREE.OctahedronGeometry(0.14, 0), starMat);
-      starBadge.position.set(0, 0.15, 0.2);
-      group.add(starBadge);
+      for (const zSide of [-1, 1]) {
+        const starBadge = new THREE.Mesh(new THREE.OctahedronGeometry(0.12, 0), starMat);
+        starBadge.scale.set(1, 1, 0.45);
+        starBadge.position.set(0, 0.15, zSide * 0.185);
+        group.add(starBadge);
+      }
       break;
     }
   }
@@ -259,7 +352,6 @@ export class WeaponMeshFactory {
     root.add(bodyGroup);
 
     const { group, fuseSpark, bombBodyMat, candyGlowMat } = createWeaponModel(snapshot.type);
-    // Offset slightly so the weapon spins nicely around its geometric center on the ground
     group.position.set(0, 0.12, snapshot.type === 'candy' ? 0 : -0.2);
     bodyGroup.add(group);
 
@@ -385,7 +477,6 @@ export class WeaponMeshFactory {
     const colors = [0xff595e, 0xffca3a, 0x1982c4, 0xffffff];
     const canopyRadius = 0.68;
 
-    // 4 colored canopy wedges to form a cute striped toy parachute
     for (let i = 0; i < 4; i++) {
       const wedgeGeo = new THREE.SphereGeometry(
         canopyRadius,

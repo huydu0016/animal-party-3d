@@ -74,6 +74,11 @@ interface FighterState {
   jumpBufferTimer: number;
   attackHitIds: Set<string>;
   swingConsumedDurability: boolean;
+  comboStep: 0 | 1 | 2 | 3;
+  comboWindowTimer: number;
+  sprintPunchBoost: boolean;
+  throwFollowThrough: boolean;
+  malletAoeDone: boolean;
 }
 
 interface WeaponState {
@@ -317,6 +322,11 @@ export class GameSimulation {
         jumpBufferTimer: 0,
         attackHitIds: new Set<string>(),
         swingConsumedDurability: false,
+        comboStep: 0,
+        comboWindowTimer: 0,
+        sprintPunchBoost: false,
+        throwFollowThrough: false,
+        malletAoeDone: false,
       };
       this.fighters.push(fighter);
       this.fighterMap.set(fighter.id, fighter);
@@ -448,6 +458,7 @@ export class GameSimulation {
     f.invulnTimer = Math.max(0, f.invulnTimer - dt);
     f.powerTimer = Math.max(0, f.powerTimer - dt);
     f.jumpBufferTimer = Math.max(0, f.jumpBufferTimer - dt);
+    f.comboWindowTimer = Math.max(0, f.comboWindowTimer - dt);
 
     if (f.emoteTimer > 0) {
       f.emoteTimer = Math.max(0, f.emoteTimer - dt);
@@ -627,17 +638,53 @@ export class GameSimulation {
         f.action = 'punch';
         f.actionTimer = 0.24;
         f.attackCooldown = 0.35;
+        f.throwFollowThrough = true;
         return;
       }
 
       if (f.attackCooldown <= 0 && f.action !== 'dropkick' && f.action !== 'headbutt') {
-        f.punchHand = f.weaponType ? 'right' : f.punchHand === 'left' ? 'right' : 'left';
-        f.action = 'punch';
-        f.actionTimer = 0.26;
         f.attackHitIds.clear();
         f.swingConsumedDurability = false;
-        const wMeta = f.weaponType ? WEAPONS[f.weaponType] : null;
-        f.attackCooldown = wMeta ? wMeta.cooldown : 0.42;
+        f.malletAoeDone = false;
+        f.throwFollowThrough = false;
+        f.sprintPunchBoost = false;
+
+        if (!f.weaponType) {
+          f.comboStep = (f.comboWindowTimer > 0 && f.comboStep < 3 ? f.comboStep + 1 : 1) as 1 | 2 | 3;
+          f.comboWindowTimer = f.comboStep === 3 ? 0 : 0.9;
+          if (f.comboStep === 1) {
+            f.punchHand = 'left';
+            f.actionTimer = 0.26;
+            f.attackCooldown = 0.36;
+          } else if (f.comboStep === 2) {
+            f.punchHand = 'right';
+            f.actionTimer = 0.26;
+            f.attackCooldown = 0.36;
+          } else {
+            f.punchHand = 'right';
+            f.actionTimer = 0.34;
+            f.attackCooldown = 0.48;
+          }
+        } else {
+          f.comboStep = 0;
+          f.comboWindowTimer = 0;
+          f.punchHand = 'right';
+          f.actionTimer =
+            f.weaponType === 'mallet' ? 0.34 : f.weaponType === 'bat' ? 0.3 : 0.28;
+          f.attackCooldown = WEAPONS[f.weaponType].cooldown;
+        }
+
+        if (input.sprint && f.stamina > 6) {
+          f.sprintPunchBoost = true;
+          f.body.velocity.x += fx * 5.8;
+          f.body.velocity.z += fz * 5.8;
+          if (f.grounded) {
+            f.body.velocity.y = Math.max(f.body.velocity.y, 1.8);
+          }
+          f.stamina = Math.max(0, f.stamina - 6);
+        }
+
+        f.action = 'punch';
         // Immediate punch hit check + continued short arc window in post-step
         this.resolvePunchHits(f);
       }
@@ -660,7 +707,7 @@ export class GameSimulation {
     }
 
     // Active combat hitbox windows
-    if (f.action === 'punch' && f.actionTimer > 0.1) {
+    if (f.action === 'punch' && f.actionTimer > 0.1 && !f.throwFollowThrough) {
       this.resolvePunchHits(f);
     } else if (f.action === 'headbutt' && f.actionTimer > 0.08) {
       this.resolveHeadbuttHits(f);
@@ -694,7 +741,11 @@ export class GameSimulation {
         f.actionTimer = Math.max(0, f.actionTimer - dt);
         if (f.actionTimer <= 0) {
           f.action = 'idle';
+          f.throwFollowThrough = false;
         }
+      }
+      if (f.action !== 'punch') {
+        f.throwFollowThrough = false;
       }
 
       if (f.actionTimer <= 0) {
@@ -866,8 +917,13 @@ export class GameSimulation {
       f.grabTargetId = null;
       target.grabbedById = null;
       f.action = 'punch';
-      f.actionTimer = 0.25;
+      f.actionTimer = 0.22;
       f.attackCooldown = 0.35;
+      f.punchHand = 'right';
+      f.tiltX = 0.35;
+      f.throwFollowThrough = true;
+      f.attackHitIds.clear();
+      f.attackHitIds.add(target.id);
 
       if (!target.body.world) {
         this.world.addBody(target.body);
@@ -983,10 +1039,13 @@ export class GameSimulation {
 
   private resolvePunchHits(f: FighterState): void {
     const wMeta = f.weaponType ? WEAPONS[f.weaponType] : null;
+    const isHaymaker = !f.weaponType && f.comboStep === 3;
     const range = wMeta ? wMeta.range : 1.65;
-    const baseDmg = wMeta ? wMeta.damage : 14;
+    const baseDmg = wMeta ? wMeta.damage : isHaymaker ? 18 : 14;
     const baseKb = wMeta ? wMeta.knockback : 9.5;
     const mult = f.powerTimer > 0 ? 1.65 : 1.0;
+    const stepKnockMult = isHaymaker ? 1.35 : 1.0;
+    const sprintKnockMult = f.sprintPunchBoost ? 1.15 : 1.0;
 
     const comicText =
       f.weaponType === 'pan'
@@ -995,7 +1054,17 @@ export class GameSimulation {
           ? 'HOMERUN!'
           : f.weaponType === 'mallet'
             ? 'SQUEAK!'
-            : 'BỐP!';
+            : isHaymaker
+              ? 'MEGA POW!'
+              : 'BỐP!';
+
+    let hitIntensity = mult > 1 ? 1.35 : 1.0;
+    if (isHaymaker) {
+      hitIntensity = Math.min(1.45, 1.35 * (mult > 1 ? 1.1 : 1));
+    }
+    if (f.sprintPunchBoost) {
+      hitIntensity = Math.min(1.45, Math.max(hitIntensity, 1.15));
+    }
 
     const fx = Math.sin(f.facing);
     const fz = Math.cos(f.facing);
@@ -1026,19 +1095,75 @@ export class GameSimulation {
 
       const dirX = distXZ > 0.01 ? dx / distXZ : fx;
       const dirZ = distXZ > 0.01 ? dz / distXZ : fz;
-      const kbVel = baseKb * 0.45 * mult;
+      const kbVel = baseKb * 0.45 * mult * stepKnockMult * sprintKnockMult;
+      const upLift = (2.4 + baseKb * 0.14 * mult) * stepKnockMult;
 
       this.applyHitToTarget(
         f,
         target,
         baseDmg * mult,
         dirX * kbVel,
-        2.4 + baseKb * 0.14 * mult,
+        upLift,
         dirZ * kbVel,
         comicText,
         f.weaponType ?? undefined,
-        mult > 1 ? 1.35 : 1.0,
+        hitIntensity,
       );
+    }
+
+    // Mallet AoE Ground-Pound bounce to nearby rivals
+    if (f.weaponType === 'mallet' && hitAny && !f.malletAoeDone) {
+      f.malletAoeDone = true;
+      const aoeX = pos.x + fx * 0.65;
+      const aoeZ = pos.z + fz * 0.65;
+      for (const target of this.fighters) {
+        if (
+          target.id === f.id ||
+          !target.alive ||
+          target.invulnTimer > 0 ||
+          f.attackHitIds.has(target.id)
+        ) {
+          continue;
+        }
+        const dx = target.body.position.x - aoeX;
+        const dy = target.body.position.y - pos.y;
+        const dz = target.body.position.z - aoeZ;
+        const distXZ = Math.hypot(dx, dz);
+        if (distXZ > 2.1 || Math.abs(dy) > 1.8) continue;
+
+        f.attackHitIds.add(target.id);
+        this.releaseGrab(target);
+        if (!target.body.world) {
+          this.world.addBody(target.body);
+        }
+
+        const dirX = distXZ > 0.01 ? dx / distXZ : fx;
+        const dirZ = distXZ > 0.01 ? dz / distXZ : fz;
+        target.hp = Math.max(0, target.hp - 8);
+        target.body.velocity.x += dirX * 5.2;
+        target.body.velocity.y = Math.max(target.body.velocity.y, 4.8);
+        target.body.velocity.z += dirZ * 5.2;
+        target.knockbackTimer = 0.24;
+        target.body.wakeUp();
+
+        this.emitEvent(
+          'hit',
+          target.body.position.x,
+          target.body.position.y + 0.5,
+          target.body.position.z,
+          {
+            actorId: f.id,
+            targetId: target.id,
+            weaponType: 'mallet',
+            text: 'BOING!',
+            intensity: 0.9,
+          },
+        );
+
+        if (target.hp <= 0 && target.action !== 'ko') {
+          this.enterKO(target);
+        }
+      }
     }
 
     if (hitAny && f.weaponId && !f.swingConsumedDurability) {
@@ -1194,6 +1319,11 @@ export class GameSimulation {
     f.hp = 0;
     f.action = 'ko';
     f.koTimer = PHYSICS.KO_DURATION;
+    f.comboStep = 0;
+    f.comboWindowTimer = 0;
+    f.sprintPunchBoost = false;
+    f.throwFollowThrough = false;
+    f.malletAoeDone = false;
     f.body.angularDamping = 0.2;
     this.emitEvent('ko', f.body.position.x, f.body.position.y + 0.8, f.body.position.z, {
       actorId: f.id,
@@ -1226,6 +1356,11 @@ export class GameSimulation {
     f.koTimer = 0;
     f.invulnTimer = 0.8;
     f.action = 'idle';
+    f.comboStep = 0;
+    f.comboWindowTimer = 0;
+    f.sprintPunchBoost = false;
+    f.throwFollowThrough = false;
+    f.malletAoeDone = false;
     f.tiltX = 0;
     f.tiltZ = 0;
     f.spinY = 0;
@@ -1541,6 +1676,18 @@ export class GameSimulation {
     const minAliveEnd = this.fighters.length > 1 ? 1 : 0;
 
     if (alive.length <= minAliveEnd) {
+      for (const ev of this.pendingEvents) {
+        if (
+          ev.type === 'hit' ||
+          ev.type === 'ko' ||
+          ev.type === 'explosion' ||
+          ev.type === 'splash' ||
+          ev.type === 'fallout'
+        ) {
+          ev.intensity = Math.max(ev.intensity ?? 1, 1.55);
+        }
+      }
+
       const survivor = alive.length === 1 ? alive[0] : null;
       if (survivor) {
         this.releaseGrab(survivor);
@@ -1558,6 +1705,7 @@ export class GameSimulation {
             actorId: survivor.id,
             animal: survivor.animal,
             text: survivor.name,
+            intensity: 1.55,
           });
           return;
         }
@@ -1574,6 +1722,7 @@ export class GameSimulation {
           actorId: survivor?.id,
           animal: survivor?.animal,
           text: survivor ? survivor.name : 'Hòa!',
+          intensity: 1.55,
         },
       );
     }
