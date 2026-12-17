@@ -767,6 +767,97 @@ export class VfxManager {
           }
           break;
         }
+
+        case 'freeze': {
+          this.spawnDirectionalSparks(
+            ev.x,
+            ev.y + 0.45,
+            ev.z,
+            0,
+            0,
+            16,
+            [0x72efdd, 0x90e0ef, 0xffffff],
+            8.0,
+            0.46
+          );
+          this.spawnStarBurst(ev.x, ev.y + 0.55, ev.z, 8, [0x72efdd, 0xffffff, 0x00b4d8], 5.6, 0.48, 1.15);
+          this.spawnRing(ev.x, ev.y + 0.14, ev.z, 0x72efdd, 0.35, 3.0, 0.42);
+          this.spawnRing(ev.x, ev.y + 0.28, ev.z, 0xffffff, 0.25, 2.2, 0.32, 0.9, 0.05);
+          this.spawnPopup(ev.x, ev.y + 1.25, ev.z, ev.text ?? 'ĐÓNG BĂNG!', '#72efdd', true);
+          break;
+        }
+
+        case 'shock': {
+          this.spawnDirectionalSparks(
+            ev.x,
+            ev.y + 0.45,
+            ev.z,
+            0,
+            0,
+            18,
+            [0xffe66d, 0x38e8ff, 0xffffff],
+            9.2,
+            0.36
+          );
+          this.spawnRing(ev.x, ev.y + 0.22, ev.z, 0xffe66d, 0.3, 2.9, 0.28);
+          this.spawnRing(ev.x, ev.y + 0.38, ev.z, 0x38e8ff, 0.24, 2.2, 0.22, 0.94, 0.04, 0.55, 0.8);
+          this.spawnPopup(ev.x, ev.y + 1.25, ev.z, ev.text ?? 'GIẬT ĐIỆN!', '#ffe66d', true);
+          break;
+        }
+
+        case 'plunger': {
+          this.spawnRing(ev.x, ev.y + 0.25, ev.z, 0xff5ca8, 0.32, 2.6, 0.34);
+          this.spawnRing(ev.x, ev.y + 0.32, ev.z, 0xffffff, 0.2, 1.9, 0.26, 0.9, 0.05);
+          this.spawnBurst(ev.x, ev.y + 0.4, ev.z, 10, [0xff5ca8, 0xffffff, 0xffd13b], 4.8, 0.36, -6, 0.95, 'spark');
+          this.spawnPopup(ev.x, ev.y + 1.22, ev.z, ev.text ?? 'KÉO LẠI!', '#ff70a6', true);
+          break;
+        }
+
+        case 'slip': {
+          this.spawnStarBurst(ev.x, ev.y + 0.5, ev.z, 9, [0xffd13b, 0xffe66d, 0xffffff], 5.8, 0.5, 1.2);
+          this.spawnBurst(ev.x, ev.y + 0.28, ev.z, 8, [0xffe135, 0xffffff], 4.4, 0.4, -6, 1.1, 'puff');
+          this.spawnRing(ev.x, ev.y + 0.12, ev.z, 0xffe135, 0.35, 2.4, 0.34);
+          this.spawnPopup(ev.x, ev.y + 1.28, ev.z, ev.text ?? 'TRƯỢT CHUỐI!', '#ffd13b', true);
+          break;
+        }
+
+        case 'goal': {
+          const fireworkColors = [0xffd700, 0xff595e, 0x4cc9f0, 0x8ac926, 0x9b5de5, 0xffffff];
+          this.spawnStarBurst(ev.x, ev.y + 1.1, ev.z, 18, fireworkColors, 9.6, 0.88, 1.55);
+          this.spawnDirectionalSparks(ev.x, ev.y + 0.85, ev.z, 0, 0, 28, fireworkColors, 11.8, 0.72);
+          this.spawnBurst(ev.x, ev.y + 1.0, ev.z, 24, fireworkColors, 8.2, 1.12, -4.0, 1.2, 'feather');
+          this.spawnRing(ev.x, ev.y + 0.2, ev.z, 0xffd700, 0.6, 7.2, 0.62, 0.96);
+          this.spawnRing(ev.x, ev.y + 0.32, ev.z, 0xffffff, 0.45, 5.6, 0.48, 0.92, 0.06);
+          this.spawnRing(ev.x, ev.y + 0.45, ev.z, 0x4cc9f0, 0.35, 4.4, 0.4, 0.88, 0.12);
+          this.spawnPopup(ev.x, ev.y + 1.75, ev.z, ev.text ?? '⚽ VÀOOO!', '#ffd700', true);
+          break;
+        }
+
+        case 'ledge': {
+          this.spawnBurst(ev.x, ev.y + 0.22, ev.z, 8, [0xffffff, 0xfff3d6], 3.8, 0.38, -3, 1.05, 'puff');
+          this.spawnRing(ev.x, ev.y + 0.12, ev.z, 0xfff3d6, 0.3, 1.8, 0.3);
+          this.spawnPopup(ev.x, ev.y + 1.15, ev.z, ev.text ?? 'LEO LÊN!', '#fff3b0', false);
+          break;
+        }
+
+        case 'spectatorThrow': {
+          this.spawnBurst(
+            ev.x,
+            ev.y + 0.35,
+            ev.z,
+            18,
+            [0xef233c, 0xd90429, 0xff758f, 0x70e000],
+            6.5,
+            0.55,
+            -16,
+            1.15,
+            'drop'
+          );
+          this.spawnBurst(ev.x, ev.y + 0.32, ev.z, 6, [0xef233c, 0xff8fa3], 3.8, 0.38, -5, 1.1, 'puff');
+          this.spawnRing(ev.x, ev.y + 0.16, ev.z, 0xef233c, 0.3, 2.2, 0.32);
+          this.spawnPopup(ev.x, ev.y + 1.1, ev.z, ev.text ?? 'SPLAT!', '#ff758f', false);
+          break;
+        }
       }
     }
   }

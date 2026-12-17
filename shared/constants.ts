@@ -1,5 +1,6 @@
 import type {
   AccessoryId,
+  AccessoryLoadout,
   AccessoryMetadata,
   AnimalId,
   AnimalMetadata,
@@ -7,6 +8,9 @@ import type {
   BotDifficultyMetadata,
   BotPersonality,
   BotPersonalityMetadata,
+  GameMode,
+  GameModeMetadata,
+  LobbySticker,
   MapId,
   MapMetadata,
   PlayerInput,
@@ -202,7 +206,44 @@ export const ACCESSORIES: Record<AccessoryId, AccessoryMetadata> = {
   },
 };
 
-export const MAP_IDS: MapId[] = ['submarine', 'iceberg', 'skywing', 'train', 'volcano'];
+export const DEFAULT_LOADOUT: AccessoryLoadout = {
+  head: 'none',
+  eyes: 'none',
+  back: 'none',
+};
+
+export function normalizeLoadout(
+  loadout?: Partial<AccessoryLoadout> | null,
+  fallbackAcc?: AccessoryId,
+): AccessoryLoadout {
+  const base: AccessoryLoadout = { ...DEFAULT_LOADOUT };
+  if (fallbackAcc === 'beanie') base.head = 'beanie';
+  else if (fallbackAcc === 'goggles' || fallbackAcc === 'sunglasses') base.eyes = fallbackAcc;
+  else if (fallbackAcc === 'scarf' || fallbackAcc === 'cape') base.back = fallbackAcc;
+
+  if (!loadout) return base;
+  return {
+    head: loadout.head === 'beanie' || loadout.head === 'none' ? loadout.head : base.head,
+    eyes:
+      loadout.eyes === 'goggles' || loadout.eyes === 'sunglasses' || loadout.eyes === 'none'
+        ? loadout.eyes
+        : base.eyes,
+    back:
+      loadout.back === 'scarf' || loadout.back === 'cape' || loadout.back === 'none'
+        ? loadout.back
+        : base.back,
+  };
+}
+
+export function loadoutPrimaryAccessory(loadout?: AccessoryLoadout): AccessoryId {
+  if (!loadout) return 'none';
+  if (loadout.head !== 'none') return loadout.head;
+  if (loadout.eyes !== 'none') return loadout.eyes;
+  if (loadout.back !== 'none') return loadout.back;
+  return 'none';
+}
+
+export const MAP_IDS: MapId[] = ['submarine', 'iceberg', 'skywing', 'train', 'volcano', 'stadium'];
 
 export const MAPS: Record<MapId, MapMetadata> = {
   submarine: {
@@ -290,9 +331,36 @@ export const MAPS: Record<MapId, MapMetadata> = {
       [0, 1.2, 5.8],
     ],
   },
+  stadium: {
+    id: 'stadium',
+    name: 'Sân Cỏ Siêu Cúp',
+    description: 'Đấu trường bóng đá khổng lồ với cầu môn rực sáng và trái bóng siêu nảy!',
+    hazardLabel: 'Cầu môn rực lửa & Bóng khổng lồ',
+    friction: 0.6,
+    killY: -6.0,
+    roundDuration: 90,
+    spawnPoints: [
+      [-6.0, 1.2, 0],
+      [6.0, 1.2, 0],
+      [-4.2, 1.2, -3.5],
+      [4.2, 1.2, -3.5],
+      [-4.2, 1.2, 3.5],
+      [4.2, 1.2, 3.5],
+    ],
+  },
 };
 
-export const WEAPON_TYPES: WeaponType[] = ['pan', 'bat', 'bomb', 'mallet', 'candy'];
+export const WEAPON_TYPES: WeaponType[] = [
+  'pan',
+  'bat',
+  'bomb',
+  'mallet',
+  'candy',
+  'freeze',
+  'taser',
+  'plunger',
+  'banana',
+];
 
 export const WEAPONS: Record<WeaponType, WeaponMetadata> = {
   pan: {
@@ -351,6 +419,50 @@ export const WEAPONS: Record<WeaponType, WeaponMetadata> = {
     fuseTime: 0,
     isConsumable: true,
   },
+  freeze: {
+    type: 'freeze',
+    name: 'Súng Băng',
+    range: 9.5,
+    damage: 10,
+    knockback: 4,
+    stunDuration: 0,
+    uses: 3,
+    cooldown: 0.75,
+    fuseTime: 0,
+  },
+  taser: {
+    type: 'taser',
+    name: 'Gậy Chích Điện',
+    range: 3.3,
+    damage: 18,
+    knockback: 6,
+    stunDuration: 1.4,
+    uses: 4,
+    cooldown: 0.65,
+    fuseTime: 0,
+  },
+  plunger: {
+    type: 'plunger',
+    name: 'Ống Hút Bồn Cầu',
+    range: 10.5,
+    damage: 8,
+    knockback: -14,
+    stunDuration: 0.4,
+    uses: 4,
+    cooldown: 0.6,
+    fuseTime: 0,
+  },
+  banana: {
+    type: 'banana',
+    name: 'Vỏ Chuối Trượt',
+    range: 0.85,
+    damage: 6,
+    knockback: 9,
+    stunDuration: 1.6,
+    uses: 3,
+    cooldown: 0.45,
+    fuseTime: 0,
+  },
 };
 
 export const BOT_DIFFICULTY_IDS: BotDifficulty[] = ['chill', 'normal', 'chaos'];
@@ -406,7 +518,43 @@ export const BOT_PERSONALITIES: Record<BotPersonality, BotPersonalityMetadata> =
   },
 };
 
-export const SOLO_MODE_IDS: SoloMode[] = ['classic', 'weapons', 'duel'];
+export const GAME_MODE_IDS: GameMode[] = ['brawl', 'teams', 'soccer', 'koth'];
+
+export const GAME_MODES: Record<GameMode, GameModeMetadata> = {
+  brawl: {
+    id: 'brawl',
+    name: 'Loạn Đấu',
+    emoji: '👑',
+    description: 'Mỗi thú một mình — sống sót cuối cùng giành vương miện!',
+  },
+  teams: {
+    id: 'teams',
+    name: 'Đấu Đội 3v3',
+    emoji: '🚩',
+    description: 'Chia phe Đỏ vs Xanh phối hợp hất văng đối thủ!',
+  },
+  soccer: {
+    id: 'soccer',
+    name: 'Bóng Đá Siêu Quậy',
+    emoji: '⚽',
+    description: 'Đấm, húc, đá bóng vào cầu môn đối phương để ghi bàn!',
+  },
+  koth: {
+    id: 'koth',
+    name: 'Chiếm Vương Đỉnh',
+    emoji: '🏰',
+    description: 'Giữ vòng ánh sáng trung tâm đủ 100% để chiến thắng!',
+  },
+};
+
+export const SOLO_MODE_IDS: SoloMode[] = [
+  'classic',
+  'weapons',
+  'duel',
+  'teams',
+  'soccer',
+  'koth',
+];
 
 export const SOLO_MODES: Record<SoloMode, SoloModeMetadata> = {
   classic: {
@@ -427,7 +575,34 @@ export const SOLO_MODES: Record<SoloMode, SoloModeMetadata> = {
     emoji: '⚔️',
     description: 'So tài tay đôi trực diện với 1 Boss Bot',
   },
+  teams: {
+    id: 'teams',
+    name: 'Đấu Đội',
+    emoji: '🚩',
+    description: 'Chia 2 đội Đỏ vs Xanh đại chiến cùng Bot AI!',
+  },
+  soccer: {
+    id: 'soccer',
+    name: 'Bóng Đá',
+    emoji: '⚽',
+    description: 'Tranh bóng khổng lồ trên sân cỏ Siêu Cúp!',
+  },
+  koth: {
+    id: 'koth',
+    name: 'Giữ Vòng',
+    emoji: '🏰',
+    description: 'Chiếm giữ vùng Vương Miện trung tâm tới 100%!',
+  },
 };
+
+export const LOBBY_STICKERS: LobbySticker[] = [
+  { id: 'hi', emoji: '👋', text: 'Xin chào mọi người!' },
+  { id: 'fight', emoji: '🥊', text: 'Vào chiến thôi nào!' },
+  { id: 'haha', emoji: '😂', text: 'Hahaha quá đỉnh!' },
+  { id: 'ready', emoji: '⚡', text: 'Sẵn sàng quẩy rồi!' },
+  { id: 'soccer', emoji: '⚽', text: 'Làm kèo bóng đá không?' },
+  { id: 'gg', emoji: '👑', text: 'Quá hay luôn GG!' },
+];
 
 export const BOT_NAMES: string[] = [
   'Bánh Mì',

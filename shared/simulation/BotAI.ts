@@ -168,26 +168,39 @@ export class BotAI {
       mem.lastEnemyStates.set(f.id, { alive: f.alive, action: f.action });
     }
 
-    // 1. KO state: mash jump & movement to wake up faster (scaled by difficulty)
-    if (bot.action === 'ko') {
+    // 0. Ledge grab -> climb right back up!
+    if (bot.action === 'ledge_grab' || bot.ledgeGrabbing) {
+      return {
+        ...DEFAULT_INPUT,
+        grab: true,
+        jump: true,
+      };
+    }
+
+    // 1. KO / Frozen / Grabbed state: mash jump & movement to wake or escape faster
+    let struggleJump = false;
+    if (bot.action === 'ko' || (bot.frozenTimer ?? 0) > 0 || bot.grabbedById) {
       mem.koMashTimer -= dt;
       const mash = mem.koMashTimer <= 0;
       if (mash) {
         mem.koMashTimer = tuning.koMashInterval * (0.85 + this.nextRand(mem) * 0.3);
       }
       const angle = mem.rngState * 0.001;
-      return {
-        ...DEFAULT_INPUT,
-        moveX: Math.cos(angle),
-        moveZ: Math.sin(angle),
-        jump: mash,
-      };
+      if (bot.action === 'ko' || (bot.frozenTimer ?? 0) > 0) {
+        return {
+          ...DEFAULT_INPUT,
+          moveX: Math.cos(angle),
+          moveZ: Math.sin(angle),
+          jump: mash,
+        };
+      }
+      struggleJump = mash;
     }
 
     let moveX = 0;
     let moveZ = 0;
     let sprint = false;
-    let jump = false;
+    let jump = struggleJump;
     let punch = false;
     let grab = false;
     let dropkick = false;
@@ -200,7 +213,9 @@ export class BotAI {
       mem.emoteCooldown = 7.0 + this.nextRand(mem) * 4.0;
     }
 
-    const enemies = snapshot.fighters.filter((f) => f.id !== bot.id && f.alive);
+    const enemies = snapshot.fighters.filter(
+      (f) => f.id !== bot.id && f.alive && !(bot.team && f.team && bot.team === f.team),
+    );
     const nearestEnemy = this.findClosestFighter(bot, enemies);
 
     const huntRadius =
@@ -443,7 +458,7 @@ export class BotAI {
       }
     }
 
-    // 5b. Ticking Bomb Evasion (flee unheld bombs about to explode!)
+    // 5b. Ticking Bomb & Armed Banana Trap Evasion
     let bombDanger = false;
     if (!hazardUrgent) {
       let closestBombDist = 4.2;
@@ -469,189 +484,325 @@ export class BotAI {
         if (dist < 2.2) {
           jump = true;
         }
+      } else if (snapshot.projectiles && snapshot.projectiles.length > 0) {
+        for (const p of snapshot.projectiles) {
+          if (p.kind !== 'banana_trap' || !p.armed) continue;
+          const dx = bot.x - p.x;
+          const dz = bot.z - p.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist < 1.85 && Math.abs(bot.y - p.y) < 1.2) {
+            bombDanger = true;
+            const d = dist || 1;
+            moveX = dx / d;
+            moveZ = dz / d;
+            if (dist < 1.35 && bot.grounded) {
+              jump = true;
+            }
+            break;
+          }
+        }
       }
     }
 
-    // 6. Normal Goals: KO toss / weapon pickup / combat
+    // 6. Mode-specific Goals: Soccer / KOTH / KO toss / weapon pickup / combat
     if (!hazardUrgent && !bombDanger) {
-      const weaponScanRadius =
-        personality === 'trickster' ? 14.5 : difficulty === 'chaos' ? 11.5 : 10.0;
-      const weaponTarget = !bot.weaponId
-        ? this.findBestWeapon(bot, snapshot, arena, weaponScanRadius)
-        : null;
+      const ball = snapshot.gameMode === 'soccer' ? snapshot.ball : null;
+      const koth = snapshot.gameMode === 'koth' ? snapshot.koth : null;
 
-      const wantWeaponNow =
-        weaponTarget !== null &&
-        (personality === 'trickster'
-          ? !nearestEnemy ||
-            this.distXZ(bot, weaponTarget) < this.distXZ(bot, nearestEnemy) + 3.2
-          : personality === 'brawler'
-            ? this.distXZ(bot, weaponTarget) <= 3.6 &&
-              (!nearestEnemy || this.distXZ(bot, nearestEnemy) > 2.2)
-            : !nearestEnemy ||
-              this.distXZ(bot, weaponTarget) <
-                Math.min(6.5, this.distXZ(bot, nearestEnemy) + tuning.weaponRushBias));
+      if (ball) {
+        const oppGoalX = bot.team === 'blue' ? -12.8 : 12.8;
+        const bGx = oppGoalX - ball.x;
+        const bGz = 0 - ball.z;
+        const bGLen = Math.hypot(bGx, bGz) || 1;
+        const dirGoalX = bGx / bGLen;
+        const dirGoalZ = bGz / bGLen;
 
-      if (koEnemy && !bot.weaponId) {
-        const dx = koEnemy.x - bot.x;
-        const dz = koEnemy.z - bot.z;
-        const dist = Math.hypot(dx, dz) || 1;
-        moveX = dx / dist;
-        moveZ = dz / dist;
-        sprint = (tuning.sprintWhenChasing || personality === 'grappler') && dist > 2.0 && bot.stamina > 22;
-        if (dist <= 1.68) {
-          grab = true;
-        }
-      } else if (wantWeaponNow && weaponTarget) {
-        const dx = weaponTarget.x - bot.x;
-        const dz = weaponTarget.z - bot.z;
-        const dist = Math.hypot(dx, dz) || 1;
-        moveX = dx / dist;
-        moveZ = dz / dist;
-        sprint =
-          (tuning.sprintWhenChasing || personality === 'trickster') &&
-          dist > 2.4 &&
-          bot.stamina > 25;
-        if (dist <= 1.72) {
-          grab = true;
-        }
-      } else if (bruisedEnemy && !bot.weaponId && this.distXZ(bot, bruisedEnemy) <= 1.72) {
-        const dx = bruisedEnemy.x - bot.x;
-        const dz = bruisedEnemy.z - bot.z;
-        const dist = Math.hypot(dx, dz) || 1;
-        moveX = dx / dist;
-        moveZ = dz / dist;
-        grab = true;
-      } else if (nearestEnemy) {
-        const chaseTarget = bruisedEnemy ?? nearestEnemy;
-        const dx = chaseTarget.x - bot.x;
-        const dz = chaseTarget.z - bot.z;
-        const dist = Math.hypot(dx, dz) || 1;
+        const dBotBallX = ball.x - bot.x;
+        const dBotBallZ = ball.z - bot.z;
+        const distBall = Math.hypot(dBotBallX, dBotBallZ) || 0.001;
+        const behindDot = (dBotBallX * dirGoalX + dBotBallZ * dirGoalZ) / distBall;
 
-        const strafeWeight =
-          personality === 'acrobat'
-            ? 0.48
-            : personality === 'brawler'
-              ? 0.14
-              : 0.28;
-        const perpX = (-dz / dist) * mem.strafeSign * strafeWeight;
-        const perpZ = (dx / dist) * mem.strafeSign * strafeWeight;
-        const vx = dx / dist + (dist < 2.6 ? perpX : 0);
-        const vz = dz / dist + (dist < 2.6 ? perpZ : 0);
-        const vLen = Math.hypot(vx, vz) || 1;
-        moveX = vx / vLen;
-        moveZ = vz / vLen;
-
-        sprint =
-          tuning.sprintWhenChasing &&
-          dist > (difficulty === 'chaos' ? 2.5 : 3.5) &&
-          bot.stamina > 32;
-
-        // Playful chill pause/emote when far away
-        if (
-          !emote &&
-          mem.emoteCooldown <= 0 &&
-          dist > 3.2 &&
-          this.nextRand(mem) < tuning.emoteChance * dt * 2.5
-        ) {
-          emote = difficulty === 'chill' ? 'wave' : 'dance';
-          mem.emoteCooldown = 8.0 + this.nextRand(mem) * 5.0;
+        let targetX = ball.x - dirGoalX * 1.45;
+        let targetZ = ball.z - dirGoalZ * 1.45;
+        if (behindDot < 0.25 && distBall < 3.0) {
+          // Loop around ball rather than knocking it toward own goal
+          const sideSign = bot.z >= ball.z ? 1 : -1;
+          targetX = ball.x - dirGoalX * 2.1;
+          targetZ = Math.max(-6.2, Math.min(6.2, ball.z + sideSign * 2.1));
+        } else if (distBall <= 1.85 && behindDot >= 0.25) {
+          targetX = ball.x + dirGoalX * 0.45;
+          targetZ = ball.z + dirGoalZ * 0.45;
         }
 
-        // Acrobat bouncy hops
-        if (
-          personality === 'acrobat' &&
-          bot.grounded &&
-          mem.jumpCooldown <= 0 &&
-          dist > 2.2 &&
-          arena.isOverSafeGround(bot.x + moveX * 1.8, bot.z + moveZ * 1.8, 0.35)
-        ) {
-          jump = true;
-          mem.jumpCooldown = 1.6 + this.nextRand(mem) * 1.2;
-        }
+        const dx = targetX - bot.x;
+        const dz = targetZ - bot.z;
+        const dLen = Math.hypot(dx, dz) || 1;
+        moveX = dx / dLen;
+        moveZ = dz / dLen;
+        sprint = distBall > 2.3 && bot.stamina > 24;
 
-        // Submarine tower elevation gap jump when chasing
-        if (
-          snapshot.map === 'submarine' &&
-          chaseTarget.y - bot.y > 0.65 &&
-          dist < 3.0 &&
+        const fx = Math.sin(bot.facing);
+        const fz = Math.cos(bot.facing);
+        const facingBall = (fx * dBotBallX + fz * dBotBallZ) / distBall > 0.35;
+        if (distBall <= 2.4 && facingBall && mem.actionCooldown <= 0) {
+          const r = this.nextRand(mem);
+          if (behindDot > 0.45 && r < 0.28) {
+            headbutt = true;
+            mem.actionCooldown = tuning.attackMin + 0.3;
+          } else if (behindDot > 0.55 && mem.dropkickCooldown <= 0 && r < 0.45) {
+            dropkick = true;
+            mem.actionCooldown = tuning.attackMin + 0.4;
+            mem.dropkickCooldown = tuning.dropkickCd;
+          } else {
+            punch = true;
+            mem.actionCooldown = tuning.attackMin + 0.15;
+          }
+        } else if (
+          nearestEnemy &&
+          this.distXZ(bot, nearestEnemy) < 1.85 &&
+          distBall > 4.0 &&
           mem.actionCooldown <= 0
         ) {
-          jump = true;
+          punch = true;
+          mem.actionCooldown = tuning.attackMin + 0.25;
         }
+      } else {
+        const distToKoth = koth ? Math.hypot(koth.x - bot.x, koth.z - bot.z) : 0;
+        const mustRushKoth =
+          koth !== null &&
+          koth !== undefined &&
+          (distToKoth > koth.radius * 0.72 || Math.abs(bot.y - koth.y) > 1.35);
 
-        // Combat attacks scaled by difficulty & personality
-        const attackRange = bot.weaponType ? 2.15 : 1.75;
-        if (mem.actionCooldown <= 0) {
-          const fx = Math.sin(bot.facing);
-          const fz = Math.cos(bot.facing);
-          const aligned = (fx * dx + fz * dz) / dist > 0.35;
+        const weaponScanRadius =
+          personality === 'trickster' ? 14.5 : difficulty === 'chaos' ? 11.5 : 10.0;
+        const weaponTarget = !bot.weaponId
+          ? this.findBestWeapon(bot, snapshot, arena, mustRushKoth ? 3.5 : weaponScanRadius)
+          : null;
 
-          const headbuttWeight =
-            personality === 'brawler'
-              ? tuning.headbuttChance * 1.45
-              : tuning.headbuttChance;
-          const dropkickWeight =
+        const wantWeaponNow =
+          weaponTarget !== null &&
+          (personality === 'trickster'
+            ? !nearestEnemy ||
+              this.distXZ(bot, weaponTarget) < this.distXZ(bot, nearestEnemy) + 3.2
+            : personality === 'brawler'
+              ? this.distXZ(bot, weaponTarget) <= 3.6 &&
+                (!nearestEnemy || this.distXZ(bot, nearestEnemy) > 2.2)
+              : !nearestEnemy ||
+                this.distXZ(bot, weaponTarget) <
+                  Math.min(6.5, this.distXZ(bot, nearestEnemy) + tuning.weaponRushBias));
+
+        if (mustRushKoth && koth && (!wantWeaponNow || !weaponTarget || this.distXZ(bot, weaponTarget) > 3.2)) {
+          const dx = koth.x - bot.x;
+          const dz = koth.z - bot.z;
+          const dist = Math.hypot(dx, dz) || 1;
+          moveX = dx / dist;
+          moveZ = dz / dist;
+          sprint = dist > 2.4 && bot.stamina > 22;
+
+          if (snapshot.map === 'submarine' && koth.y - bot.y > 0.65) {
+            const side = bot.x >= 0 ? 1 : -1;
+            const stepX = bot.y < 0.72 ? side * 3.35 : bot.y < 1.72 ? side * 2.5 : 0;
+            const sdx = stepX - bot.x;
+            const sdz = 0 - bot.z;
+            const sLen = Math.hypot(sdx, sdz) || 1;
+            moveX = sdx / sLen;
+            moveZ = sdz / sLen;
+            if (Math.hypot(sdx, sdz) < 1.35) {
+              jump = true;
+            }
+          } else if (koth.y - bot.y > 0.45 && dist < 3.6 && bot.grounded) {
+            jump = true;
+          }
+
+          if (
+            nearestEnemy &&
+            this.distXZ(bot, nearestEnemy) <= 1.85 &&
+            mem.actionCooldown <= 0
+          ) {
+            punch = true;
+            mem.actionCooldown = tuning.attackMin + 0.15;
+          }
+        } else if (koEnemy && !bot.weaponId) {
+          const dx = koEnemy.x - bot.x;
+          const dz = koEnemy.z - bot.z;
+          const dist = Math.hypot(dx, dz) || 1;
+          moveX = dx / dist;
+          moveZ = dz / dist;
+          sprint = (tuning.sprintWhenChasing || personality === 'grappler') && dist > 2.0 && bot.stamina > 22;
+          if (dist <= 1.68) {
+            grab = true;
+          }
+        } else if (wantWeaponNow && weaponTarget) {
+          const dx = weaponTarget.x - bot.x;
+          const dz = weaponTarget.z - bot.z;
+          const dist = Math.hypot(dx, dz) || 1;
+          moveX = dx / dist;
+          moveZ = dz / dist;
+          sprint =
+            (tuning.sprintWhenChasing || personality === 'trickster') &&
+            dist > 2.4 &&
+            bot.stamina > 25;
+          if (dist <= 1.72) {
+            grab = true;
+          }
+        } else if (bruisedEnemy && !bot.weaponId && this.distXZ(bot, bruisedEnemy) <= 1.72) {
+          const dx = bruisedEnemy.x - bot.x;
+          const dz = bruisedEnemy.z - bot.z;
+          const dist = Math.hypot(dx, dz) || 1;
+          moveX = dx / dist;
+          moveZ = dz / dist;
+          grab = true;
+        } else if (nearestEnemy) {
+          const chaseTarget = bruisedEnemy ?? nearestEnemy;
+          const dx = chaseTarget.x - bot.x;
+          const dz = chaseTarget.z - bot.z;
+          const dist = Math.hypot(dx, dz) || 1;
+
+          const strafeWeight =
             personality === 'acrobat'
-              ? tuning.dropkickChance * 2.1
-              : tuning.dropkickChance;
-          const dropkickReset =
-            personality === 'acrobat'
-              ? tuning.dropkickCd * 0.65
-              : tuning.dropkickCd;
+              ? 0.48
+              : personality === 'brawler'
+                ? 0.14
+                : 0.28;
+          const perpX = (-dz / dist) * mem.strafeSign * strafeWeight;
+          const perpZ = (dx / dist) * mem.strafeSign * strafeWeight;
+          const vx = dx / dist + (dist < 2.6 ? perpX : 0);
+          const vz = dz / dist + (dist < 2.6 ? perpZ : 0);
+          const vLen = Math.hypot(vx, vz) || 1;
+          moveX = vx / vLen;
+          moveZ = vz / vLen;
 
-          if (dist <= attackRange && aligned) {
-            const roll = this.nextRand(mem);
-            const wantsHeadbutt =
-              !bot.weaponType &&
-              (chaseTarget.hp <= 50 || personality === 'brawler') &&
-              roll < headbuttWeight;
+          sprint =
+            tuning.sprintWhenChasing &&
+            dist > (difficulty === 'chaos' ? 2.5 : 3.5) &&
+            bot.stamina > 32;
 
-            if (wantsHeadbutt) {
-              headbutt = true;
-              mem.actionCooldown = tuning.attackMin + 0.32;
-            } else if (roll < 1 - dropkickWeight || mem.dropkickCooldown > 0) {
+          // Playful chill pause/emote when far away
+          if (
+            !emote &&
+            mem.emoteCooldown <= 0 &&
+            dist > 3.2 &&
+            this.nextRand(mem) < tuning.emoteChance * dt * 2.5
+          ) {
+            emote = difficulty === 'chill' ? 'wave' : 'dance';
+            mem.emoteCooldown = 8.0 + this.nextRand(mem) * 5.0;
+          }
+
+          // Acrobat bouncy hops
+          if (
+            personality === 'acrobat' &&
+            bot.grounded &&
+            mem.jumpCooldown <= 0 &&
+            dist > 2.2 &&
+            arena.isOverSafeGround(bot.x + moveX * 1.8, bot.z + moveZ * 1.8, 0.35)
+          ) {
+            jump = true;
+            mem.jumpCooldown = 1.6 + this.nextRand(mem) * 1.2;
+          }
+
+          // Submarine tower elevation gap jump when chasing
+          if (
+            snapshot.map === 'submarine' &&
+            chaseTarget.y - bot.y > 0.65 &&
+            dist < 3.0 &&
+            mem.actionCooldown <= 0
+          ) {
+            jump = true;
+          }
+
+          // Combat attacks scaled by weapon type, difficulty & personality
+          const isRangedWeapon = bot.weaponType === 'freeze' || bot.weaponType === 'plunger';
+          const attackRange = isRangedWeapon
+            ? 8.5
+            : bot.weaponType === 'taser'
+              ? 3.1
+              : bot.weaponType
+                ? 2.15
+                : 1.75;
+
+          if (mem.actionCooldown <= 0) {
+            const fx = Math.sin(bot.facing);
+            const fz = Math.cos(bot.facing);
+            const alignDot = (fx * dx + fz * dz) / dist;
+            const aligned = alignDot > (isRangedWeapon ? 0.72 : 0.35);
+
+            const headbuttWeight =
+              personality === 'brawler'
+                ? tuning.headbuttChance * 1.45
+                : tuning.headbuttChance;
+            const dropkickWeight =
+              personality === 'acrobat'
+                ? tuning.dropkickChance * 2.1
+                : tuning.dropkickChance;
+            const dropkickReset =
+              personality === 'acrobat'
+                ? tuning.dropkickCd * 0.65
+                : tuning.dropkickCd;
+
+            if (bot.weaponType === 'banana' && dist <= 3.6) {
               punch = true;
-              mem.actionCooldown = tuning.attackMin + this.nextRand(mem) * tuning.attackRange;
+              mem.actionCooldown = 0.75 + this.nextRand(mem) * 0.45;
+            } else if (dist <= attackRange && aligned) {
+              const roll = this.nextRand(mem);
+              const wantsHeadbutt =
+                !bot.weaponType &&
+                (chaseTarget.hp <= 50 || personality === 'brawler') &&
+                roll < headbuttWeight;
+
+              if (wantsHeadbutt) {
+                headbutt = true;
+                mem.actionCooldown = tuning.attackMin + 0.32;
+              } else if (bot.weaponType || roll < 1 - dropkickWeight || mem.dropkickCooldown > 0) {
+                punch = true;
+                mem.actionCooldown = tuning.attackMin + this.nextRand(mem) * tuning.attackRange;
+              } else if (
+                bot.stamina > 32 &&
+                arena.isOverSafeGround(bot.x + fx * 4.4, bot.z + fz * 4.4, 0.55)
+              ) {
+                dropkick = true;
+                mem.actionCooldown = tuning.attackMin + 0.45;
+                mem.dropkickCooldown = dropkickReset;
+              } else {
+                punch = true;
+                mem.actionCooldown = tuning.attackMin + 0.1;
+              }
             } else if (
               !bot.weaponType &&
-              bot.stamina > 32 &&
-              arena.isOverSafeGround(bot.x + fx * 4.4, bot.z + fz * 4.4, 0.55)
+              mem.dropkickCooldown <= 0 &&
+              dist > 2.3 &&
+              dist < 3.6 &&
+              aligned &&
+              bot.stamina > 35 &&
+              arena.isOverSafeGround(bot.x + fx * 4.5, bot.z + fz * 4.5, 0.55) &&
+              this.nextRand(mem) < dropkickWeight
             ) {
               dropkick = true;
               mem.actionCooldown = tuning.attackMin + 0.45;
               mem.dropkickCooldown = dropkickReset;
-            } else {
-              punch = true;
-              mem.actionCooldown = tuning.attackMin + 0.1;
             }
-          } else if (
-            !bot.weaponType &&
-            mem.dropkickCooldown <= 0 &&
-            dist > 2.3 &&
-            dist < 3.6 &&
-            aligned &&
-            bot.stamina > 35 &&
-            arena.isOverSafeGround(bot.x + fx * 4.5, bot.z + fz * 4.5, 0.55) &&
-            this.nextRand(mem) < dropkickWeight
-          ) {
-            dropkick = true;
-            mem.actionCooldown = tuning.attackMin + 0.45;
-            mem.dropkickCooldown = dropkickReset;
+          }
+        } else {
+          // Patrol near center
+          const dx = safeAnchor.x - bot.x;
+          const dz = safeAnchor.z - bot.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist > 1.5) {
+            moveX = dx / dist;
+            moveZ = dz / dist;
+          } else if (!emote && mem.emoteCooldown <= 0 && this.nextRand(mem) < 0.08) {
+            emote = 'wave';
+            mem.emoteCooldown = 7.0;
           }
         }
-      } else {
-        // Patrol near center
-        const dx = safeAnchor.x - bot.x;
-        const dz = safeAnchor.z - bot.z;
-        const dist = Math.hypot(dx, dz);
-        if (dist > 1.5) {
-          moveX = dx / dist;
-          moveZ = dz / dist;
-        } else if (!emote && mem.emoteCooldown <= 0 && this.nextRand(mem) < 0.08) {
-          emote = 'wave';
-          mem.emoteCooldown = 7.0;
-        }
+      }
+    }
+
+    // Ledge grab trigger if falling right past an edge
+    const onGroundBounds = arena.isOverSafeGround(bot.x, bot.z, 0);
+    if (!bot.grounded && !onGroundBounds && bot.y < 0.25 && bot.y > -1.2 && !bot.weaponId) {
+      grab = true;
+      if (mem.actionCooldown <= 0) {
+        jump = true;
       }
     }
 
@@ -741,7 +892,10 @@ export class BotAI {
   }
 
   private getSafeAnchor(bot: FighterSnapshot, snapshot: GameSnapshot): { x: number; z: number } {
-    if (snapshot.hazard.map === 'submarine') {
+    if (snapshot.gameMode === 'koth' && snapshot.koth) {
+      return { x: snapshot.koth.x, z: snapshot.koth.z };
+    }
+    if (snapshot.hazard.map === 'submarine' || snapshot.hazard.map === 'stadium') {
       return { x: 0, z: 0 };
     }
     if (snapshot.hazard.map === 'iceberg') {

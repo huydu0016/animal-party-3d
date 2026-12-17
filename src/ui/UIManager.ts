@@ -6,37 +6,56 @@ import {
   BOT_DIFFICULTIES,
   BOT_DIFFICULTY_IDS,
   BOT_PERSONALITIES,
+  DEFAULT_LOADOUT,
+  GAME_MODE_IDS,
+  GAME_MODES,
+  loadoutPrimaryAccessory,
+  LOBBY_STICKERS,
   MAP_IDS,
   MAPS,
+  normalizeLoadout,
   PHYSICS,
   SOLO_MODE_IDS,
   SOLO_MODES,
 } from '../../shared/constants';
 import type {
   AccessoryId,
+  AccessoryLoadout,
   AnimalId,
   BotDifficulty,
   EmoteType,
   FighterSnapshot,
+  GameMode,
   GameSnapshot,
   GraphicsQuality,
   LanInfo,
+  LobbyChatMessage,
   LobbySettings,
   LobbyState,
   MapChoice,
   SoloMode,
+  TeamId,
   TransportMode,
   WeaponType,
 } from '../../shared/types';
+import type { ActionKey } from '../game/InputManager';
 import type { SoloStats } from '../net/LocalGameClient';
+import { renderQrToCanvas } from '../utils/qrCode';
 
 export interface SoloMatchSummary extends SoloStats {
+  winStreak: number;
+}
+
+export interface PlayerProfileSummary {
+  wins: number;
+  kos: number;
   winStreak: number;
 }
 
 export interface UIManagerCallbacks {
   onSelectAnimal: (animal: AnimalId) => void;
   onSelectAccessory: (accessory: AccessoryId) => void;
+  onSelectLoadout?: (loadout: AccessoryLoadout) => void;
   onLoadCustomGlb: (animal: AnimalId, file: File) => void;
   onClearCustomGlb: (animal: AnimalId) => void;
   onNameChange: (name: string) => void;
@@ -44,6 +63,7 @@ export interface UIManagerCallbacks {
     name: string;
     animal: AnimalId;
     accessory: AccessoryId;
+    loadout: AccessoryLoadout;
     soloMode: SoloMode;
     botDifficulty: BotDifficulty;
     map: MapChoice;
@@ -54,15 +74,20 @@ export interface UIManagerCallbacks {
     name: string;
     animal: AnimalId;
     accessory: AccessoryId;
+    loadout: AccessoryLoadout;
   }) => void;
   onJoinRoom: (options: {
     roomCode: string;
     name: string;
     animal: AnimalId;
     accessory: AccessoryId;
+    loadout: AccessoryLoadout;
   }) => void;
   onLobbySelectAnimal: (animal: AnimalId) => void;
   onLobbySelectAccessory: (accessory: AccessoryId) => void;
+  onLobbySelectLoadout?: (loadout: AccessoryLoadout) => void;
+  onLobbySelectTeam?: (team: TeamId) => void;
+  onLobbySendSticker?: (stickerId: string) => void;
   onLobbyUpdateSettings: (settings: Partial<LobbySettings>) => void;
   onLobbyToggleReady: () => void;
   onLobbyStartGame: () => void;
@@ -72,6 +97,8 @@ export interface UIManagerCallbacks {
   onToggleQuality: () => void;
   onToggleFullscreen: () => void;
   onEmote: (emote: EmoteType) => void;
+  onTouchMove?: (x: number, z: number, sprint: boolean) => void;
+  onTouchAction?: (action: ActionKey, pressed: boolean) => void;
   onTogglePause: () => void;
   onResumeSolo: () => void;
   onChangeSoloDifficulty: (difficulty: BotDifficulty) => void;
@@ -86,6 +113,10 @@ const WEAPON_ICONS: Record<WeaponType, string> = {
   bomb: '💣',
   mallet: '🔨',
   candy: '🍬',
+  freeze: '❄️',
+  taser: '⚡',
+  plunger: '🪠',
+  banana: '🍌',
 };
 
 const MAP_OPTIONS: Array<{ value: MapChoice; label: string }> = [
@@ -100,7 +131,9 @@ export class UIManager {
 
   // Menu state
   private selectedAnimal: AnimalId = 'corgi';
+  private selectedLoadout: AccessoryLoadout = { ...DEFAULT_LOADOUT };
   private selectedAccessory: AccessoryId = 'none';
+  private profileSummary: PlayerProfileSummary = { wins: 0, kos: 0, winStreak: 0 };
   private customModelActive = new Set<AnimalId>();
   private playerName = 'Người Chơi';
   private soloMode: SoloMode = 'classic';
@@ -113,12 +146,15 @@ export class UIManager {
   private bgmEnabled = true;
   private quality: GraphicsQuality = 'high';
   private controlsCollapsed = false;
+  private touchManualOverride: boolean | null = null;
+  private touchEnabled = this.detectTouchDefault();
+  private soloPaused = false;
 
   // Active screen references
   private screenMode: 'menu' | 'lobby' | 'match' = 'menu';
   private screenEl: HTMLElement;
 
-  // Menu DOM refs
+  // Menu & Lobby DOM refs
   private menuRoomCodeInput: HTMLInputElement | null = null;
   private menuMuteBtn: HTMLButtonElement | null = null;
   private menuBgmBtn: HTMLButtonElement | null = null;
@@ -128,27 +164,42 @@ export class UIManager {
   private menuGlbStatusEl: HTMLElement | null = null;
   private soloBotCountPillsEl: HTMLElement | null = null;
   private soloBossBadgeEl: HTMLElement | null = null;
+  private soloMapButtons: HTMLButtonElement[] = [];
+  private lobbyChatMessages: LobbyChatMessage[] = [];
+  private lobbyChatFeedEl: HTMLElement | null = null;
 
   // Match HUD refs (updated incrementally without breaking event handlers)
   private localPlayerId: string | null = null;
   private isMultiplayerMatch = false;
+  private matchScreenEl: HTMLElement | null = null;
   private scoreStripEl: HTMLElement | null = null;
   private fighterPillMap = new Map<string, HTMLElement>();
   private roundBadgeEl: HTMLElement | null = null;
   private timerValueEl: HTMLElement | null = null;
+  private teamScoreEl: HTMLElement | null = null;
+  private photoFinishEl: HTMLElement | null = null;
+  private kothBarEl: HTMLElement | null = null;
+  private spectatorBannerEl: HTMLElement | null = null;
   private hazardBannerEl: HTMLElement | null = null;
   private lastHazardWarning: string | null = null;
   private lastRoundText = '';
   private lastTimerText = '';
   private lastTimerUrgent = false;
+  private lastTeamScoreKey = '';
+  private lastPhotoFinishActive = false;
+  private lastKothKey = '';
+  private lastSpectatorActive = false;
   private lastRoundEndKey = '';
   private lastPerfBadgeKey = '';
   private hudMuteBtn: HTMLButtonElement | null = null;
   private hudBgmBtn: HTMLButtonElement | null = null;
   private hudQualityBtn: HTMLButtonElement | null = null;
+  private hudTouchBtn: HTMLButtonElement | null = null;
   private perfBadgeEl: HTMLElement | null = null;
   private controlsTextEl: HTMLElement | null = null;
   private controlsToggleBtn: HTMLButtonElement | null = null;
+  private touchOverlayEl: HTMLElement | null = null;
+  private touchPunchBtn: HTMLButtonElement | null = null;
   private feedStackEl: HTMLElement | null = null;
   private roundEndEl: HTMLElement | null = null;
   private matchEndEl: HTMLElement | null = null;
@@ -174,6 +225,8 @@ export class UIManager {
     name: string;
     animal: AnimalId;
     accessory?: AccessoryId;
+    loadout?: AccessoryLoadout;
+    profile?: PlayerProfileSummary;
     soloMode?: SoloMode;
     botDifficulty?: BotDifficulty;
     hasCustomModel?: boolean;
@@ -185,8 +238,15 @@ export class UIManager {
     this.screenMode = 'menu';
     this.playerName = opts.name || 'Người Chơi';
     this.selectedAnimal = opts.animal;
-    if (opts.accessory !== undefined) {
+    if (opts.loadout !== undefined) {
+      this.selectedLoadout = normalizeLoadout(opts.loadout, opts.accessory);
+      this.selectedAccessory = loadoutPrimaryAccessory(this.selectedLoadout);
+    } else if (opts.accessory !== undefined) {
       this.selectedAccessory = opts.accessory;
+      this.selectedLoadout = normalizeLoadout(undefined, opts.accessory);
+    }
+    if (opts.profile !== undefined) {
+      this.profileSummary = opts.profile;
     }
     if (opts.soloMode !== undefined) {
       this.soloMode = opts.soloMode;
@@ -227,10 +287,16 @@ export class UIManager {
     const logo = document.createElement('div');
     logo.className = 'ap-logo-badge';
     logo.textContent = '🐾 ANIMAL PARTY';
+    const subRow = document.createElement('div');
+    subRow.className = 'ap-sub-row';
     const sub = document.createElement('div');
     sub.className = 'ap-subtitle';
     sub.textContent = 'Đấu Trường Thú Bông 3D';
-    brandWrap.append(logo, sub);
+    const profileBadge = document.createElement('span');
+    profileBadge.className = 'ap-profile-badge';
+    profileBadge.textContent = `🏆 ${this.profileSummary.wins} Thắng · ${this.profileSummary.kos} KO`;
+    subRow.append(sub, profileBadge);
+    brandWrap.append(logo, subRow);
 
     const headerActions = document.createElement('div');
     headerActions.className = 'ap-header-actions';
@@ -314,23 +380,21 @@ export class UIManager {
 
     charCard.append(nameRow, animalGrid, taglineEl);
 
-    // Wardrobe: Accessory pills + Custom .glb loader
+    // Wardrobe: Multi-slot Accessory pills + Custom .glb loader
     const wardrobeWrap = document.createElement('div');
     wardrobeWrap.className = 'ap-wardrobe-block';
     const accLabel = document.createElement('span');
     accLabel.className = 'ap-label';
-    accLabel.textContent = 'Phụ kiện';
-    const accPills = this.makePillSelector<AccessoryId>(
-      ACCESSORY_IDS.map((id) => ({
-        value: id,
-        label: `${ACCESSORIES[id].emoji} ${ACCESSORIES[id].name}`,
-      })),
-      this.selectedAccessory,
-      (acc) => {
-        this.selectedAccessory = acc;
-        this.callbacks.onSelectAccessory(acc);
+    accLabel.textContent = 'Phụ kiện (chọn nhiều món)';
+    const accPills = this.makeLoadoutSelector(this.selectedLoadout, (next) => {
+      this.selectedLoadout = next;
+      this.selectedAccessory = loadoutPrimaryAccessory(next);
+      if (this.callbacks.onSelectLoadout) {
+        this.callbacks.onSelectLoadout(next);
+      } else {
+        this.callbacks.onSelectAccessory(this.selectedAccessory);
       }
-    );
+    });
     wardrobeWrap.append(accLabel, accPills);
     charCard.appendChild(wardrobeWrap);
 
@@ -399,6 +463,10 @@ export class UIManager {
       this.soloMode,
       (val) => {
         this.soloMode = val;
+        if (val === 'soccer') {
+          this.soloMap = 'stadium';
+          this.syncSoloMapButtons();
+        }
         this.syncSoloBotCountUI();
       }
     );
@@ -427,12 +495,14 @@ export class UIManager {
     const mapLabel = document.createElement('span');
     mapLabel.className = 'ap-label';
     mapLabel.textContent = 'Đấu trường';
+    this.soloMapButtons = [];
     const mapPills = this.makePillSelector<MapChoice>(
       MAP_OPTIONS,
-      this.soloMap,
+      this.soloMode === 'soccer' ? 'stadium' : this.soloMap,
       (val) => {
         this.soloMap = val;
-      }
+      },
+      this.soloMapButtons
     );
     mapGroupWrap.append(mapLabel, mapPills);
     soloCard.appendChild(mapGroupWrap);
@@ -496,9 +566,10 @@ export class UIManager {
         name: this.getCleanName(),
         animal: this.selectedAnimal,
         accessory: this.selectedAccessory,
+        loadout: { ...this.selectedLoadout },
         soloMode: this.soloMode,
         botDifficulty: this.botDifficulty,
-        map: this.soloMap,
+        map: this.soloMode === 'soccer' ? 'stadium' : this.soloMap,
         botCount: this.soloMode === 'duel' ? 1 : this.soloBotCount,
         targetScore: this.soloTargetScore,
       });
@@ -527,6 +598,7 @@ export class UIManager {
         name: this.getCleanName(),
         animal: this.selectedAnimal,
         accessory: this.selectedAccessory,
+        loadout: { ...this.selectedLoadout },
       });
     });
 
@@ -547,6 +619,7 @@ export class UIManager {
           name: this.getCleanName(),
           animal: this.selectedAnimal,
           accessory: this.selectedAccessory,
+          loadout: { ...this.selectedLoadout },
         });
       }
     });
@@ -568,6 +641,7 @@ export class UIManager {
         name: this.getCleanName(),
         animal: this.selectedAnimal,
         accessory: this.selectedAccessory,
+        loadout: { ...this.selectedLoadout },
       });
     });
 
@@ -601,18 +675,53 @@ export class UIManager {
     }
   }
 
-  showLobby(lobby: LobbyState, localPlayerId: string, lanInfo: LanInfo | null): void {
+  showLobby(
+    lobby: LobbyState,
+    localPlayerId: string,
+    lanInfo: LanInfo | null,
+    chatMessages?: LobbyChatMessage[]
+  ): void {
     this.screenMode = 'lobby';
+    if (chatMessages) {
+      this.lobbyChatMessages = [...chatMessages];
+    }
     this.clearMatchRefs();
     this.renderLobby(lobby, localPlayerId, lanInfo);
   }
 
-  updateLobby(lobby: LobbyState, localPlayerId: string, lanInfo: LanInfo | null): void {
+  updateLobby(
+    lobby: LobbyState,
+    localPlayerId: string,
+    lanInfo: LanInfo | null,
+    chatMessages?: LobbyChatMessage[]
+  ): void {
+    if (chatMessages) {
+      this.lobbyChatMessages = [...chatMessages];
+    }
     if (this.screenMode !== 'lobby') {
-      this.showLobby(lobby, localPlayerId, lanInfo);
+      this.showLobby(lobby, localPlayerId, lanInfo, chatMessages);
       return;
     }
     this.renderLobby(lobby, localPlayerId, lanInfo);
+  }
+
+  appendLobbyChat(message: LobbyChatMessage): void {
+    this.lobbyChatMessages.push(message);
+    if (this.lobbyChatMessages.length > 15) {
+      this.lobbyChatMessages.shift();
+    }
+    if (this.screenMode === 'lobby' && this.lobbyChatFeedEl) {
+      this.renderLobbyChatMessages();
+    }
+  }
+
+  setTouchControlsEnabled(enabled: boolean): void {
+    this.touchManualOverride = enabled;
+    this.touchEnabled = enabled;
+    if (this.hudTouchBtn) {
+      this.hudTouchBtn.classList.toggle('is-active', enabled);
+    }
+    this.syncTouchOverlayVisibility();
   }
 
   showMatch(opts: {
@@ -626,6 +735,9 @@ export class UIManager {
     this.screenMode = 'match';
     this.localPlayerId = opts.localPlayerId;
     this.isMultiplayerMatch = opts.isMultiplayer;
+    if (this.touchManualOverride === null) {
+      this.touchEnabled = this.detectTouchDefault();
+    }
     this.muted = opts.muted;
     this.bgmEnabled = opts.bgmEnabled;
     if (opts.quality !== undefined) {
@@ -638,14 +750,20 @@ export class UIManager {
     this.lastRoundText = 'Hiệp 1';
     this.lastTimerText = '1:30';
     this.lastTimerUrgent = false;
+    this.lastTeamScoreKey = '';
+    this.lastPhotoFinishActive = false;
+    this.lastKothKey = '';
+    this.lastSpectatorActive = false;
     this.lastRoundEndKey = '';
     this.lastPerfBadgeKey = '';
     this.renderedMatchEndPhase = false;
+    this.soloPaused = false;
     this.fighterPillMap.clear();
 
     this.screenEl.innerHTML = '';
     const wrapper = document.createElement('div');
     wrapper.className = 'ap-match-screen';
+    this.matchScreenEl = wrapper;
 
     // Top bar
     const hudTop = document.createElement('div');
@@ -657,6 +775,9 @@ export class UIManager {
 
     const centerTop = document.createElement('div');
     centerTop.className = 'ap-center-top';
+
+    const timerRow = document.createElement('div');
+    timerRow.className = 'ap-center-top-row';
 
     const timerBar = document.createElement('div');
     timerBar.className = 'ap-match-timer-bar';
@@ -670,10 +791,30 @@ export class UIManager {
     this.roundBadgeEl = roundBadge;
     this.timerValueEl = timerValue;
 
+    const teamScore = document.createElement('div');
+    teamScore.className = 'ap-team-scoreboard ap-hidden';
+    this.teamScoreEl = teamScore;
+
+    const photoFinish = document.createElement('div');
+    photoFinish.className = 'ap-photo-finish-badge ap-hidden';
+    photoFinish.textContent = '📸 PHOTO FINISH!';
+    this.photoFinishEl = photoFinish;
+
+    timerRow.append(timerBar, teamScore, photoFinish);
+
+    const kothBar = document.createElement('div');
+    kothBar.className = 'ap-koth-bar ap-hidden';
+    this.kothBarEl = kothBar;
+
+    const spectatorBanner = document.createElement('div');
+    spectatorBanner.className = 'ap-spectator-banner ap-hidden';
+    spectatorBanner.textContent = '🍅 ĐÃ BỊ LOẠI — Nhấn J / Chuột trái để ném cà chua phá!';
+    this.spectatorBannerEl = spectatorBanner;
+
     const hazardBanner = document.createElement('div');
     hazardBanner.className = 'ap-hazard-banner ap-hidden';
     this.hazardBannerEl = hazardBanner;
-    centerTop.append(timerBar, hazardBanner);
+    centerTop.append(timerRow, kothBar, spectatorBanner, hazardBanner);
 
     const topRight = document.createElement('div');
     topRight.className = 'ap-top-right';
@@ -708,6 +849,12 @@ export class UIManager {
       btn.blur();
       this.callbacks.onToggleBgm();
     });
+    const touchBtn = this.makeIconBtn('📱', 'Điều khiển cảm ứng ảo', (btn) => {
+      btn.blur();
+      this.setTouchControlsEnabled(!this.touchEnabled);
+    });
+    touchBtn.classList.toggle('is-active', this.touchEnabled);
+    this.hudTouchBtn = touchBtn;
     const fsBtn = this.makeIconBtn('⛶', 'Toàn màn hình', (btn) => {
       btn.blur();
       this.callbacks.onToggleFullscreen();
@@ -720,7 +867,7 @@ export class UIManager {
       leaveBtn.blur();
       this.callbacks.onLeaveMatch();
     });
-    topRight.append(this.hudQualityBtn, this.hudMuteBtn, this.hudBgmBtn, fsBtn, leaveBtn);
+    topRight.append(this.hudQualityBtn, this.hudMuteBtn, this.hudBgmBtn, touchBtn, fsBtn, leaveBtn);
 
     hudTop.append(scoreStrip, centerTop, topRight);
 
@@ -793,7 +940,11 @@ export class UIManager {
     matchEnd.className = 'ap-card ap-match-end-card ap-hidden';
     this.matchEndEl = matchEnd;
 
-    wrapper.append(hudTop, bottomLeft, feedStack, roundEnd, matchEnd);
+    // Touch Controls Overlay (Left Joystick + Right Arcade Buttons)
+    const touchOverlay = this.buildTouchControlsOverlay();
+    this.touchOverlayEl = touchOverlay;
+
+    wrapper.append(hudTop, bottomLeft, feedStack, touchOverlay, roundEnd, matchEnd);
 
     if (!opts.isMultiplayer) {
       const pauseOverlay = this.buildSoloPauseOverlay();
@@ -805,9 +956,11 @@ export class UIManager {
     }
 
     this.screenEl.appendChild(wrapper);
+    this.syncTouchOverlayVisibility();
   }
 
   showSoloPause(visible: boolean, difficulty?: BotDifficulty): void {
+    this.soloPaused = visible;
     if (difficulty) {
       this.botDifficulty = difficulty;
     }
@@ -821,6 +974,7 @@ export class UIManager {
     if (this.pauseOverlayEl) {
       this.pauseOverlayEl.classList.toggle('ap-hidden', !visible);
     }
+    this.syncTouchOverlayVisibility();
   }
 
   updateMatchHUD(snapshot: GameSnapshot, soloSummary?: SoloMatchSummary | null): void {
@@ -868,6 +1022,95 @@ export class UIManager {
       if (urgent !== this.lastTimerUrgent) {
         this.lastTimerUrgent = urgent;
         this.timerValueEl.classList.toggle('is-urgent', urgent);
+      }
+    }
+
+    // 2b. Team Scoreboard, Photo Finish, KOTH Progress & Spectator Tomato Banner
+    const isTeamMode = snapshot.gameMode === 'teams' || snapshot.gameMode === 'soccer';
+    if (this.teamScoreEl) {
+      if (isTeamMode && snapshot.teamScores) {
+        const red = snapshot.teamScores.red;
+        const blue = snapshot.teamScores.blue;
+        const key = `${red}|${blue}`;
+        if (key !== this.lastTeamScoreKey) {
+          this.lastTeamScoreKey = key;
+          this.teamScoreEl.innerHTML = `<span class="is-red">🔴 ĐỎ ${red}</span><span class="ap-team-vs">-</span><span class="is-blue">${blue} XANH 🔵</span>`;
+          this.teamScoreEl.classList.remove('ap-hidden');
+        }
+      } else if (this.lastTeamScoreKey !== '') {
+        this.lastTeamScoreKey = '';
+        this.teamScoreEl.classList.add('ap-hidden');
+      }
+    }
+
+    const photoActive = (snapshot.slowMoTimer ?? 0) > 0.05;
+    if (this.photoFinishEl && photoActive !== this.lastPhotoFinishActive) {
+      this.lastPhotoFinishActive = photoActive;
+      this.photoFinishEl.classList.toggle('ap-hidden', !photoActive);
+    }
+
+    if (this.kothBarEl) {
+      if (snapshot.gameMode === 'koth' && snapshot.koth && snapshot.phase === 'playing') {
+        const koth = snapshot.koth;
+        let topKey = '';
+        let topPct = 0;
+        for (const [k, v] of Object.entries(koth.progressByKey)) {
+          if (v > topPct) {
+            topPct = v;
+            topKey = k;
+          }
+        }
+        const pct = Math.min(100, Math.max(0, Math.round(topPct)));
+        const holderLabel = koth.contested
+          ? '⚔️ Tranh chấp!'
+          : koth.ownerTeam === 'red'
+            ? '🔴 Phe Đỏ giữ đỉnh'
+            : koth.ownerTeam === 'blue'
+              ? '🔵 Phe Xanh giữ đỉnh'
+              : koth.ownerId
+                ? `👑 ${snapshot.fighters.find((f) => f.id === koth.ownerId)?.name ?? 'Thú bông'}`
+                : '🏰 Chiếm vùng Vương Miện';
+        const leaderName =
+          topKey === 'red'
+            ? 'Đỏ'
+            : topKey === 'blue'
+              ? 'Xanh'
+              : snapshot.fighters.find((f) => f.id === topKey)?.name ?? '';
+        const kothKey = `${holderLabel}|${leaderName}|${pct}|${koth.ownerTeam ?? ''}|${koth.contested ? 1 : 0}`;
+        if (kothKey !== this.lastKothKey) {
+          this.lastKothKey = kothKey;
+          const barClass =
+            koth.ownerTeam === 'red' || topKey === 'red'
+              ? 'is-red'
+              : koth.ownerTeam === 'blue' || topKey === 'blue'
+                ? 'is-blue'
+                : '';
+          this.kothBarEl.innerHTML = `
+            <div class="ap-koth-head">
+              <span>${this.escapeHtml(holderLabel)}</span>
+              <span>${leaderName ? `${this.escapeHtml(leaderName)} ` : ''}${pct}%</span>
+            </div>
+            <div class="ap-koth-track"><div class="ap-koth-fill ${barClass}" style="width:${pct}%"></div></div>
+          `;
+          this.kothBarEl.classList.remove('ap-hidden');
+        }
+      } else if (this.lastKothKey !== '') {
+        this.lastKothKey = '';
+        this.kothBarEl.classList.add('ap-hidden');
+      }
+    }
+
+    const localFighter = this.localPlayerId
+      ? snapshot.fighters.find((f) => f.id === this.localPlayerId)
+      : undefined;
+    const isSpectator = Boolean(localFighter && !localFighter.alive && snapshot.phase === 'playing');
+    if (isSpectator !== this.lastSpectatorActive) {
+      this.lastSpectatorActive = isSpectator;
+      if (this.spectatorBannerEl) {
+        this.spectatorBannerEl.classList.toggle('ap-hidden', !isSpectator);
+      }
+      if (this.touchPunchBtn) {
+        this.touchPunchBtn.textContent = isSpectator ? '🍅' : '🥊';
       }
     }
 
@@ -920,10 +1163,12 @@ export class UIManager {
           this.renderedMatchEndPhase = true;
           this.renderMatchEndCard(snapshot, soloSummary);
           this.matchEndEl.classList.remove('ap-hidden');
+          this.syncTouchOverlayVisibility();
         }
       } else if (this.renderedMatchEndPhase) {
         this.renderedMatchEndPhase = false;
         this.matchEndEl.classList.add('ap-hidden');
+        this.syncTouchOverlayVisibility();
       }
     }
   }
@@ -1037,7 +1282,17 @@ export class UIManager {
     const isHost = lobby.hostId === localPlayerId;
     const localPlayer = lobby.players.find((p) => p.id === localPlayerId);
     const localAnimal = localPlayer?.animal ?? this.selectedAnimal;
-    const localAccessory: AccessoryId = localPlayer?.accessory ?? this.selectedAccessory;
+    const localLoadout = normalizeLoadout(
+      localPlayer?.loadout,
+      localPlayer?.accessory ?? this.selectedAccessory
+    );
+    const localTeam: TeamId = localPlayer?.team ?? 'red';
+    const activeGameMode: GameMode = lobby.settings.gameMode ?? 'brawl';
+    const isTeamMode = activeGameMode === 'teams' || activeGameMode === 'soccer';
+
+    this.selectedAnimal = localAnimal;
+    this.selectedLoadout = localLoadout;
+    this.selectedAccessory = loadoutPrimaryAccessory(localLoadout);
 
     const inviteUrl = this.buildInviteUrl(lobby.roomCode, lanInfo);
     const isPublicHttps = inviteUrl.startsWith('https://');
@@ -1099,9 +1354,13 @@ export class UIManager {
     top.append(codeBox, leaveBtn);
     panel.appendChild(top);
 
-    // Invite / LAN IP strip + P2P connection summary
+    // Invite / LAN IP strip + P2P connection summary + QR Code
     const lanBanner = document.createElement('div');
     lanBanner.className = 'ap-lan-banner';
+
+    const lanInfoCol = document.createElement('div');
+    lanInfoCol.className = 'ap-lan-info';
+
     const lanTitle = document.createElement('span');
     lanTitle.textContent = isPublicHttps
       ? '🌐 Link mời đồng nghiệp / bạn bè:'
@@ -1119,18 +1378,37 @@ export class UIManager {
       ? '⚡ Kết nối P2P Trực tiếp (Siêu mượt 2–15ms)'
       : '🌐 Đang kết nối P2P / Dự phòng Singapore';
 
-    lanBanner.append(lanTitle, lanCodeEl, p2pSummary);
+    lanInfoCol.append(lanTitle, lanCodeEl, p2pSummary);
+
+    const qrWrap = document.createElement('div');
+    qrWrap.className = 'ap-qr-wrap';
+    qrWrap.title = 'Quét QR trên điện thoại để vào phòng nhanh!';
+    const qrCanvas = document.createElement('canvas');
+    qrCanvas.className = 'ap-qr-canvas';
+    qrCanvas.width = 76;
+    qrCanvas.height = 76;
+    try {
+      renderQrToCanvas(qrCanvas, inviteUrl, 76);
+    } catch {
+      // Ignore QR error if URL exceeds capacity
+    }
+    const qrLabel = document.createElement('span');
+    qrLabel.className = 'ap-qr-label';
+    qrLabel.textContent = '📱 Quét QR';
+    qrWrap.append(qrCanvas, qrLabel);
+
+    lanBanner.append(lanInfoCol, qrWrap);
     panel.appendChild(lanBanner);
 
-    // Body: Roster + Controls
+    // Body: Roster + Chat vs Controls
     const body = document.createElement('div');
     body.className = 'ap-lobby-body';
 
-    // Roster 6 slots
+    // Roster 6 slots + Quick Sticker Chat
     const rosterCol = document.createElement('div');
+    rosterCol.className = 'ap-lobby-roster-col';
     const rosterTitle = document.createElement('div');
     rosterTitle.className = 'ap-section-title';
-    rosterTitle.style.marginBottom = '8px';
     rosterTitle.textContent = `👥 Đấu thủ (${lobby.players.length + lobby.settings.botCount}/${lobby.maxFighters})`;
 
     const rosterGrid = document.createElement('div');
@@ -1138,8 +1416,9 @@ export class UIManager {
 
     for (const p of lobby.players) {
       const meta = ANIMALS[p.animal];
+      const teamClass = isTeamMode && p.team ? ` is-team-${p.team}` : '';
       const card = document.createElement('div');
-      card.className = `ap-slot-card${p.id === localPlayerId ? ' is-self' : ''}`;
+      card.className = `ap-slot-card${p.id === localPlayerId ? ' is-self' : ''}${teamClass}`;
 
       const avatar = document.createElement('div');
       avatar.className = 'ap-slot-avatar';
@@ -1155,10 +1434,16 @@ export class UIManager {
 
       const metaEl = document.createElement('div');
       metaEl.className = 'ap-slot-meta';
+      if (isTeamMode && p.team) {
+        const teamChip = document.createElement('span');
+        teamChip.className = `ap-chip ${p.team === 'red' ? 'ap-chip-red' : 'ap-chip-blue'}`;
+        teamChip.textContent = p.team === 'red' ? '🔴 Đỏ' : '🔵 Xanh';
+        metaEl.appendChild(teamChip);
+      }
       if (p.isHost) {
         const hostChip = document.createElement('span');
         hostChip.className = 'ap-chip ap-chip-p2p';
-        hostChip.textContent = '⚡ Chủ phòng P2P';
+        hostChip.textContent = '⚡ Chủ phòng';
         metaEl.appendChild(hostChip);
       } else {
         const readyChip = document.createElement('span');
@@ -1173,9 +1458,8 @@ export class UIManager {
         }
       }
       const animalTag = document.createElement('span');
-      const accBadge =
-        p.accessory && p.accessory !== 'none' ? ` ${ACCESSORIES[p.accessory].emoji}` : '';
-      animalTag.textContent = `${meta.name}${accBadge}`;
+      const accEmojis = this.formatLoadoutEmojis(p.loadout, p.accessory);
+      animalTag.textContent = `${meta.name}${accEmojis ? ` ${accEmojis}` : ''}`;
       metaEl.appendChild(animalTag);
 
       info.append(nameEl, metaEl);
@@ -1203,7 +1487,7 @@ export class UIManager {
       nameEl.textContent = `Bot AI #${i + 1}`;
       const subEl = document.createElement('div');
       subEl.className = 'ap-slot-meta';
-      subEl.textContent = 'Tự động ghép thú';
+      subEl.textContent = isTeamMode ? 'Tự động chia phe' : 'Tự động ghép thú';
       info.append(nameEl, subEl);
       card.append(avatar, info);
       rosterGrid.appendChild(card);
@@ -1217,7 +1501,31 @@ export class UIManager {
       rosterGrid.appendChild(empty);
     }
 
-    rosterCol.append(rosterTitle, rosterGrid);
+    // Quick Sticker Chat Box inside roster column
+    const chatBox = document.createElement('div');
+    chatBox.className = 'ap-lobby-chat-box';
+
+    const chatFeed = document.createElement('div');
+    chatFeed.className = 'ap-lobby-chat-feed';
+    this.lobbyChatFeedEl = chatFeed;
+    this.renderLobbyChatMessages();
+
+    const stickerRow = document.createElement('div');
+    stickerRow.className = 'ap-sticker-row';
+    for (const st of LOBBY_STICKERS) {
+      const stBtn = document.createElement('button');
+      stBtn.type = 'button';
+      stBtn.className = 'ap-sticker-btn';
+      stBtn.title = st.text;
+      stBtn.textContent = `${st.emoji} ${st.text}`;
+      stBtn.addEventListener('click', () => {
+        this.callbacks.onLobbySendSticker?.(st.id);
+      });
+      stickerRow.appendChild(stBtn);
+    }
+    chatBox.append(chatFeed, stickerRow);
+
+    rosterCol.append(rosterTitle, rosterGrid, chatBox);
 
     // Side Column: Animal picker + Host/Guest controls
     const sideCol = document.createElement('div');
@@ -1227,7 +1535,26 @@ export class UIManager {
     animalBox.className = 'ap-lobby-box';
     const animalTitle = document.createElement('div');
     animalTitle.className = 'ap-section-title';
-    animalTitle.textContent = '🧸 Chọn Thú Của Bạn';
+    const animalHeading = document.createElement('span');
+    animalHeading.textContent = '🧸 Chọn Thú Của Bạn';
+    animalTitle.appendChild(animalHeading);
+
+    if (isTeamMode) {
+      const teamSwitch = document.createElement('div');
+      teamSwitch.className = 'ap-team-switch';
+      for (const t of [
+        { id: 'red' as TeamId, label: '🔴 Phe Đỏ' },
+        { id: 'blue' as TeamId, label: '🔵 Phe Xanh' },
+      ]) {
+        const tb = document.createElement('button');
+        tb.type = 'button';
+        tb.className = `ap-pill-choice ap-team-pill is-${t.id}${localTeam === t.id ? ' is-active' : ''}`;
+        tb.textContent = t.label;
+        tb.addEventListener('click', () => this.callbacks.onLobbySelectTeam?.(t.id));
+        teamSwitch.appendChild(tb);
+      }
+      animalTitle.appendChild(teamSwitch);
+    }
 
     const miniGrid = document.createElement('div');
     miniGrid.className = 'ap-animal-grid';
@@ -1256,19 +1583,17 @@ export class UIManager {
 
     const lobbyAccLabel = document.createElement('span');
     lobbyAccLabel.className = 'ap-label';
-    lobbyAccLabel.style.marginTop = '4px';
-    lobbyAccLabel.textContent = 'Phụ kiện';
-    const lobbyAccPills = this.makePillSelector<AccessoryId>(
-      ACCESSORY_IDS.map((id) => ({
-        value: id,
-        label: `${ACCESSORIES[id].emoji} ${ACCESSORIES[id].name}`,
-      })),
-      localAccessory,
-      (acc) => {
-        this.selectedAccessory = acc;
-        this.callbacks.onLobbySelectAccessory(acc);
+    lobbyAccLabel.style.marginTop = '2px';
+    lobbyAccLabel.textContent = 'Phụ kiện (chọn nhiều món)';
+    const lobbyAccPills = this.makeLoadoutSelector(localLoadout, (next) => {
+      this.selectedLoadout = next;
+      this.selectedAccessory = loadoutPrimaryAccessory(next);
+      if (this.callbacks.onLobbySelectLoadout) {
+        this.callbacks.onLobbySelectLoadout(next);
+      } else {
+        this.callbacks.onLobbySelectAccessory(this.selectedAccessory);
       }
-    );
+    });
     animalBox.append(lobbyAccLabel, lobbyAccPills);
 
     sideCol.appendChild(animalBox);
@@ -1282,12 +1607,27 @@ export class UIManager {
     settingsBox.appendChild(settingsTitle);
 
     if (isHost) {
+      const modeLabel = document.createElement('span');
+      modeLabel.className = 'ap-label';
+      modeLabel.textContent = 'Chế độ chơi';
+      const modePills = this.makePillSelector<GameMode>(
+        GAME_MODE_IDS.map((id) => ({
+          value: id,
+          label: `${GAME_MODES[id].emoji} ${GAME_MODES[id].name}`,
+        })),
+        activeGameMode,
+        (gameMode) =>
+          this.callbacks.onLobbyUpdateSettings(
+            gameMode === 'soccer' ? { gameMode, map: 'stadium' } : { gameMode }
+          )
+      );
+
       const mapLabel = document.createElement('span');
       mapLabel.className = 'ap-label';
       mapLabel.textContent = 'Đấu trường';
       const mapPills = this.makePillSelector<MapChoice>(
         MAP_OPTIONS,
-        lobby.settings.map,
+        activeGameMode === 'soccer' ? 'stadium' : lobby.settings.map,
         (map) => this.callbacks.onLobbyUpdateSettings({ map })
       );
 
@@ -1339,6 +1679,8 @@ export class UIManager {
       botCrownRow.append(botWrap, crownWrap);
 
       settingsBox.append(
+        modeLabel,
+        modePills,
         mapLabel,
         mapPills,
         botCrownRow,
@@ -1346,13 +1688,19 @@ export class UIManager {
         lobbyDiffPills
       );
     } else {
+      const modeMeta = GAME_MODES[activeGameMode];
       const mapName =
-        lobby.settings.map === 'random' ? 'Ngẫu nhiên' : MAPS[lobby.settings.map].name;
+        activeGameMode === 'soccer'
+          ? MAPS.stadium.name
+          : lobby.settings.map === 'random'
+            ? 'Ngẫu nhiên'
+            : MAPS[lobby.settings.map].name;
       const diffMeta = BOT_DIFFICULTIES[lobby.settings.botDifficulty ?? 'normal'];
       const summary = document.createElement('div');
-      summary.style.fontSize = '14px';
+      summary.style.fontSize = '13.5px';
       summary.style.fontWeight = '700';
       summary.innerHTML = `
+        <div>🎮 Chế độ: <strong>${modeMeta.emoji} ${this.escapeHtml(modeMeta.name)}</strong></div>
         <div>🗺️ Đấu trường: <strong>${this.escapeHtml(mapName)}</strong></div>
         <div>🤖 Bot AI: <strong>${lobby.settings.botCount} (${diffMeta.emoji} ${this.escapeHtml(diffMeta.name)})</strong></div>
         <div>👑 Mục tiêu: <strong>${lobby.settings.targetScore} vương miện</strong></div>
@@ -1438,17 +1786,22 @@ export class UIManager {
     const isSelf = this.localPlayerId !== null && fighter.id === this.localPlayerId;
     const isKo = fighter.alive && fighter.action === 'ko';
     const isEliminated = !fighter.alive;
+    const isFrozen = fighter.alive && (fighter.frozenTimer ?? 0) > 0;
+    const isShocked = fighter.alive && (fighter.shockedTimer ?? 0) > 0;
     const roleKey =
       !this.isMultiplayerMatch && fighter.isBot && fighter.personality ? fighter.personality : '';
-    const hudKey = `${isSelf ? 1 : 0}|${isKo ? 1 : 0}|${isEliminated ? 1 : 0}|${fighter.color}|${fighter.animal}|${roleKey}|${fighter.name}|${fighter.score}|${targetScore}|${fighter.weaponType ?? ''}`;
+    const hudKey = `${isSelf ? 1 : 0}|${isKo ? 1 : 0}|${isEliminated ? 1 : 0}|${isFrozen ? 1 : 0}|${isShocked ? 1 : 0}|${fighter.team ?? ''}|${fighter.color}|${fighter.animal}|${roleKey}|${fighter.name}|${fighter.score}|${targetScore}|${fighter.weaponType ?? ''}`;
     if (pill.dataset.hudKey === hudKey) return;
     pill.dataset.hudKey = hudKey;
 
     pill.classList.toggle('is-self', isSelf);
     pill.classList.toggle('is-ko', isKo);
     pill.classList.toggle('is-eliminated', isEliminated);
+    pill.classList.toggle('is-team-red', fighter.team === 'red');
+    pill.classList.toggle('is-team-blue', fighter.team === 'blue');
 
-    dot.style.background = fighter.color;
+    dot.style.background =
+      fighter.team === 'red' ? '#ff4757' : fighter.team === 'blue' ? '#2e86ff' : fighter.color;
     emoji.textContent = ANIMALS[fighter.animal].emoji;
 
     if (!this.isMultiplayerMatch && fighter.isBot && fighter.personality) {
@@ -1477,6 +1830,12 @@ export class UIManager {
     } else if (isKo) {
       state.textContent = 'XỈU';
       state.classList.remove('ap-hidden');
+    } else if (isFrozen) {
+      state.textContent = '❄️';
+      state.classList.remove('ap-hidden');
+    } else if (isShocked) {
+      state.textContent = '⚡';
+      state.classList.remove('ap-hidden');
     } else {
       state.classList.add('ap-hidden');
     }
@@ -1496,8 +1855,10 @@ export class UIManager {
       return b.hp - a.hp;
     });
 
+    const isTeamMode = snapshot.gameMode === 'teams' || snapshot.gameMode === 'soccer';
     const champion =
-      ranked.find((f) => f.id === snapshot.winnerId) ?? ranked[0];
+      ranked.find((f) => f.id === snapshot.winnerId) ??
+      (isTeamMode ? null : ranked[0]);
     const championMeta = champion ? ANIMALS[champion.animal] : null;
     const championLabel = champion
       ? `${championMeta?.emoji ?? '🏆'} ${champion.name}`
@@ -1518,8 +1879,9 @@ export class UIManager {
     ranked.slice(0, 3).forEach((f, idx) => {
       const row = document.createElement('div');
       row.className = `ap-podium-row rank-${idx + 1}`;
+      const teamMark = isTeamMode && f.team ? (f.team === 'red' ? '🔴 ' : '🔵 ') : '';
       const left = document.createElement('span');
-      left.textContent = `${medals[idx]} ${ANIMALS[f.animal].emoji} ${f.name}`;
+      left.textContent = `${medals[idx]} ${teamMark}${ANIMALS[f.animal].emoji} ${f.name}`;
       const right = document.createElement('span');
       right.textContent = `${f.score} 👑`;
       row.append(left, right);
@@ -1527,6 +1889,27 @@ export class UIManager {
     });
 
     this.matchEndEl.append(header, list);
+
+    if (snapshot.awards && snapshot.awards.length > 0) {
+      const awardsGrid = document.createElement('div');
+      awardsGrid.className = 'ap-awards-grid';
+      for (const aw of snapshot.awards.slice(0, 4)) {
+        const card = document.createElement('div');
+        card.className = 'ap-award-card';
+        const titleEl = document.createElement('div');
+        titleEl.className = 'ap-award-title';
+        titleEl.textContent = aw.title;
+        const winnerEl = document.createElement('div');
+        winnerEl.className = 'ap-award-winner';
+        winnerEl.textContent = `${aw.emoji} ${aw.name}`;
+        const detailEl = document.createElement('div');
+        detailEl.className = 'ap-award-detail';
+        detailEl.textContent = aw.detail;
+        card.append(titleEl, winnerEl, detailEl);
+        awardsGrid.appendChild(card);
+      }
+      this.matchEndEl.appendChild(awardsGrid);
+    }
 
     if (!this.isMultiplayerMatch && soloSummary) {
       const statsStrip = document.createElement('div');
@@ -1637,10 +2020,254 @@ export class UIManager {
     }
   }
 
+  private syncSoloMapButtons(): void {
+    const target = this.soloMode === 'soccer' ? 'stadium' : this.soloMap;
+    this.soloMapButtons.forEach((btn, idx) => {
+      const opt = MAP_OPTIONS[idx];
+      if (opt) {
+        btn.classList.toggle('is-active', opt.value === target);
+      }
+    });
+  }
+
+  private makeLoadoutSelector(
+    current: AccessoryLoadout,
+    onChange: (next: AccessoryLoadout) => void
+  ): HTMLElement {
+    let active = normalizeLoadout(current);
+    const group = document.createElement('div');
+    group.className = 'ap-pill-group';
+    const buttons: Array<{ id: AccessoryId; btn: HTMLButtonElement }> = [];
+
+    const isBtnActive = (id: AccessoryId, loadout: AccessoryLoadout): boolean => {
+      if (id === 'none') {
+        return loadout.head === 'none' && loadout.eyes === 'none' && loadout.back === 'none';
+      }
+      if (id === 'beanie') return loadout.head === 'beanie';
+      if (id === 'goggles' || id === 'sunglasses') return loadout.eyes === id;
+      return loadout.back === id;
+    };
+
+    const syncBtns = (): void => {
+      for (const item of buttons) {
+        item.btn.classList.toggle('is-active', isBtnActive(item.id, active));
+      }
+    };
+
+    for (const id of ACCESSORY_IDS) {
+      const meta = ACCESSORIES[id];
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `ap-pill-choice${isBtnActive(id, active) ? ' is-active' : ''}`;
+      btn.textContent = `${meta.emoji} ${meta.name}`;
+      btn.title = meta.description;
+      btn.addEventListener('click', () => {
+        if (id === 'none') {
+          active = { ...DEFAULT_LOADOUT };
+        } else if (id === 'beanie') {
+          active = { ...active, head: active.head === 'beanie' ? 'none' : 'beanie' };
+        } else if (id === 'goggles' || id === 'sunglasses') {
+          active = { ...active, eyes: active.eyes === id ? 'none' : id };
+        } else {
+          active = { ...active, back: active.back === id ? 'none' : id };
+        }
+        syncBtns();
+        onChange({ ...active });
+      });
+      buttons.push({ id, btn });
+      group.appendChild(btn);
+    }
+
+    return group;
+  }
+
+  private formatLoadoutEmojis(loadout?: AccessoryLoadout, fallback?: AccessoryId): string {
+    const resolved = normalizeLoadout(loadout, fallback);
+    const icons: string[] = [];
+    if (resolved.head !== 'none') icons.push(ACCESSORIES[resolved.head].emoji);
+    if (resolved.eyes !== 'none') icons.push(ACCESSORIES[resolved.eyes].emoji);
+    if (resolved.back !== 'none') icons.push(ACCESSORIES[resolved.back].emoji);
+    return icons.join('');
+  }
+
+  private renderLobbyChatMessages(): void {
+    const feed = this.lobbyChatFeedEl;
+    if (!feed) return;
+    feed.innerHTML = '';
+    const recent = this.lobbyChatMessages.slice(-3);
+    if (recent.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'ap-lobby-chat-empty';
+      empty.textContent = '💬 Bấm sticker bên dưới để trò chuyện nhanh!';
+      feed.appendChild(empty);
+      return;
+    }
+    for (const msg of recent) {
+      const bubble = document.createElement('div');
+      bubble.className = 'ap-lobby-chat-msg';
+      const sender = document.createElement('strong');
+      sender.textContent = `${msg.senderName}:`;
+      const body = document.createElement('span');
+      body.textContent = ` ${msg.emoji} ${msg.text}`;
+      bubble.append(sender, body);
+      feed.appendChild(bubble);
+    }
+  }
+
+  private buildTouchControlsOverlay(): HTMLElement {
+    const overlay = document.createElement('div');
+    overlay.className = 'ap-touch-overlay';
+
+    // Left Virtual Thumb-Joystick
+    const joyBase = document.createElement('div');
+    joyBase.className = 'ap-touch-joystick';
+    const joyKnob = document.createElement('div');
+    joyKnob.className = 'ap-touch-knob';
+    const joyHint = document.createElement('span');
+    joyHint.className = 'ap-touch-joy-hint';
+    joyHint.textContent = 'CHẠY';
+    joyBase.append(joyHint, joyKnob);
+
+    let activeJoyPointer: number | null = null;
+    const maxRadius = 44;
+
+    const updateJoystick = (clientX: number, clientY: number): void => {
+      const rect = joyBase.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      let dx = clientX - cx;
+      let dy = clientY - cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist > maxRadius && dist > 0.001) {
+        dx = (dx / dist) * maxRadius;
+        dy = (dy / dist) * maxRadius;
+      }
+      joyKnob.style.transform = `translate(${dx}px, ${dy}px)`;
+      const normX = Math.abs(dx) < 5 ? 0 : dx / maxRadius;
+      const normZ = Math.abs(dy) < 5 ? 0 : dy / maxRadius;
+      const sprint = dist >= maxRadius * 0.85;
+      joyBase.classList.toggle('is-sprint', sprint);
+      this.callbacks.onTouchMove?.(normX, normZ, sprint);
+    };
+
+    const resetJoystick = (): void => {
+      activeJoyPointer = null;
+      joyKnob.style.transform = 'translate(0px, 0px)';
+      joyBase.classList.remove('is-sprint');
+      this.callbacks.onTouchMove?.(0, 0, false);
+    };
+
+    joyBase.addEventListener('pointerdown', (e) => {
+      if (activeJoyPointer !== null) return;
+      e.preventDefault();
+      activeJoyPointer = e.pointerId;
+      try {
+        joyBase.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore capture failure
+      }
+      updateJoystick(e.clientX, e.clientY);
+    });
+    joyBase.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== activeJoyPointer) return;
+      e.preventDefault();
+      updateJoystick(e.clientX, e.clientY);
+    });
+    const endJoystick = (e: PointerEvent): void => {
+      if (e.pointerId !== activeJoyPointer) return;
+      resetJoystick();
+    };
+    joyBase.addEventListener('pointerup', endJoystick);
+    joyBase.addEventListener('pointercancel', endJoystick);
+
+    // Right Arcade Action Buttons
+    const actionsCluster = document.createElement('div');
+    actionsCluster.className = 'ap-touch-actions';
+
+    const makeActionBtn = (
+      action: ActionKey,
+      icon: string,
+      title: string,
+      variantClass: string
+    ): HTMLButtonElement => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `ap-touch-btn ${variantClass}`;
+      btn.textContent = icon;
+      btn.title = title;
+      btn.setAttribute('aria-label', title);
+
+      let heldPointerId: number | null = null;
+      btn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        heldPointerId = e.pointerId;
+        btn.classList.add('is-pressed');
+        try {
+          btn.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore capture failure
+        }
+        this.callbacks.onTouchAction?.(action, true);
+      });
+      const release = (e: PointerEvent): void => {
+        if (heldPointerId !== e.pointerId) return;
+        heldPointerId = null;
+        btn.classList.remove('is-pressed');
+        this.callbacks.onTouchAction?.(action, false);
+      };
+      btn.addEventListener('pointerup', release);
+      btn.addEventListener('pointercancel', release);
+      return btn;
+    };
+
+    const punchBtn = makeActionBtn('punch', '🥊', 'Đấm / Vũ khí / Ném cà chua', 'btn-punch');
+    this.touchPunchBtn = punchBtn;
+    const grabBtn = makeActionBtn('grab', '✋', 'Túm / Nhặt / Bám mép', 'btn-grab');
+    const jumpBtn = makeActionBtn('jump', '⬆️', 'Nhảy', 'btn-jump');
+    const kickBtn = makeActionBtn('dropkick', '🦶', 'Đá bay', 'btn-kick');
+    const headBtn = makeActionBtn('headbutt', '💥', 'Húc đầu', 'btn-head');
+
+    actionsCluster.append(kickBtn, headBtn, grabBtn, jumpBtn, punchBtn);
+    overlay.append(joyBase, actionsCluster);
+    return overlay;
+  }
+
+  private detectTouchDefault(): boolean {
+    if (typeof window === 'undefined') return false;
+    const hoverNoneCoarse = Boolean(
+      window.matchMedia?.('(hover: none) and (pointer: coarse)').matches
+    );
+    const smallViewportTouch =
+      window.innerWidth <= 1024 &&
+      Boolean(window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 0);
+    return hoverNoneCoarse || smallViewportTouch;
+  }
+
+  private syncTouchOverlayVisibility(): void {
+    const show =
+      this.screenMode === 'match' &&
+      this.touchEnabled &&
+      !this.renderedMatchEndPhase &&
+      !this.soloPaused;
+    if (this.matchScreenEl) {
+      this.matchScreenEl.classList.toggle('is-touch-active', show);
+    }
+    if (this.touchOverlayEl) {
+      this.touchOverlayEl.classList.toggle('ap-hidden', !show);
+    }
+    if (!show) {
+      this.callbacks.onTouchMove?.(0, 0, false);
+      (['jump', 'punch', 'grab', 'dropkick', 'headbutt'] as ActionKey[]).forEach((act) => {
+        this.callbacks.onTouchAction?.(act, false);
+      });
+    }
+  }
+
   private makePillSelector<T>(
     options: Array<{ value: T; label: string; disabled?: boolean }>,
     current: T,
-    onChange: (value: T) => void
+    onChange: (value: T) => void,
+    outButtons?: HTMLButtonElement[]
   ): HTMLElement {
     const group = document.createElement('div');
     group.className = 'ap-pill-group';
@@ -1658,6 +2285,7 @@ export class UIManager {
         onChange(opt.value);
       });
       buttons.push(btn);
+      outButtons?.push(btn);
       group.appendChild(btn);
     }
 
@@ -1790,29 +2418,44 @@ export class UIManager {
     this.menuGlbStatusEl = null;
     this.soloBotCountPillsEl = null;
     this.soloBossBadgeEl = null;
+    this.soloMapButtons = [];
+    this.lobbyChatFeedEl = null;
+    this.matchScreenEl = null;
     this.scoreStripEl = null;
     this.fighterPillMap.clear();
     this.roundBadgeEl = null;
     this.timerValueEl = null;
+    this.teamScoreEl = null;
+    this.photoFinishEl = null;
+    this.kothBarEl = null;
+    this.spectatorBannerEl = null;
     this.hazardBannerEl = null;
     this.lastHazardWarning = null;
     this.lastRoundText = '';
     this.lastTimerText = '';
     this.lastTimerUrgent = false;
+    this.lastTeamScoreKey = '';
+    this.lastPhotoFinishActive = false;
+    this.lastKothKey = '';
+    this.lastSpectatorActive = false;
     this.lastRoundEndKey = '';
     this.lastPerfBadgeKey = '';
     this.hudMuteBtn = null;
     this.hudBgmBtn = null;
     this.hudQualityBtn = null;
+    this.hudTouchBtn = null;
     this.perfBadgeEl = null;
     this.controlsTextEl = null;
     this.controlsToggleBtn = null;
+    this.touchOverlayEl = null;
+    this.touchPunchBtn = null;
     this.feedStackEl = null;
     this.roundEndEl = null;
     this.matchEndEl = null;
     this.pauseOverlayEl = null;
     this.pauseDiffGroupEl = null;
     this.renderedMatchEndPhase = false;
+    this.soloPaused = false;
   }
 
   private escapeHtml(text: string): string {

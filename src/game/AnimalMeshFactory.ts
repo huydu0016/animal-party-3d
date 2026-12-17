@@ -1,6 +1,18 @@
 import * as THREE from 'three';
-import { ANIMALS } from '../../shared/constants';
-import type { AccessoryId, AnimalId, FighterSnapshot, WeaponType } from '../../shared/types';
+import {
+  ANIMALS,
+  DEFAULT_LOADOUT,
+  loadoutPrimaryAccessory,
+  normalizeLoadout,
+} from '../../shared/constants';
+import type {
+  AccessoryId,
+  AccessoryLoadout,
+  AnimalId,
+  FighterSnapshot,
+  TeamId,
+  WeaponType,
+} from '../../shared/types';
 import type { CustomModelLoader } from './CustomModelLoader';
 import { createWeaponModel, disposeHierarchy } from './WeaponMeshFactory';
 
@@ -17,6 +29,7 @@ export interface AnimalRig {
   id: string;
   animal: AnimalId;
   accessory: AccessoryId;
+  loadout: AccessoryLoadout;
   root: THREE.Group;
   bodyPivot: THREE.Group;
   headPivot: THREE.Group;
@@ -43,8 +56,12 @@ export interface AnimalRig {
   dizzyRing: THREE.Group;
   powerAura: THREE.Group;
   crownMesh: THREE.Group;
+  frozenCube: THREE.Group;
+  shockRing: THREE.Group;
   contactShadow: THREE.Mesh;
   localRing: THREE.Mesh;
+  teamRing: THREE.Mesh;
+  activeTeam: TeamId | null;
   nameSprite: THREE.Sprite;
   nameCanvas: HTMLCanvasElement;
   nameCtx: CanvasRenderingContext2D;
@@ -1169,7 +1186,8 @@ export class AnimalMeshFactory {
     playerColor: string,
     showHud = true,
     accessory: AccessoryId = 'none',
-    customLoader?: CustomModelLoader
+    customLoader?: CustomModelLoader,
+    loadout?: Partial<AccessoryLoadout> | null
   ): AnimalRig {
     const meta = ANIMALS[animal];
     const primary = plushMat(meta.primaryColor);
@@ -1407,7 +1425,15 @@ export class AnimalMeshFactory {
     powerAura.visible = false;
     root.add(powerAura);
 
-    // Soft radial contact shadow & local player floor ring
+    const frozenCube = this.buildFrozenCube();
+    frozenCube.visible = false;
+    bodyPivot.add(frozenCube);
+
+    const shockRing = this.buildShockRing();
+    shockRing.visible = false;
+    bodyPivot.add(shockRing);
+
+    // Soft radial contact shadow, local player floor ring & outer team halo ring
     const shadowGeo = new THREE.PlaneGeometry(1.22, 1.22);
     shadowGeo.rotateX(-Math.PI / 2);
     const shadowMat = new THREE.MeshBasicMaterial({
@@ -1437,6 +1463,21 @@ export class AnimalMeshFactory {
     localRing.visible = false;
     root.add(localRing);
 
+    const teamRingGeo = new THREE.RingGeometry(0.72, 0.86, 32);
+    teamRingGeo.rotateX(-Math.PI / 2);
+    const teamRingMat = new THREE.MeshBasicMaterial({
+      color: 0xff4757,
+      transparent: true,
+      opacity: 0.84,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const teamRing = new THREE.Mesh(teamRingGeo, teamRingMat);
+    teamRing.position.set(0, -0.508, 0);
+    teamRing.renderOrder = 3;
+    teamRing.visible = false;
+    root.add(teamRing);
+
     const customModelContainer = new THREE.Group();
     customModelContainer.visible = false;
     bodyPivot.add(customModelContainer);
@@ -1464,6 +1505,7 @@ export class AnimalMeshFactory {
       id,
       animal,
       accessory: 'none',
+      loadout: { ...DEFAULT_LOADOUT },
       root,
       bodyPivot,
       headPivot,
@@ -1490,8 +1532,12 @@ export class AnimalMeshFactory {
       dizzyRing,
       powerAura,
       crownMesh,
+      frozenCube,
+      shockRing,
       contactShadow,
       localRing,
+      teamRing,
+      activeTeam: null,
       nameSprite,
       nameCanvas,
       nameCtx,
@@ -1568,34 +1614,61 @@ export class AnimalMeshFactory {
       candyChompTimer: 0,
     };
 
-    this.setRigAccessory(rig, accessory);
+    this.setRigLoadout(rig, normalizeLoadout(loadout, accessory));
     if (customLoader) {
       this.applyCustomModel(rig, customLoader);
     }
 
     if (showHud) {
-      this.redrawHudSprite(rig, displayName, playerColor, 1, 0, false);
+      this.redrawHudSprite(rig, displayName, playerColor, 1, 0, false, null);
     }
 
     return rig;
   }
 
-  public setRigAccessory(rig: AnimalRig, accessory: AccessoryId): void {
-    rig.accessory = accessory;
+  public setRigLoadout(rig: AnimalRig, loadout?: Partial<AccessoryLoadout> | null): void {
+    const next = normalizeLoadout(loadout);
+    rig.loadout = next;
+    rig.accessory = loadoutPrimaryAccessory(next);
 
-    for (const [key, node] of Object.entries(rig.accessoryNodes)) {
-      node.visible = key === accessory;
+    if (rig.hasCustomModel) {
+      for (const node of Object.values(rig.accessoryNodes)) {
+        node.visible = false;
+      }
+      if (rig.builtInCollar) rig.builtInCollar.visible = false;
+      if (rig.headTuftGroup) rig.headTuftGroup.visible = false;
+      return;
+    }
+
+    const wearBeanie = next.head === 'beanie';
+    rig.accessoryNodes.beanie.visible = wearBeanie;
+    rig.accessoryNodes.goggles.visible = next.eyes === 'goggles';
+    rig.accessoryNodes.sunglasses.visible = next.eyes === 'sunglasses';
+    rig.accessoryNodes.scarf.visible = next.back === 'scarf';
+    rig.accessoryNodes.cape.visible = next.back === 'cape';
+
+    // When wearing both Beanie and Aviator Goggles, seat the goggle strap & cups snugly outside the knit cuff
+    if (wearBeanie && next.eyes === 'goggles') {
+      rig.accessoryNodes.goggles.position.set(0, -0.008, 0.026);
+      rig.accessoryNodes.goggles.scale.set(1.05, 1.02, 1.06);
+    } else {
+      rig.accessoryNodes.goggles.position.set(0, 0, 0);
+      rig.accessoryNodes.goggles.scale.set(1, 1, 1);
     }
 
     if (rig.builtInCollar) {
-      rig.builtInCollar.visible = accessory !== 'scarf';
+      rig.builtInCollar.visible = next.back !== 'scarf';
     }
 
     if (rig.headTuftGroup) {
-      rig.headTuftGroup.visible = accessory !== 'beanie';
+      rig.headTuftGroup.visible = !wearBeanie;
     }
 
-    rig.crownMesh.position.y = accessory === 'beanie' ? 0.57 : 0.44;
+    rig.crownMesh.position.y = wearBeanie ? 0.57 : 0.44;
+  }
+
+  public setRigAccessory(rig: AnimalRig, accessory: AccessoryId): void {
+    this.setRigLoadout(rig, normalizeLoadout(undefined, accessory));
   }
 
   public applyCustomModel(rig: AnimalRig, customLoader: CustomModelLoader): void {
@@ -1610,7 +1683,7 @@ export class AnimalMeshFactory {
       rig.hasCustomModel = false;
       rig.customModelContainer.visible = false;
       for (const part of rig.proceduralParts) part.visible = true;
-      this.setRigAccessory(rig, rig.accessory);
+      this.setRigLoadout(rig, rig.loadout);
       if (rig.weaponMount.parent !== rig.rightArmPivot) {
         rig.rightArmPivot.add(rig.weaponMount);
         rig.weaponMount.position.set(0.025, -0.22, 0.055);
@@ -1628,6 +1701,8 @@ export class AnimalMeshFactory {
     for (const node of Object.values(rig.accessoryNodes)) {
       node.visible = false;
     }
+    if (rig.builtInCollar) rig.builtInCollar.visible = false;
+    if (rig.headTuftGroup) rig.headTuftGroup.visible = false;
     if (rig.weaponMount.parent !== rig.bodyPivot) {
       rig.bodyPivot.add(rig.weaponMount);
       rig.weaponMount.position.set(0.42, -0.04, 0.25);
@@ -1645,6 +1720,7 @@ export class AnimalMeshFactory {
     if (!rig.root.visible) {
       rig.contactShadow.visible = false;
       rig.localRing.visible = false;
+      rig.teamRing.visible = false;
       return;
     }
 
@@ -1657,6 +1733,13 @@ export class AnimalMeshFactory {
         rig.localRing.scale.setScalar(pulse);
       } else {
         rig.localRing.visible = false;
+      }
+      if (rig.activeTeam !== null) {
+        rig.teamRing.visible = true;
+        rig.teamRing.position.y = -0.495;
+        rig.teamRing.scale.setScalar(0.96 + Math.sin(time * 4.5) * 0.04);
+      } else {
+        rig.teamRing.visible = false;
       }
       return;
     }
@@ -1681,6 +1764,15 @@ export class AnimalMeshFactory {
     } else {
       rig.localRing.visible = false;
     }
+
+    if (rig.activeTeam !== null) {
+      rig.teamRing.visible = true;
+      rig.teamRing.position.y = localSurfaceY + 0.032;
+      const tPulse = 0.97 + Math.sin(time * 4.5) * 0.035;
+      rig.teamRing.scale.setScalar(tPulse);
+    } else {
+      rig.teamRing.visible = false;
+    }
   }
 
   public updateRig(
@@ -1704,9 +1796,14 @@ export class AnimalMeshFactory {
     const facing = options?.renderFacing ?? snapshot.facing;
     rig.root.rotation.y = facing + snapshot.spinY;
 
-    const desiredAcc = snapshot.accessory ?? 'none';
-    if (!rig.hasCustomModel && rig.accessory !== desiredAcc) {
-      this.setRigAccessory(rig, desiredAcc);
+    const desiredLoadout = normalizeLoadout(snapshot.loadout, snapshot.accessory ?? 'none');
+    if (
+      !rig.hasCustomModel &&
+      (rig.loadout.head !== desiredLoadout.head ||
+        rig.loadout.eyes !== desiredLoadout.eyes ||
+        rig.loadout.back !== desiredLoadout.back)
+    ) {
+      this.setRigLoadout(rig, desiredLoadout);
     }
 
     if (rig.customMixer) {
@@ -1753,7 +1850,11 @@ export class AnimalMeshFactory {
       snapshot.action === 'punch' &&
       (rig.prevAction !== 'punch' || snapshot.actionTimer > rig.prevActionTimer + 0.08)
     ) {
-      if (rig.prevAction === 'carrying' || rig.prevWeaponType === 'bomb') {
+      if (
+        rig.prevAction === 'carrying' ||
+        rig.prevWeaponType === 'bomb' ||
+        rig.prevWeaponType === 'banana'
+      ) {
         rig.punchVariant = 'throw';
         rig.punchDuration = snapshot.actionTimer > 0.225 ? 0.24 : 0.22;
       } else if (!snapshot.weaponType && snapshot.actionTimer > 0.265) {
@@ -1818,17 +1919,38 @@ export class AnimalMeshFactory {
     }
 
     const isKo = snapshot.action === 'ko';
-    rig.awakeEyes.visible = !isKo;
-    rig.koEyes.visible = isKo;
+    const isFrozen = (snapshot.frozenTimer ?? 0) > 0;
+    const isShocked = (snapshot.shockedTimer ?? 0) > 0;
+    const isLedgeGrab = snapshot.action === 'ledge_grab' || Boolean(snapshot.ledgeGrabbing);
 
-    this.updateFacialExpressions(
-      rig,
-      time,
-      snapshot.action,
-      snapshot.emote,
-      snapshot.weaponType === 'bomb',
-      rig.candyChompTimer > 0
-    );
+    const shockEyeFlash = isShocked && Math.sin(time * 54) > 0.15;
+    rig.awakeEyes.visible = !isKo && !shockEyeFlash;
+    rig.koEyes.visible = isKo || shockEyeFlash;
+
+    if (!isFrozen) {
+      this.updateFacialExpressions(
+        rig,
+        time,
+        snapshot.action,
+        snapshot.emote,
+        snapshot.weaponType === 'bomb' || isShocked || isLedgeGrab,
+        rig.candyChompTimer > 0
+      );
+    }
+
+    rig.frozenCube.visible = isFrozen;
+    if (isFrozen) {
+      const thawShake = (snapshot.frozenTimer ?? 0) < 0.75 ? Math.sin(time * 42) * 0.025 : 0;
+      rig.frozenCube.rotation.y = thawShake;
+      rig.frozenCube.scale.setScalar(1 + Math.sin(time * 16) * 0.008);
+    }
+
+    rig.shockRing.visible = isShocked;
+    if (isShocked) {
+      rig.shockRing.rotation.y = time * 24;
+      rig.shockRing.rotation.z = Math.sin(time * 38) * 0.55;
+      rig.shockRing.scale.setScalar(0.94 + Math.abs(Math.sin(time * 44)) * 0.14);
+    }
 
     rig.dizzyRing.visible = isKo;
     if (isKo) {
@@ -1859,8 +1981,15 @@ export class AnimalMeshFactory {
     rig.crownMesh.visible = !rig.hasCustomModel && Boolean(options?.isLeader && snapshot.score > 0);
     rig.localRing.visible = Boolean(options?.isLocalPlayer && snapshot.alive);
 
+    rig.activeTeam = snapshot.alive && snapshot.team ? snapshot.team : null;
+    rig.teamRing.visible = rig.activeTeam !== null;
+    if (rig.activeTeam) {
+      const tMat = rig.teamRing.material as THREE.MeshBasicMaterial;
+      tMat.color.setHex(rig.activeTeam === 'red' ? 0xff4757 : 0x2e86ff);
+    }
+
     const horizSpeed = Math.hypot(snapshot.vx, snapshot.vz);
-    const isMoving = horizSpeed > 0.65;
+    const isMoving = horizSpeed > 0.65 && !isFrozen;
     if (isMoving && snapshot.grounded) {
       rig.walkPhase += dt * (5.5 + horizSpeed * 1.12);
     }
@@ -2122,6 +2251,93 @@ export class AnimalMeshFactory {
               mountRotX = THREE.MathUtils.lerp(0.18, -0.35, u);
               mountRotY = THREE.MathUtils.lerp(0.22, 0.28, u);
             }
+          } else if (weapon === 'freeze' || weapon === 'plunger') {
+            // 2-hand shoulder/hip forward aim with crisp upward recoil kick on fire!
+            const dur = 0.28;
+            const p = 1 - THREE.MathUtils.clamp(snapshot.actionTimer / dur, 0, 1);
+            lArmPosX = -0.18;
+            lArmPosZ = 0.18;
+            rArmPosX = 0.22;
+            rArmPosZ = 0.12;
+            mountPosX = -0.04;
+            mountRotY = 0.16;
+            mountRotZ = 0.12;
+            if (p < 0.24) {
+              const u = p / 0.24;
+              rArmX = THREE.MathUtils.lerp(-1.16, -1.56, u);
+              lArmX = THREE.MathUtils.lerp(-1.24, -1.62, u);
+              rArmZ = -0.22;
+              lArmZ = 0.56;
+              bodyRotY = -0.18;
+              headRotY = 0.16;
+              bodyRotX += THREE.MathUtils.lerp(0, -0.24, u);
+              bodyPosY = THREE.MathUtils.lerp(-0.06, -0.09, u);
+              mountRotX = THREE.MathUtils.lerp(1.16, 1.14, u);
+            } else {
+              const u = (p - 0.24) / 0.76;
+              rArmX = THREE.MathUtils.lerp(-1.56, -1.16, u);
+              lArmX = THREE.MathUtils.lerp(-1.62, -1.24, u);
+              rArmZ = -0.22;
+              lArmZ = 0.56;
+              bodyRotY = -0.18;
+              headRotY = 0.16;
+              bodyRotX += THREE.MathUtils.lerp(-0.24, 0, u);
+              bodyPosY = THREE.MathUtils.lerp(-0.09, -0.06, u);
+              mountRotX = THREE.MathUtils.lerp(1.14, 1.16, u);
+            }
+          } else if (weapon === 'taser') {
+            // 1-hand forward jab thrust with rapid electric wrist spark jolt!
+            const dur = 0.28;
+            const p = 1 - THREE.MathUtils.clamp(snapshot.actionTimer / dur, 0, 1);
+            const jolt = Math.sin(time * 76) * 0.18;
+            if (p < 0.24) {
+              const u = p / 0.24;
+              rArmX = THREE.MathUtils.lerp(-1.05, -0.72, u);
+              rArmZ = -0.12;
+              lArmX = -0.5;
+              lArmZ = -0.32;
+              bodyRotY = THREE.MathUtils.lerp(0, -0.28, u);
+              mountRotX = THREE.MathUtils.lerp(1.05, 0.72, u);
+            } else if (p < 0.72) {
+              const u = (p - 0.24) / 0.48;
+              rArmPosZ = THREE.MathUtils.lerp(0.02, 0.2, Math.sin(u * Math.PI));
+              rArmX = THREE.MathUtils.lerp(-0.72, -1.56, Math.min(1, u * 1.6)) + jolt * 0.35;
+              rArmZ = -0.1 + jolt * 0.45;
+              lArmX = 0.35;
+              lArmZ = -0.38;
+              bodyRotY = THREE.MathUtils.lerp(-0.28, 0.36, u);
+              bodyRotX += 0.28 * Math.sin(u * Math.PI);
+              mountRotX = 1.54 + jolt * 0.3;
+              mountRotZ = jolt;
+            } else {
+              const u = (p - 0.72) / 0.28;
+              rArmX = THREE.MathUtils.lerp(-1.56, -1.05, u);
+              rArmZ = -0.12;
+              lArmX = THREE.MathUtils.lerp(0.35, -0.35, u);
+              lArmZ = -0.28;
+              bodyRotY = THREE.MathUtils.lerp(0.36, 0, u);
+              mountRotX = THREE.MathUtils.lerp(1.54, 1.05, u);
+            }
+          } else if (weapon === 'banana') {
+            // Playful 1-hand cheeky banana toss sweep forward!
+            const dur = 0.28;
+            const p = 1 - THREE.MathUtils.clamp(snapshot.actionTimer / dur, 0, 1);
+            if (p < 0.3) {
+              const u = p / 0.3;
+              rArmX = THREE.MathUtils.lerp(-0.78, 0.32, u);
+              rArmZ = THREE.MathUtils.lerp(0.34, 0.42, u);
+              bodyRotY = THREE.MathUtils.lerp(0, -0.26, u);
+              mountRotX = 0.45;
+              mountRotZ = -0.25;
+            } else {
+              const u = (p - 0.3) / 0.7;
+              rArmX = THREE.MathUtils.lerp(0.32, -1.38, Math.sin(u * Math.PI * 0.75));
+              rArmZ = THREE.MathUtils.lerp(0.42, -0.14, u);
+              bodyRotY = THREE.MathUtils.lerp(-0.26, 0.22, u);
+              bodyRotX += 0.22 * Math.sin(u * Math.PI);
+              mountRotX = THREE.MathUtils.lerp(0.45, 1.12, u);
+              mountRotZ = THREE.MathUtils.lerp(-0.25, 0, u);
+            }
           } else if (rig.punchVariant === 'haymaker') {
             // 3-Hit Finisher: dramatic crouch wind-up -> spinning 360° uppercut haymaker -> follow-through
             if (progress < 0.26) {
@@ -2326,6 +2542,30 @@ export class AnimalMeshFactory {
           break;
         }
 
+        case 'ledge_grab': {
+          // Both paws stretched high overhead & forward gripping the arena ledge lip while legs kick frantically!
+          lArmPosX = -0.26;
+          lArmPosY = 0.26;
+          lArmPosZ = 0.16;
+          rArmPosX = 0.26;
+          rArmPosY = 0.26;
+          rArmPosZ = 0.16;
+          lArmScaleY = 1.65;
+          rArmScaleY = 1.65;
+          lArmX = -2.35;
+          rArmX = -2.35;
+          lArmZ = 0.12;
+          rArmZ = -0.12;
+          bodyPosY = -0.12 + Math.sin(time * 11) * 0.035;
+          bodyRotX = 0.22 + Math.sin(time * 9) * 0.06;
+          bodyRotZ = Math.sin(time * 8.5) * 0.08;
+          headRotX = -0.48;
+          lLegX = 0.16 + Math.sin(time * 22) * 0.72;
+          rLegX = 0.16 - Math.sin(time * 22) * 0.72;
+          tailY = Math.sin(time * 16) * 0.5;
+          break;
+        }
+
         case 'ko': {
           // Realistic mid-air velocity tumble + soft landing bounce
           if (!snapshot.grounded) {
@@ -2387,6 +2627,8 @@ export class AnimalMeshFactory {
       // Per-weapon distinct holding stances & mount offsets (non-KO, non-dropkick, non-headbutt)
       const canHoldPose =
         !isKo &&
+        !isLedgeGrab &&
+        !isFrozen &&
         snapshot.action !== 'dropkick' &&
         snapshot.action !== 'headbutt' &&
         snapshot.action !== 'carrying' &&
@@ -2461,6 +2703,38 @@ export class AnimalMeshFactory {
             lLegX = Math.sin(rig.walkPhase * 1.35) * 0.85;
             rLegX = -Math.sin(rig.walkPhase * 1.35) * 0.85;
           }
+        } else if (weapon === 'freeze' || weapon === 'plunger') {
+          // 2-hand shoulder/hip forward aim (cryo blaster & suction-plunger crossbow!)
+          const aimBob = isMoving ? swing * 0.08 : Math.sin(time * 3.2) * 0.025;
+          lArmPosX = -0.18;
+          lArmPosZ = 0.18;
+          rArmPosX = 0.22;
+          rArmPosZ = 0.12;
+          lArmX = -1.24 + aimBob;
+          lArmZ = 0.56;
+          rArmX = -1.16 + aimBob;
+          rArmZ = -0.22;
+          bodyRotY = -0.18;
+          headRotY = 0.16;
+          mountPosX = -0.04;
+          mountRotX = 1.16 - aimBob;
+          mountRotY = 0.16;
+          mountRotZ = 0.12;
+        } else if (weapon === 'taser') {
+          // 1-hand tactical forward stunner hold
+          const aimBob = isMoving ? swing * 0.16 : 0;
+          rArmX = -1.05 + aimBob;
+          rArmZ = -0.12;
+          lArmX = -0.35 - aimBob * 0.6;
+          lArmZ = -0.28;
+          mountRotX = 1.05 - aimBob * 0.5;
+          mountRotY = 0.08;
+        } else if (weapon === 'banana') {
+          // 1-hand playful cheeky hold tilted slightly outward
+          rArmX = -0.78 + (isMoving ? swing * 0.2 : 0);
+          rArmZ = 0.34;
+          mountRotX = 0.65;
+          mountRotZ = -0.28;
         }
       }
 
@@ -2476,6 +2750,8 @@ export class AnimalMeshFactory {
 
       if (
         !snapshot.grounded &&
+        !isLedgeGrab &&
+        !isFrozen &&
         snapshot.vy < -2.5 &&
         snapshot.action !== 'dropkick' &&
         snapshot.action !== 'headbutt' &&
@@ -2493,7 +2769,7 @@ export class AnimalMeshFactory {
       }
     }
 
-    if (snapshot.emote && snapshot.emoteTimer > 0 && !isKo && !isCarried) {
+    if (snapshot.emote && snapshot.emoteTimer > 0 && !isKo && !isCarried && !isFrozen && !isLedgeGrab) {
       if (snapshot.emote === 'wave') {
         rArmZ = 0.85 + Math.sin(time * 15) * 0.35;
         rArmX = -2.0;
@@ -2517,17 +2793,62 @@ export class AnimalMeshFactory {
       }
     }
 
+    // Electric shock high-frequency shiver override
+    if (isShocked && !isFrozen) {
+      bodyPosY += Math.sin(time * 64) * 0.045;
+      bodyRotZ += Math.cos(time * 58) * 0.18;
+      bodyRotX += Math.sin(time * 52) * 0.1;
+      headRotZ += Math.sin(time * 70) * 0.24;
+      headRotX += Math.cos(time * 60) * 0.12;
+      lArmZ = -1.12 + Math.sin(time * 66) * 0.22;
+      rArmZ = 1.12 - Math.sin(time * 66) * 0.22;
+      lArmX = -0.75 + Math.cos(time * 62) * 0.2;
+      rArmX = -0.75 - Math.cos(time * 62) * 0.2;
+    }
+
+    // Stiff statue-locked limbs while frozen inside the 3D ice cube!
+    if (isFrozen) {
+      bodyPosY = -0.06;
+      bodyRotX = 0;
+      bodyRotY = 0;
+      bodyRotZ = 0;
+      headRotX = -0.06;
+      headRotY = 0;
+      headRotZ = 0;
+      lArmPosX = -0.355;
+      lArmPosY = 0.12;
+      lArmPosZ = 0.02;
+      rArmPosX = 0.355;
+      rArmPosY = 0.12;
+      rArmPosZ = 0.02;
+      lArmScaleY = 1;
+      rArmScaleY = 1;
+      lArmX = -0.38;
+      rArmX = -0.38;
+      lArmZ = -0.64;
+      rArmZ = 0.64;
+      lLegX = -0.14;
+      rLegX = 0.14;
+      tailY = 0;
+    }
+
     rig.bodyPivot.visible = true;
 
-    const flutterSpeed = 4.5 + horizSpeed * 1.4;
-    const flutterAmp = Math.min(0.65, 0.08 + horizSpeed * 0.065 + (snapshot.grounded ? 0 : 0.16));
+    const flutterSpeed = isFrozen ? 0 : 4.5 + horizSpeed * 1.4;
+    const flutterAmp = isFrozen
+      ? 0.04
+      : Math.min(0.65, 0.08 + horizSpeed * 0.065 + (snapshot.grounded ? 0 : 0.16));
     const targetScarfX = 0.18 + flutterAmp * 0.75 + Math.sin(time * flutterSpeed) * flutterAmp * 0.45;
     const targetScarfZ = Math.cos(time * flutterSpeed * 0.85) * flutterAmp * 0.4;
     const targetCapeX = 0.14 + flutterAmp * 0.95 + Math.sin(time * (flutterSpeed + 1.5)) * flutterAmp * 0.35;
     const targetCapeZ = Math.sin(time * flutterSpeed * 0.7) * flutterAmp * 0.22;
 
     const isStrike =
-      snapshot.action === 'punch' || snapshot.action === 'headbutt' || snapshot.action === 'dropkick';
+      snapshot.action === 'punch' ||
+      snapshot.action === 'headbutt' ||
+      snapshot.action === 'dropkick' ||
+      isShocked ||
+      isFrozen;
     const dampSpeed = isStrike ? 26 : 14;
 
     this.applyDampedJoints(
@@ -2583,7 +2904,7 @@ export class AnimalMeshFactory {
     rig.prevActionTimer = snapshot.actionTimer;
     rig.prevWeaponType = snapshot.weaponType;
 
-    if (rig.earLeftPivot && rig.earRightPivot) {
+    if (rig.earLeftPivot && rig.earRightPivot && !isFrozen) {
       const bounce = rig.earAngle + (isMoving ? Math.sin(rig.walkPhase * 2) * 0.09 : 0);
       rig.earLeftPivot.rotation.x = rig.baseEarRotX + bounce;
       rig.earRightPivot.rotation.x = rig.baseEarRotX + bounce;
@@ -2603,10 +2924,19 @@ export class AnimalMeshFactory {
         ? 1 - Math.max(0, Math.min(1, snapshot.koTimer / Math.max(0.1, snapshot.maxKoTimer)))
         : Math.max(0, Math.min(1, snapshot.stamina / Math.max(1, snapshot.maxStamina)));
       const quantized = Math.round(barRatio * 24);
-      const hudKey = `${snapshot.name}|${snapshot.color}|${isKo ? 1 : 0}|${quantized}`;
+      const hudKey = `${snapshot.name}|${snapshot.color}|${rig.activeTeam ?? ''}|${isKo ? 1 : 0}|${isFrozen ? 1 : 0}|${quantized}`;
       if (hudKey !== rig.lastHudKey) {
         rig.lastHudKey = hudKey;
-        this.redrawHudSprite(rig, snapshot.name, snapshot.color, barRatio, snapshot.hp, isKo);
+        this.redrawHudSprite(
+          rig,
+          snapshot.name,
+          snapshot.color,
+          barRatio,
+          snapshot.hp,
+          isKo,
+          rig.activeTeam,
+          isFrozen
+        );
       }
     }
   }
@@ -2615,8 +2945,12 @@ export class AnimalMeshFactory {
     rig.dizzyRing.visible = false;
     rig.powerAura.visible = false;
     rig.crownMesh.visible = false;
+    rig.frozenCube.visible = false;
+    rig.shockRing.visible = false;
     rig.contactShadow.visible = false;
     rig.localRing.visible = false;
+    rig.teamRing.visible = false;
+    rig.activeTeam = null;
     rig.nameSprite.visible = false;
     rig.awakeEyes.visible = true;
     rig.koEyes.visible = false;
@@ -2739,8 +3073,12 @@ export class AnimalMeshFactory {
   public updatePodiumPose(rig: AnimalRig, dt: number, time: number, rank: number): void {
     rig.dizzyRing.visible = false;
     rig.powerAura.visible = false;
+    rig.frozenCube.visible = false;
+    rig.shockRing.visible = false;
     rig.contactShadow.visible = false;
     rig.localRing.visible = false;
+    rig.teamRing.visible = false;
+    rig.activeTeam = null;
     rig.nameSprite.visible = false;
     rig.awakeEyes.visible = true;
     rig.koEyes.visible = false;
@@ -2984,6 +3322,12 @@ export class AnimalMeshFactory {
         group.position.set(0, 0, -0.02);
       } else if (weaponType === 'bomb') {
         group.position.set(0, 0, -0.08);
+      } else if (weaponType === 'freeze' || weaponType === 'taser') {
+        group.position.set(0, 0.02, 0.02);
+      } else if (weaponType === 'plunger') {
+        group.position.set(0, 0.02, 0.03);
+      } else if (weaponType === 'banana') {
+        group.position.set(0, 0.02, 0.06);
       }
       cached = group;
       rig.weaponCache.set(weaponType, cached);
@@ -5067,6 +5411,129 @@ export class AnimalMeshFactory {
     return group;
   }
 
+  private buildFrozenCube(): THREE.Group {
+    const group = new THREE.Group();
+    group.position.set(0, 0.21, 0.02);
+
+    const iceMat = new THREE.MeshPhysicalMaterial({
+      color: 0x9cf0ff,
+      opacity: 0.56,
+      transparent: true,
+      roughness: 0.1,
+      metalness: 0.05,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.06,
+      emissive: new THREE.Color(0x168aad),
+      emissiveIntensity: 0.35,
+      depthWrite: false,
+    });
+
+    // Beveled translucent cyan-ice block
+    const hw = 0.44;
+    const hd = 0.43;
+    const cr = 0.09;
+    const shape = new THREE.Shape();
+    shape.moveTo(-hw + cr, -hd);
+    shape.lineTo(hw - cr, -hd);
+    shape.quadraticCurveTo(hw, -hd, hw, -hd + cr);
+    shape.lineTo(hw, hd - cr);
+    shape.quadraticCurveTo(hw, hd, hw - cr, hd);
+    shape.lineTo(-hw + cr, hd);
+    shape.quadraticCurveTo(-hw, hd, -hw, hd - cr);
+    shape.lineTo(-hw, -hd + cr);
+    shape.quadraticCurveTo(-hw, -hd, -hw + cr, -hd);
+
+    const blockGeo = new THREE.ExtrudeGeometry(shape, {
+      depth: 1.14,
+      bevelEnabled: true,
+      bevelThickness: 0.055,
+      bevelSize: 0.055,
+      bevelSegments: 3,
+    });
+    blockGeo.rotateX(-Math.PI / 2);
+    blockGeo.translate(0, -0.57, 0);
+
+    const iceMesh = new THREE.Mesh(blockGeo, iceMat);
+    iceMesh.renderOrder = 14;
+    group.add(iceMesh);
+
+    // Subtle frosted inner ice-shard fracture & edge lines
+    const edgeMat = new THREE.LineBasicMaterial({
+      color: 0xe8fdff,
+      transparent: true,
+      opacity: 0.68,
+    });
+    const innerBoxGeo = new THREE.BoxGeometry(0.9, 1.16, 0.88);
+    const edgeLines = new THREE.LineSegments(new THREE.EdgesGeometry(innerBoxGeo), edgeMat);
+    innerBoxGeo.dispose();
+    edgeLines.renderOrder = 15;
+    group.add(edgeLines);
+
+    // Diagonal internal frost fracture lines + top crystal shards
+    const shardPts = new Float32Array([
+      -0.42, -0.52, 0.43, 0.38, 0.54, 0.43,
+      -0.36, 0.48, -0.43, 0.41, -0.48, -0.43,
+      0.44, -0.35, -0.38, 0.44, 0.46, 0.36,
+      -0.44, 0.38, -0.35, -0.44, -0.44, 0.38,
+    ]);
+    const shardLineGeo = new THREE.BufferGeometry();
+    shardLineGeo.setAttribute('position', new THREE.BufferAttribute(shardPts, 3));
+    const shardLines = new THREE.LineSegments(shardLineGeo, edgeMat);
+    shardLines.renderOrder = 15;
+    group.add(shardLines);
+
+    for (const [sx, sz, rotZ] of [
+      [-0.36, 0.32, 0.35],
+      [0.38, -0.3, -0.38],
+      [-0.3, -0.35, 0.28],
+    ]) {
+      const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.11, 0), iceMat);
+      crystal.scale.set(0.65, 1.45, 0.65);
+      crystal.position.set(sx, 0.56, sz);
+      crystal.rotation.z = rotZ;
+      crystal.renderOrder = 14;
+      group.add(crystal);
+    }
+
+    return group;
+  }
+
+  private buildShockRing(): THREE.Group {
+    const group = new THREE.Group();
+    group.position.set(0, 0.14, 0);
+
+    const colors = [0xfff04d, 0x38e8ff];
+    for (let r = 0; r < 2; r++) {
+      const segs = 18;
+      const pts: number[] = [];
+      const radius = 0.56 + r * 0.06;
+      for (let i = 0; i < segs; i++) {
+        const a0 = (i / segs) * Math.PI * 2;
+        const a1 = ((i + 1) / segs) * Math.PI * 2;
+        const j0 = (i % 2 === 0 ? 1 : -1) * 0.08;
+        const j1 = ((i + 1) % 2 === 0 ? 1 : -1) * 0.08;
+        const r0 = radius + (i % 3 === 0 ? 0.06 : -0.04);
+        const r1 = radius + ((i + 1) % 3 === 0 ? 0.06 : -0.04);
+        pts.push(
+          Math.cos(a0) * r0,
+          j0,
+          Math.sin(a0) * r0,
+          Math.cos(a1) * r1,
+          j1,
+          Math.sin(a1) * r1
+        );
+      }
+      const boltGeo = new THREE.BufferGeometry();
+      boltGeo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+      const boltMat = new THREE.LineBasicMaterial({ color: colors[r] });
+      const ring = new THREE.LineSegments(boltGeo, boltMat);
+      ring.rotation.x = r === 0 ? 0.32 : -0.38;
+      ring.renderOrder = 16;
+      group.add(ring);
+    }
+    return group;
+  }
+
   private buildPowerAura(): THREE.Group {
     const group = new THREE.Group();
     const ringMat = new THREE.MeshBasicMaterial({
@@ -5095,23 +5562,30 @@ export class AnimalMeshFactory {
     color: string,
     barRatio: number,
     _hp: number,
-    isKo: boolean
+    isKo: boolean,
+    team?: TeamId | null,
+    isFrozen = false
   ): void {
     const ctx = rig.nameCtx;
     const w = rig.nameCanvas.width;
     const h = rig.nameCanvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    ctx.fillStyle = 'rgba(18, 22, 34, 0.72)';
+    ctx.fillStyle = 'rgba(18, 22, 34, 0.74)';
     this.roundRect(ctx, 18, 8, w - 36, 54, 22);
     ctx.fill();
 
-    ctx.strokeStyle = isKo ? '#ffca3a' : 'rgba(255, 255, 255, 0.25)';
-    ctx.lineWidth = 3;
+    const teamHex = team === 'red' ? '#ff4757' : team === 'blue' ? '#2e86ff' : null;
+    ctx.strokeStyle = isKo
+      ? '#ffca3a'
+      : isFrozen
+      ? '#72efdd'
+      : teamHex ?? 'rgba(255, 255, 255, 0.25)';
+    ctx.lineWidth = teamHex || isKo || isFrozen ? 3.5 : 3;
     this.roundRect(ctx, 18, 8, w - 36, 54, 22);
     ctx.stroke();
 
-    ctx.fillStyle = color;
+    ctx.fillStyle = teamHex ?? color;
     ctx.beginPath();
     ctx.arc(42, 29, 9, 0, Math.PI * 2);
     ctx.fill();
@@ -5120,10 +5594,10 @@ export class AnimalMeshFactory {
     ctx.stroke();
 
     ctx.font = 'bold 22px Nunito, system-ui, sans-serif';
-    ctx.fillStyle = isKo ? '#ffd166' : '#ffffff';
+    ctx.fillStyle = isKo ? '#ffd166' : isFrozen ? '#aef7ff' : '#ffffff';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    const label = isKo ? `💫 ${name}` : name;
+    const label = isKo ? `💫 ${name}` : isFrozen ? `❄️ ${name}` : name;
     ctx.fillText(label, 59, 30, w - 88);
 
     const barX = 34;

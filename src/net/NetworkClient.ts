@@ -1,15 +1,18 @@
 import type {
   AccessoryId,
+  AccessoryLoadout,
   AnimalId,
   ClientMessage,
   GameEvent,
   GameSnapshot,
   LanInfo,
+  LobbyChatMessage,
   LobbySettings,
   LobbyState,
   PlayerInput,
   RosterEntry,
   ServerMessage,
+  TeamId,
   TransportMode,
 } from '../../shared/types';
 import type { IGameSession } from './LocalGameClient';
@@ -21,6 +24,7 @@ export interface NetworkCallbacks {
   onOpen?: () => void;
   onRoomJoined?: (payload: { roomCode: string; playerId: string; lobby: LobbyState }) => void;
   onLobbyState?: (lobby: LobbyState) => void;
+  onLobbyChat?: (message: LobbyChatMessage) => void;
   onP2PStart?: (payload: { roster: RosterEntry[]; settings: LobbySettings }) => void;
   onSnapshot?: (snapshot: GameSnapshot) => void;
   onPeerInput?: (peerId: string, input: PlayerInput) => void;
@@ -193,16 +197,22 @@ export class NetworkClient implements IGameSession {
     };
   }
 
-  createRoom(name: string, animal: AnimalId, accessory?: AccessoryId): void {
+  createRoom(
+    name: string,
+    animal: AnimalId,
+    accessory?: AccessoryId,
+    loadout?: AccessoryLoadout
+  ): void {
     this.connect();
-    this.send({ type: 'create_room', name, animal, accessory });
+    this.send({ type: 'create_room', name, animal, accessory, loadout });
   }
 
   joinRoom(
     roomCode: string,
     name: string,
     animal: AnimalId,
-    accessory?: AccessoryId
+    accessory?: AccessoryId,
+    loadout?: AccessoryLoadout
   ): void {
     this.connect();
     this.send({
@@ -211,6 +221,7 @@ export class NetworkClient implements IGameSession {
       name,
       animal,
       accessory,
+      loadout,
     });
   }
 
@@ -220,6 +231,18 @@ export class NetworkClient implements IGameSession {
 
   selectAccessory(accessory: AccessoryId): void {
     this.send({ type: 'select_accessory', accessory });
+  }
+
+  selectLoadout(loadout: AccessoryLoadout): void {
+    this.send({ type: 'select_loadout', loadout });
+  }
+
+  selectTeam(team: TeamId): void {
+    this.send({ type: 'select_team', team });
+  }
+
+  sendLobbyChat(stickerId: string): void {
+    this.send({ type: 'lobby_chat', stickerId });
   }
 
   updateSettings(settings: Partial<LobbySettings>): void {
@@ -541,6 +564,9 @@ export class NetworkClient implements IGameSession {
         if (this.localPlayerId && msg.lobby.phase === 'lobby') {
           this.p2p.syncLobby(msg.lobby, this.localPlayerId);
         }
+        break;
+      case 'lobby_chat':
+        this.callbacks.onLobbyChat?.(msg.message);
         break;
       case 'rtc_signal':
         void this.p2p.handleSignal(msg.fromId, msg.signal);

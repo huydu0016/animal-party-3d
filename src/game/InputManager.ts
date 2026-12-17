@@ -1,6 +1,6 @@
 import type { EmoteType, PlayerInput } from '../../shared/types';
 
-type ActionKey = 'jump' | 'punch' | 'grab' | 'dropkick' | 'headbutt';
+export type ActionKey = 'jump' | 'punch' | 'grab' | 'dropkick' | 'headbutt';
 
 const MIN_PULSE_MS = 34;
 
@@ -29,6 +29,16 @@ export class InputManager {
   };
 
   private pendingEmote: EmoteType | null = null;
+  private touchMoveX = 0;
+  private touchMoveZ = 0;
+  private touchSprint = false;
+  private readonly touchActions: Record<ActionKey, boolean> = {
+    jump: false,
+    punch: false,
+    grab: false,
+    dropkick: false,
+    headbutt: false,
+  };
   private prevGamepadActions: Record<ActionKey, boolean> = {
     jump: false,
     punch: false,
@@ -130,6 +140,29 @@ export class InputManager {
     this.pendingEmote = emote;
   }
 
+  setTouchMove(x: number, z: number, sprint = false): void {
+    if (!this.inMatch) {
+      this.touchMoveX = 0;
+      this.touchMoveZ = 0;
+      this.touchSprint = false;
+      return;
+    }
+    this.touchMoveX = Number.isFinite(x) ? Math.max(-1, Math.min(1, x)) : 0;
+    this.touchMoveZ = Number.isFinite(z) ? Math.max(-1, Math.min(1, z)) : 0;
+    this.touchSprint = Boolean(sprint);
+  }
+
+  setTouchAction(action: ActionKey, pressed: boolean): void {
+    if (!this.inMatch) {
+      this.touchActions[action] = false;
+      return;
+    }
+    if (pressed && !this.touchActions[action]) {
+      this.latchAction(action);
+    }
+    this.touchActions[action] = Boolean(pressed);
+  }
+
   getInput(): PlayerInput {
     const now = performance.now();
 
@@ -144,9 +177,9 @@ export class InputManager {
     let sprint = this.heldKeys.has('ShiftLeft') || this.heldKeys.has('ShiftRight');
     const gp = this.pollGamepad();
 
-    moveX += gp.moveX;
-    moveZ += gp.moveZ;
-    sprint = sprint || gp.sprint;
+    moveX += gp.moveX + this.touchMoveX;
+    moveZ += gp.moveZ + this.touchMoveZ;
+    sprint = sprint || gp.sprint || this.touchSprint;
 
     const mag = Math.hypot(moveX, moveZ);
     if (mag > 1) {
@@ -157,25 +190,35 @@ export class InputManager {
       moveZ = 0;
     }
 
-    const jump = this.consumeAction('jump', this.heldKeys.has('Space') || gp.jump, now);
+    const jump = this.consumeAction(
+      'jump',
+      this.heldKeys.has('Space') || gp.jump || this.touchActions.jump,
+      now
+    );
     const punch = this.consumeAction(
       'punch',
-      this.heldKeys.has('KeyJ') || this.mouseButtons.has(0) || gp.punch,
+      this.heldKeys.has('KeyJ') || this.mouseButtons.has(0) || gp.punch || this.touchActions.punch,
       now
     );
     const grab = this.consumeAction(
       'grab',
-      this.heldKeys.has('KeyK') || this.mouseButtons.has(2) || gp.grab,
+      this.heldKeys.has('KeyK') || this.mouseButtons.has(2) || gp.grab || this.touchActions.grab,
       now
     );
     const dropkick = this.consumeAction(
       'dropkick',
-      this.heldKeys.has('KeyL') || this.heldKeys.has('KeyQ') || gp.dropkick,
+      this.heldKeys.has('KeyL') ||
+        this.heldKeys.has('KeyQ') ||
+        gp.dropkick ||
+        this.touchActions.dropkick,
       now
     );
     const headbutt = this.consumeAction(
       'headbutt',
-      this.heldKeys.has('KeyF') || this.heldKeys.has('KeyE') || gp.headbutt,
+      this.heldKeys.has('KeyF') ||
+        this.heldKeys.has('KeyE') ||
+        gp.headbutt ||
+        this.touchActions.headbutt,
       now
     );
 
@@ -212,10 +255,14 @@ export class InputManager {
     this.heldKeys.clear();
     this.mouseButtons.clear();
     this.pendingEmote = null;
+    this.touchMoveX = 0;
+    this.touchMoveZ = 0;
+    this.touchSprint = false;
     (Object.keys(this.pendingEdge) as ActionKey[]).forEach((k) => {
       this.pendingEdge[k] = false;
       this.pulseUntil[k] = 0;
       this.prevGamepadActions[k] = false;
+      this.touchActions[k] = false;
     });
   }
 

@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
-import { ANIMAL_IDS, DEFAULT_INPUT, MAP_IDS, PHYSICS } from '../shared/constants';
+import { ANIMAL_IDS, DEFAULT_INPUT, MAP_IDS, PHYSICS, WEAPON_TYPES } from '../shared/constants';
 import { GameSimulation } from '../shared/simulation/GameSimulation';
 import type {
   ClientMessage,
@@ -29,6 +29,27 @@ function assertFiniteSnapshot(snap: GameSnapshot, context: string): void {
     const nums = [w.x, w.y, w.z, w.vx, w.vy, w.vz, w.rotY, w.fuseTimer];
     for (const n of nums) {
       assert.ok(Number.isFinite(n), `${context}: Non-finite value on weapon ${w.id} (${w.type})`);
+    }
+  }
+  if (snap.projectiles) {
+    for (const p of snap.projectiles) {
+      for (const n of [p.x, p.y, p.z, p.vx, p.vy, p.vz, p.rotY]) {
+        assert.ok(Number.isFinite(n), `${context}: Non-finite value on projectile ${p.id}`);
+      }
+    }
+  }
+  if (snap.ball) {
+    for (const n of [
+      snap.ball.x,
+      snap.ball.y,
+      snap.ball.z,
+      snap.ball.vx,
+      snap.ball.vy,
+      snap.ball.vz,
+      snap.ball.spinX,
+      snap.ball.spinZ,
+    ]) {
+      assert.ok(Number.isFinite(n), `${context}: Non-finite value on ball`);
     }
   }
 }
@@ -228,10 +249,10 @@ function verifyScriptedCombatAndWeapons(): void {
   // 1b. Deterministic weapon pickup + bomb fuse + detonation test
   const origRandom = Math.random;
   try {
-    // Returning 0.45 guarantees:
-    // - WEAPON_TYPES[Math.floor(0.45 * 5)] === 'bomb'
-    // - submarine getSafeDropPoint: zone=0.45 (main deck), side=-1 (left deck near p1), x=-4.53, z=-0.26, y=0
-    Math.random = () => 0.45;
+    // Returning 0.25 guarantees:
+    // - WEAPON_TYPES[Math.floor(0.25 * 9)] === 'bomb'
+    // - submarine getSafeDropPoint: zone=0.25 (main deck), side=-1 (left deck near p1)
+    Math.random = () => 0.25;
 
     const bombSim = new GameSimulation({
       map: 'submarine',
@@ -263,11 +284,11 @@ function verifyScriptedCombatAndWeapons(): void {
       } else if (p1.weaponType === 'bomb' && !threwBomb) {
         pickedUpBomb = true;
         aimTicks++;
-        // Aim toward center tower / opposite deck (2.0, 0.0) so thrown bomb stays on deck
-        const dx = 2.0 - p1.x;
+        // Aim toward center conning tower face (0, 0) and throw mid-fuse so bomb explodes over deck
+        const dx = 0.0 - p1.x;
         const dz = 0.0 - p1.z;
         const d = Math.hypot(dx, dz) || 1;
-        const shouldThrow = aimTicks >= 20;
+        const shouldThrow = aimTicks >= 130;
         input = makeInput({ moveX: dx / d, moveZ: dz / d, punch: shouldThrow });
         if (shouldThrow) threwBomb = true;
       }
@@ -391,6 +412,7 @@ function verifyMapSimulation(mapId: MapId): void {
       if (mapId === 'train' && sawTrainSway && sawTrainTunnel) break;
       if (mapId === 'volcano' && sawVolcanoGeyser && sawVolcanoLavaRise) break;
     }
+    if (tick >= 600 && mapId === 'stadium') break;
   }
 
   if (mapId === 'submarine' && !sawWaterRise) {
@@ -501,12 +523,17 @@ function verifyMapSimulation(mapId: MapId): void {
   } else if (mapId === 'volcano') {
     assert.ok(sawVolcanoGeyser, 'volcano: geysers should erupt');
     assert.ok(sawVolcanoLavaRise, 'volcano: lavaLevel should rise');
+  } else if (mapId === 'stadium') {
+    const lastSnap = sim.getSnapshot();
+    assert.equal(lastSnap.hazard.map, 'stadium', 'stadium: hazard map must be stadium');
   }
-  assert.ok(sawElimination, `${mapId}: expected at least one elimination`);
+  if (mapId !== 'stadium') {
+    assert.ok(sawElimination, `${mapId}: expected at least one elimination`);
+  }
 
   sim.dispose();
   console.log(
-    `   ✓ ${mapId}: zero NaNs, weapons spawned, events=${[...eventsSeen].join(',')}, hazards & eliminations verified.`
+    `   ✓ ${mapId}: zero NaNs, weapons spawned, events=${[...eventsSeen].join(',')}, hazards verified.`
   );
 }
 
@@ -618,6 +645,344 @@ function verifyBotDifficultiesAndModes(): void {
 
   console.log(
     `   ✓ chill/normal/chaos difficulties, setBotDifficulty(), weapons mode (maxUnheld=${maxUnheld}), duel 1v1, and all 12 animals verified.`
+  );
+}
+
+function verifyNewModesAndMechanics(): void {
+  console.log('2c) Testing soccer/stadium, teams, koth, 4 new weapons, ledge_grab, and spectator tomato...');
+
+  // 1) Soccer mode on stadium: ball physics + goal scoring + slowMo + goalFlash
+  const soccerSim = new GameSimulation({
+    map: 'random',
+    gameMode: 'soccer',
+    targetScore: 2,
+    roster: [
+      { id: 'red_1', name: 'RedStriker', animal: 'corgi', isBot: false, color: '#ff595e', team: 'red' },
+      { id: 'blue_1', name: 'BlueKeeper', animal: 'duck', isBot: false, color: '#1982c4', team: 'blue' },
+    ],
+  });
+  let sawBallMove = false;
+  let sawGoalEvent = false;
+  let sawSlowMo = false;
+
+  for (let tick = 0; tick < 900; tick++) {
+    const snapBefore = soccerSim.getSnapshot();
+    assert.equal(snapBefore.map, 'stadium', 'Soccer mode must force stadium map');
+    const ball = snapBefore.ball;
+    assert.ok(ball, 'Soccer snapshot must include ball');
+    const p1 = snapBefore.fighters.find((f) => f.id === 'red_1')!;
+    const p2 = snapBefore.fighters.find((f) => f.id === 'blue_1')!;
+
+    // Position red_1 slightly west of ball to drive it East into +X goal (x > 12.15 => Red scores)
+    const approachX = ball.x - 1.15;
+    const approachZ = ball.z;
+    const dx = approachX - p1.x;
+    const dz = approachZ - p1.z;
+    const d = Math.hypot(dx, dz);
+    const aligned = p1.x < ball.x && Math.abs(p1.z - ball.z) < 0.9;
+    const driveX = aligned ? ball.x + 1.0 - p1.x : dx;
+    const driveZ = aligned ? ball.z - p1.z : dz;
+    const driveLen = Math.hypot(driveX, driveZ) || 1;
+    const closeToBall = Math.hypot(ball.x - p1.x, ball.z - p1.z) < 2.25 && aligned;
+
+    soccerSim.setInput(
+      'red_1',
+      makeInput({
+        moveX: driveX / driveLen,
+        moveZ: driveZ / driveLen,
+        sprint: d > 1.2,
+        punch: closeToBall && tick % 18 === 2,
+      }),
+    );
+    // Keep blue_1 parked out near north-west corner so path to goal stays open
+    const kDx = -8 - p2.x;
+    const kDz = 5.8 - p2.z;
+    const kDist = Math.hypot(kDx, kDz) || 1;
+    soccerSim.setInput(
+      'blue_1',
+      makeInput({ moveX: kDist > 0.5 ? kDx / kDist : 0, moveZ: kDist > 0.5 ? kDz / kDist : 0 }),
+    );
+
+    soccerSim.step(PHYSICS.FIXED_DT);
+    const snap = soccerSim.flushSnapshot();
+    assertFiniteSnapshot(snap, `soccer@${tick}`);
+
+    if (snap.ball && (Math.abs(snap.ball.vx) > 0.5 || Math.abs(snap.ball.x) > 0.5)) {
+      sawBallMove = true;
+    }
+    if ((snap.slowMoTimer ?? 0) > 0.1) sawSlowMo = true;
+    if (snap.events.some((e) => e.type === 'goal')) {
+      sawGoalEvent = true;
+      assert.ok((snap.teamScores?.red ?? 0) >= 1, 'Expected Red team score >= 1 after East goal');
+      assert.equal(snap.hazard.map, 'stadium');
+      if (snap.hazard.map === 'stadium') {
+        assert.equal(snap.hazard.lastGoalTeam, 'red');
+        assert.ok(snap.hazard.goalFlashTimer > 0);
+      }
+      break;
+    }
+  }
+  soccerSim.dispose();
+  assert.ok(sawBallMove, 'Soccer ball must roll/bounce when kicked');
+  assert.ok(sawGoalEvent, 'Soccer goal event must trigger when ball enters East goal');
+  assert.ok(sawSlowMo, 'Goal should trigger slowMoTimer');
+
+  // 2) Teams mode: zero friendly-fire damage or grab between teammates
+  const teamSim = new GameSimulation({
+    map: 'submarine',
+    gameMode: 'teams',
+    targetScore: 3,
+    roster: [
+      { id: 'r1', name: 'Red1', animal: 'corgi', isBot: false, color: '#ff595e', team: 'red' },
+      { id: 'r2', name: 'Red2', animal: 'cat', isBot: false, color: '#ffca3a', team: 'red' },
+      { id: 'b1', name: 'Blue1', animal: 'duck', isBot: false, color: '#1982c4', team: 'blue' },
+    ],
+  });
+  for (let tick = 0; tick < 240; tick++) {
+    const snap = teamSim.getSnapshot();
+    const r1 = snap.fighters.find((f) => f.id === 'r1')!;
+    const r2 = snap.fighters.find((f) => f.id === 'r2')!;
+    const dx = r2.x - r1.x;
+    const dz = r2.z - r1.z;
+    const dist = Math.hypot(dx, dz) || 1;
+    teamSim.setInput(
+      'r1',
+      makeInput({
+        moveX: dist > 1.0 ? dx / dist : dx / dist,
+        moveZ: dist > 1.0 ? dz / dist : dz / dist,
+        punch: tick % 24 === 5,
+        headbutt: tick === 120,
+        grab: tick > 150 && tick < 180,
+      }),
+    );
+    teamSim.setInput('r2', makeInput());
+    teamSim.setInput('b1', makeInput());
+    teamSim.step(PHYSICS.FIXED_DT);
+    const out = teamSim.flushSnapshot();
+    assertFiniteSnapshot(out, `teams-ff@${tick}`);
+    const r2Out = out.fighters.find((f) => f.id === 'r2')!;
+    assert.equal(r2Out.hp, 100, 'Teammate must take zero friendly-fire damage');
+    assert.equal(r2Out.grabbedById, null, 'Teammate must not be grabbable by teammate');
+  }
+  teamSim.dispose();
+
+  // 3) KOTH mode: zone capture progress > 0 when occupying center
+  const kothSim = new GameSimulation({
+    map: 'iceberg',
+    gameMode: 'koth',
+    targetScore: 2,
+    roster: makeRoster(2, 0),
+  });
+  let maxKothProgress = 0;
+  for (let tick = 0; tick < 240; tick++) {
+    const snapBefore = kothSim.getSnapshot();
+    const p1 = snapBefore.fighters.find((f) => f.id === 'human_1')!;
+    const p2 = snapBefore.fighters.find((f) => f.id === 'human_2')!;
+    const dx = 0 - p1.x;
+    const dz = 0 - p1.z;
+    const dist = Math.hypot(dx, dz) || 1;
+    kothSim.setInput(
+      'human_1',
+      makeInput({ moveX: dist > 0.35 ? dx / dist : 0, moveZ: dist > 0.35 ? dz / dist : 0, sprint: dist > 1 }),
+    );
+    // Move p2 outward toward East tile edge so center stays uncontested
+    const d2x = 6.5 - p2.x;
+    const d2z = 0 - p2.z;
+    const d2 = Math.hypot(d2x, d2z) || 1;
+    kothSim.setInput('human_2', makeInput({ moveX: d2 > 0.5 ? d2x / d2 : 0, moveZ: 0 }));
+    kothSim.step(PHYSICS.FIXED_DT);
+    const snap = kothSim.flushSnapshot();
+    assertFiniteSnapshot(snap, `koth@${tick}`);
+    assert.ok(snap.koth, 'KOTH snapshot must include koth state');
+    maxKothProgress = Math.max(maxKothProgress, snap.koth.progressByKey['human_1'] ?? 0);
+  }
+  kothSim.dispose();
+  assert.ok(maxKothProgress > 15, `Expected KOTH capture progress > 15%, got ${maxKothProgress}`);
+
+  // 4) All 4 new weapons ('freeze', 'taser', 'plunger', 'banana') spawn & activate
+  const origRandom = Math.random;
+  try {
+    const targetWeapons = ['freeze', 'taser', 'plunger', 'banana'] as const;
+    for (const wType of targetWeapons) {
+      const idx = WEAPON_TYPES.indexOf(wType);
+      assert.ok(idx >= 0, `Missing ${wType} in WEAPON_TYPES`);
+      const fixedR = (idx + 0.35) / WEAPON_TYPES.length;
+      Math.random = () => fixedR;
+
+      const wSim = new GameSimulation({
+        map: 'stadium',
+        soloMode: 'weapons',
+        targetScore: 3,
+        roster: makeRoster(2, 0),
+      });
+
+      const seenEvents = new Set<GameEventType>();
+      let armedTrap = false;
+      let triggeredEffect = false;
+
+      for (let tick = 0; tick < 600; tick++) {
+        const snap = wSim.getSnapshot();
+        const p1 = snap.fighters.find((f) => f.id === 'human_1')!;
+        const p2 = snap.fighters.find((f) => f.id === 'human_2')!;
+        const dropped = snap.weapons.find((w) => w.type === wType && !w.holderId && !w.dropping);
+        const trap = snap.projectiles?.find((p) => p.kind === 'banana_trap');
+
+        let in1 = makeInput();
+        let in2 = makeInput();
+
+        // Keep p2 near (2.2, 0) unless walking onto an armed banana trap
+        if (wType === 'banana' && trap && trap.armed) {
+          armedTrap = true;
+          const tdx = trap.x - p2.x;
+          const tdz = trap.z - p2.z;
+          const td = Math.hypot(tdx, tdz) || 1;
+          in2 = makeInput({ moveX: tdx / td, moveZ: tdz / td });
+        } else {
+          const bdx = 2.0 - p2.x;
+          const bdz = 0 - p2.z;
+          const bd = Math.hypot(bdx, bdz);
+          if (bd > 0.3) in2 = makeInput({ moveX: bdx / bd, moveZ: bdz / bd });
+        }
+
+        if (!p1.weaponId && dropped) {
+          const wdx = dropped.x - p1.x;
+          const wdz = dropped.z - p1.z;
+          const wd = Math.hypot(wdx, wdz);
+          in1 = makeInput({
+            moveX: wd > 0.2 ? wdx / wd : 0,
+            moveZ: wd > 0.2 ? wdz / wd : 0,
+            sprint: wd > 1.4,
+            grab: wd < 1.8 && tick % 2 === 0,
+          });
+        } else if (wType === 'banana' && trap) {
+          in1 = makeInput();
+        } else if (p1.weaponType === wType) {
+          const edx = p2.x - p1.x;
+          const edz = p2.z - p1.z;
+          const ed = Math.hypot(edx, edz) || 1;
+          const moveCloser =
+            wType === 'taser' ? ed > 1.8 : wType === 'banana' ? ed > 2.1 : ed > 4.2;
+          const aimed = Math.sin(p1.facing) * (edx / ed) + Math.cos(p1.facing) * (edz / ed) > 0.8;
+          in1 = makeInput({
+            moveX: moveCloser ? edx / ed : (edx / ed) * 0.2,
+            moveZ: moveCloser ? edz / ed : (edz / ed) * 0.2,
+            sprint: moveCloser && ed > 2.5,
+            punch: aimed && tick % 15 === 3,
+          });
+        }
+
+        wSim.setInput('human_1', in1);
+        wSim.setInput('human_2', in2);
+        wSim.step(PHYSICS.FIXED_DT);
+        const out = wSim.flushSnapshot();
+        assertFiniteSnapshot(out, `weapon-${wType}@${tick}`);
+        for (const ev of out.events) seenEvents.add(ev.type);
+
+        const p2Out = out.fighters.find((f) => f.id === 'human_2')!;
+        if (wType === 'freeze' && seenEvents.has('freeze') && (p2Out.frozenTimer ?? 0) > 0) {
+          triggeredEffect = true;
+          break;
+        }
+        if (wType === 'taser' && seenEvents.has('shock') && (p2Out.shockedTimer ?? 0) > 0) {
+          triggeredEffect = true;
+          break;
+        }
+        if (wType === 'plunger' && seenEvents.has('plunger')) {
+          triggeredEffect = true;
+          break;
+        }
+        if (wType === 'banana' && seenEvents.has('slip')) {
+          triggeredEffect = true;
+          break;
+        }
+      }
+      wSim.dispose();
+      assert.ok(
+        triggeredEffect,
+        `Weapon "${wType}" should spawn & trigger effect (events=${[...seenEvents].join(',')}, armedTrap=${armedTrap})`,
+      );
+    }
+  } finally {
+    Math.random = origRandom;
+  }
+
+  // 5) Ledge Grab + Climb AND Spectator Tomato Throw
+  const ledgeSim = new GameSimulation({
+    map: 'submarine',
+    targetScore: 3,
+    roster: makeRoster(2, 0),
+  });
+  let sawLedgeGrab = false;
+  let sawLedgeEvent = false;
+  let ledgeClimbed = false;
+
+  for (let tick = 0; tick < 360; tick++) {
+    const snap = ledgeSim.getSnapshot();
+    const p1 = snap.fighters.find((f) => f.id === 'human_1')!;
+    let in1 = makeInput();
+    if (!ledgeClimbed) {
+      if (p1.action === 'ledge_grab' || p1.ledgeGrabbing) {
+        sawLedgeGrab = true;
+        in1 = makeInput({ grab: true, jump: true });
+      } else if (!p1.grounded && p1.y <= 0.45 && p1.y >= -1.25) {
+        in1 = makeInput({ moveX: 0, moveZ: -0.4, grab: true });
+      } else {
+        // Walk gently off the +Z edge of submarine deck (z=4.3)
+        in1 = makeInput({ moveX: 0, moveZ: 0.48, grab: p1.z > 3.6 });
+      }
+    }
+    ledgeSim.setInput('human_1', in1);
+    ledgeSim.setInput('human_2', makeInput({ moveX: 0, moveZ: 0 }));
+    ledgeSim.step(PHYSICS.FIXED_DT);
+    const out = ledgeSim.flushSnapshot();
+    assertFiniteSnapshot(out, `ledge@${tick}`);
+    if (out.events.some((e) => e.type === 'ledge')) {
+      sawLedgeEvent = true;
+      ledgeClimbed = true;
+      break;
+    }
+  }
+  ledgeSim.dispose();
+  assert.ok(sawLedgeGrab, 'Expected fighter to enter ledge_grab state when grabbing near edge');
+  assert.ok(sawLedgeEvent, 'Expected ledge climb event after jumping from ledge_grab');
+
+  // Spectator tomato throw
+  const specSim = new GameSimulation({
+    map: 'iceberg',
+    targetScore: 3,
+    roster: makeRoster(3, 0),
+  });
+  let threwTomato = false;
+  let sawTomatoImpact = false;
+  for (let tick = 0; tick < 450; tick++) {
+    const snap = specSim.getSnapshot();
+    const p1 = snap.fighters.find((f) => f.id === 'human_1')!;
+    const p2 = snap.fighters.find((f) => f.id === 'human_2')!;
+    const p3 = snap.fighters.find((f) => f.id === 'human_3')!;
+
+    if (p1.alive) {
+      // Run p1 straight off edge
+      specSim.setInput('human_1', makeInput({ moveX: 0, moveZ: 1, sprint: true }));
+    } else {
+      specSim.setInput('human_1', makeInput({ punch: tick % 5 === 0 }));
+      threwTomato = true;
+    }
+    // Keep p2 and p3 near center
+    specSim.setInput('human_2', makeInput({ moveX: -p2.x * 0.2, moveZ: -p2.z * 0.2 }));
+    specSim.setInput('human_3', makeInput({ moveX: -p3.x * 0.2, moveZ: -p3.z * 0.2 }));
+    specSim.step(PHYSICS.FIXED_DT);
+    const out = specSim.flushSnapshot();
+    assertFiniteSnapshot(out, `spectator@${tick}`);
+    if (out.events.some((e) => e.type === 'spectatorThrow')) {
+      sawTomatoImpact = true;
+      break;
+    }
+  }
+  specSim.dispose();
+  assert.ok(threwTomato && sawTomatoImpact, 'Expected eliminated human to throw tomato and emit spectatorThrow');
+
+  console.log(
+    '   ✓ soccer/stadium goal, teams zero-friendly-fire, koth capture, 4 new weapons, ledge_grab, and spectatorThrow verified.',
   );
 }
 
@@ -795,16 +1160,26 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
     assert.equal(joined2.roomCode, roomCode);
     await client1.waitFor((m) => m.type === 'lobby_state' && m.lobby.players.length === 2);
 
-    // Switch animals + accessories + ready + update settings
+    // Switch animals + multi-slot loadout + team + sticker chat + ready + update settings
     client1.send({ type: 'select_animal', animal: 'panda' });
-    client1.send({ type: 'select_accessory', accessory: 'beanie' });
+    client1.send({
+      type: 'select_loadout',
+      loadout: { head: 'beanie', eyes: 'sunglasses', back: 'scarf' },
+    });
+    client1.send({ type: 'select_team', team: 'red' });
     client2.send({ type: 'select_animal', animal: 'duck' });
     client2.send({ type: 'select_accessory', accessory: 'cape' });
+    client2.send({ type: 'select_team', team: 'blue' });
     client2.send({ type: 'toggle_ready' });
+    client1.send({ type: 'lobby_chat', stickerId: 'soccer' });
     client1.send({
       type: 'update_settings',
-      settings: { map: 'iceberg', botCount: 2, targetScore: 2, botDifficulty: 'chaos' },
+      settings: { map: 'iceberg', botCount: 2, targetScore: 2, botDifficulty: 'chaos', gameMode: 'teams' },
     });
+
+    const chatBroadcast = await client2.waitFor((m) => m.type === 'lobby_chat');
+    assert.equal(chatBroadcast.type, 'lobby_chat');
+    assert.equal(chatBroadcast.message.emoji, '⚽');
 
     await client2.waitFor(
       (m) =>
@@ -812,12 +1187,24 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
         m.lobby.settings.map === 'iceberg' &&
         m.lobby.settings.botCount === 2 &&
         m.lobby.settings.botDifficulty === 'chaos' &&
+        m.lobby.settings.gameMode === 'teams' &&
         m.lobby.players.some(
-          (p) => p.id === client1.playerId && p.animal === 'panda' && p.accessory === 'beanie'
+          (p) =>
+            p.id === client1.playerId &&
+            p.animal === 'panda' &&
+            p.accessory === 'beanie' &&
+            p.loadout?.eyes === 'sunglasses' &&
+            p.loadout?.back === 'scarf' &&
+            p.team === 'red',
         ) &&
         m.lobby.players.some(
-          (p) => p.id === client2.playerId && p.animal === 'duck' && p.accessory === 'cape' && p.ready
-        )
+          (p) =>
+            p.id === client2.playerId &&
+            p.animal === 'duck' &&
+            p.accessory === 'cape' &&
+            p.team === 'blue' &&
+            p.ready,
+        ),
     );
 
     // Start match
@@ -991,12 +1378,14 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
 
 async function main(): Promise<void> {
   assert.equal(ANIMAL_IDS.length, 12, 'Expected 12 animals in ANIMAL_IDS');
-  assert.equal(MAP_IDS.length, 5, 'Expected 5 maps in MAP_IDS');
+  assert.equal(MAP_IDS.length, 6, 'Expected 6 maps in MAP_IDS');
+  assert.equal(WEAPON_TYPES.length, 9, 'Expected 9 weapon types in WEAPON_TYPES');
   verifyScriptedCombatAndWeapons();
   for (const mapId of MAP_IDS) {
     verifyMapSimulation(mapId);
   }
   verifyBotDifficultiesAndModes();
+  verifyNewModesAndMechanics();
   await verifyMultiplayerServerE2E();
   console.log('\nALL AUTOMATED VERIFICATION CHECKS PASSED!');
 }

@@ -1,4 +1,4 @@
-import type { AnimalId, FighterSnapshot, GameEvent, WeaponType } from '../../shared/types';
+import type { AnimalId, FighterSnapshot, GameEvent, MapId, WeaponType } from '../../shared/types';
 
 type AudioContextCtor = typeof AudioContext;
 
@@ -20,6 +20,11 @@ export class SoundManager {
   private bgmTimerId: number | null = null;
   private nextStepTime = 0;
   private bgmStep = 0;
+  private urgentBgm = false;
+
+  private currentAmbientMap: MapId | null = null;
+  private activeAmbientMap: MapId | null = null;
+  private ambientStop: (() => void) | null = null;
 
   private readonly seenEventIds = new Set<string>();
   private readonly seenEventOrder: string[] = [];
@@ -30,18 +35,26 @@ export class SoundManager {
     if (!ctx) return;
 
     if (ctx.state === 'suspended') {
-      void ctx.resume().catch(() => {
+      void ctx.resume().then(() => {
+        if (!this.disposed) {
+          this.syncVolumes();
+          this.syncBgmLoop();
+          this.syncAmbient();
+        }
+      }).catch(() => {
         // Ignore browser autoplay rejection until next user gesture
       });
     }
     this.syncVolumes();
     this.syncBgmLoop();
+    this.syncAmbient();
   }
 
   public setMuted(muted: boolean): void {
     this.muted = muted;
     this.syncVolumes();
     this.syncBgmLoop();
+    this.syncAmbient();
   }
 
   public isMuted(): boolean {
@@ -56,6 +69,15 @@ export class SoundManager {
 
   public isBgmEnabled(): boolean {
     return this.bgmEnabled;
+  }
+
+  public setAmbientMap(map: MapId | null): void {
+    this.currentAmbientMap = map;
+    this.syncAmbient();
+  }
+
+  public setUrgentBgm(urgent: boolean): void {
+    this.urgentBgm = urgent;
   }
 
   public playUiClick(): void {
@@ -283,6 +305,34 @@ export class SoundManager {
           this.playMatchEnd(ctx);
           break;
         }
+        case 'freeze': {
+          this.playFreeze(ctx);
+          break;
+        }
+        case 'shock': {
+          this.playShock(ctx);
+          break;
+        }
+        case 'plunger': {
+          this.playPlunger(ctx);
+          break;
+        }
+        case 'slip': {
+          this.playSlip(ctx);
+          break;
+        }
+        case 'goal': {
+          this.playGoal(ctx);
+          break;
+        }
+        case 'ledge': {
+          this.playLedge(ctx);
+          break;
+        }
+        case 'spectatorThrow': {
+          this.playSpectatorThrow(ctx);
+          break;
+        }
       }
     }
   }
@@ -290,6 +340,7 @@ export class SoundManager {
   public dispose(): void {
     this.disposed = true;
     this.stopBgmLoop();
+    this.stopAmbient();
     if (this.ctx) {
       void this.ctx.close().catch(() => {
         // Ignore close errors
@@ -389,7 +440,8 @@ export class SoundManager {
     const bgmGain = this.bgmGain;
     if (!ctx || !bgmGain || ctx.state !== 'running' || this.muted || !this.bgmEnabled) return;
 
-    const stepDur = 60 / 128 / 2; // 128 BPM eighth notes (~0.234s)
+    const baseStepDur = 60 / 128 / 2; // 128 BPM eighth notes (~0.234s)
+    const stepDur = this.urgentBgm ? baseStepDur / 1.24 : baseStepDur;
     if (this.nextStepTime < ctx.currentTime - 0.5) {
       this.nextStepTime = ctx.currentTime + 0.04;
     }
@@ -717,6 +769,265 @@ export class SoundManager {
     }
   }
 
+  private playFreeze(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    this.noiseBurst(ctx, t, 0.16, 3600, 'highpass', 0.24, 1900);
+    this.tone(ctx, t, 'sine', 1760, 2480, 0.12, 0.18);
+    this.tone(ctx, t + 0.055, 'triangle', 2217, 1860, 0.18, 0.15);
+    this.tone(ctx, t + 0.11, 'sine', 2637, 2960, 0.14, 0.11);
+  }
+
+  private playShock(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    this.noiseBurst(ctx, t, 0.18, 4200, 'bandpass', 0.28, 1600);
+    this.tone(ctx, t, 'sawtooth', 145, 118, 0.2, 0.22);
+    this.tonePitchCurve(
+      ctx,
+      t,
+      'square',
+      [
+        [0, 640],
+        [0.04, 1280],
+        [0.08, 430],
+        [0.13, 1020],
+        [0.18, 520],
+      ],
+      0.2,
+      0.13
+    );
+  }
+
+  private playPlunger(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    this.tone(ctx, t, 'sine', 190, 740, 0.09, 0.28);
+    this.tonePitchCurve(
+      ctx,
+      t + 0.07,
+      'triangle',
+      [
+        [0, 480],
+        [0.05, 290],
+        [0.11, 560],
+      ],
+      0.14,
+      0.18
+    );
+    this.noiseBurst(ctx, t, 0.04, 900, 'bandpass', 0.18);
+  }
+
+  private playSlip(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    this.tonePitchCurve(
+      ctx,
+      t,
+      'sine',
+      [
+        [0, 360],
+        [0.08, 1180],
+        [0.2, 220],
+      ],
+      0.24,
+      0.26
+    );
+    this.tone(ctx, t + 0.2, 'sine', 140, 64, 0.12, 0.22);
+  }
+
+  private playGoal(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    // Referee double whistle + tri-chord stadium airhorn + roaring crowd
+    this.tone(ctx, t, 'sine', 2680, 2840, 0.14, 0.18);
+    this.tone(ctx, t + 0.16, 'sine', 2740, 2600, 0.22, 0.17);
+    for (const hornFreq of [220, 277.18, 329.63]) {
+      this.tone(ctx, t + 0.05, 'sawtooth', hornFreq, hornFreq * 0.99, 0.56, 0.11);
+    }
+    this.noiseBurst(ctx, t + 0.06, 0.72, 950, 'bandpass', 0.28, 1450);
+  }
+
+  private playLedge(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    this.tone(ctx, t, 'triangle', 320, 660, 0.11, 0.2);
+    this.noiseBurst(ctx, t, 0.07, 1300, 'bandpass', 0.14, 650);
+  }
+
+  private playSpectatorThrow(ctx: AudioContext): void {
+    const t = ctx.currentTime;
+    this.tone(ctx, t, 'sine', 420, 140, 0.11, 0.22);
+    this.noiseBurst(ctx, t + 0.02, 0.12, 1450, 'bandpass', 0.25, 420);
+  }
+
+  private syncAmbient(): void {
+    const shouldPlay =
+      !this.disposed &&
+      !this.muted &&
+      this.currentAmbientMap !== null &&
+      this.ctx !== null &&
+      this.masterGain !== null &&
+      this.ctx.state === 'running';
+
+    if (!shouldPlay) {
+      this.stopAmbient();
+      return;
+    }
+
+    const map = this.currentAmbientMap!;
+    if (this.activeAmbientMap === map && this.ambientStop !== null) {
+      return;
+    }
+
+    this.stopAmbient();
+    this.startAmbient(this.ctx!, this.masterGain!, map);
+  }
+
+  private stopAmbient(): void {
+    if (this.ambientStop) {
+      this.ambientStop();
+      this.ambientStop = null;
+    }
+    this.activeAmbientMap = null;
+  }
+
+  private startAmbient(ctx: AudioContext, dest: AudioNode, map: MapId): void {
+    if (!this.noiseBuffer) return;
+
+    const t = ctx.currentTime;
+    const ambGain = ctx.createGain();
+    ambGain.gain.setValueAtTime(0.0001, t);
+    ambGain.gain.linearRampToValueAtTime(1, t + 0.4);
+    ambGain.connect(dest);
+
+    const stoppables: Array<AudioScheduledSourceNode> = [];
+    const nodes: AudioNode[] = [ambGain];
+
+    const addNoiseLoop = (
+      filterType: BiquadFilterType,
+      freq: number,
+      q: number,
+      gainVal: number,
+      lfoHz?: number,
+      lfoDepth?: number
+    ): GainNode => {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      src.loop = true;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = filterType;
+      filter.frequency.setValueAtTime(freq, t);
+      filter.Q.setValueAtTime(q, t);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(gainVal, t);
+
+      src.connect(filter);
+      filter.connect(g);
+      g.connect(ambGain);
+      src.start(t);
+
+      if (lfoHz && lfoDepth) {
+        const lfo = ctx.createOscillator();
+        const lfoGain = ctx.createGain();
+        lfo.frequency.setValueAtTime(lfoHz, t);
+        lfoGain.gain.setValueAtTime(lfoDepth, t);
+        lfo.connect(lfoGain);
+        lfoGain.connect(filter.frequency);
+        lfo.start(t);
+        stoppables.push(lfo);
+        nodes.push(lfo, lfoGain);
+      }
+
+      stoppables.push(src);
+      nodes.push(src, filter, g);
+      return g;
+    };
+
+    const addDrone = (
+      type: OscillatorType,
+      freq: number,
+      gainVal: number,
+      lpFreq?: number
+    ): void => {
+      const osc = ctx.createOscillator();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, t);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(gainVal, t);
+      if (lpFreq) {
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(lpFreq, t);
+        osc.connect(lp);
+        lp.connect(g);
+        nodes.push(lp);
+      } else {
+        osc.connect(g);
+      }
+      g.connect(ambGain);
+      osc.start(t);
+      stoppables.push(osc);
+      nodes.push(osc, g);
+    };
+
+    switch (map) {
+      case 'submarine': {
+        addNoiseLoop('lowpass', 420, 0.9, 0.05, 0.18, 170);
+        addDrone('sine', 72, 0.015);
+        break;
+      }
+      case 'iceberg': {
+        addNoiseLoop('bandpass', 720, 2.4, 0.042, 0.25, 250);
+        addDrone('sine', 1320, 0.004);
+        break;
+      }
+      case 'skywing': {
+        addNoiseLoop('bandpass', 460, 1.1, 0.045, 0.2, 120);
+        addDrone('triangle', 88, 0.015, 210);
+        break;
+      }
+      case 'train': {
+        const chugGain = addNoiseLoop('lowpass', 240, 1.2, 0.048);
+        const chugLfo = ctx.createOscillator();
+        const chugDepth = ctx.createGain();
+        chugLfo.type = 'sine';
+        chugLfo.frequency.setValueAtTime(4.4, t);
+        chugDepth.gain.setValueAtTime(0.022, t);
+        chugLfo.connect(chugDepth);
+        chugDepth.connect(chugGain.gain);
+        chugLfo.start(t);
+        stoppables.push(chugLfo);
+        nodes.push(chugLfo, chugDepth);
+        break;
+      }
+      case 'volcano': {
+        addNoiseLoop('lowpass', 260, 2.2, 0.05, 0.7, 90);
+        addDrone('sawtooth', 54, 0.024, 115);
+        break;
+      }
+      case 'stadium': {
+        addNoiseLoop('bandpass', 540, 1.3, 0.032, 0.22, 130);
+        addNoiseLoop('bandpass', 1150, 1.3, 0.022, 0.16, 180);
+        break;
+      }
+    }
+
+    this.activeAmbientMap = map;
+    this.ambientStop = () => {
+      for (const s of stoppables) {
+        try {
+          s.stop();
+        } catch {
+          // Ignore already stopped source
+        }
+      }
+      for (const n of nodes) {
+        try {
+          n.disconnect();
+        } catch {
+          // Ignore disconnect errors
+        }
+      }
+    };
+  }
+
   private quack(ctx: AudioContext, t: number, dur: number, vol: number): void {
     const osc = ctx.createOscillator();
     const filter = ctx.createBiquadFilter();
@@ -872,7 +1183,7 @@ export class SoundManager {
   }
 
   private createNoiseBuffer(ctx: AudioContext): AudioBuffer {
-    const length = Math.floor(ctx.sampleRate * 0.6);
+    const length = Math.floor(ctx.sampleRate * 2.0);
     const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
     const data = buffer.getChannelData(0);
     for (let i = 0; i < length; i++) {

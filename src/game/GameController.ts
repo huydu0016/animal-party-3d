@@ -5,25 +5,32 @@ import {
   BOT_DIFFICULTIES,
   BOT_NAMES,
   BOT_PERSONALITY_IDS,
+  DEFAULT_LOADOUT,
+  loadoutPrimaryAccessory,
+  normalizeLoadout,
   PLAYER_COLORS,
   WEAPONS,
 } from '../../shared/constants';
 import type {
   AccessoryId,
+  AccessoryLoadout,
   AnimalId,
   BotDifficulty,
   EmoteType,
   FighterSnapshot,
   GameEvent,
+  GameMode,
   GameSnapshot,
   GraphicsQuality,
   LanInfo,
+  LobbyChatMessage,
   LobbySettings,
   LobbyState,
   MapChoice,
   MapId,
   RosterEntry,
   SoloMode,
+  TeamId,
   TransportMode,
   WeaponType,
 } from '../../shared/types';
@@ -32,8 +39,19 @@ import { SoundManager } from '../audio/SoundManager';
 import { LocalGameClient, type IGameSession } from '../net/LocalGameClient';
 import { NetworkClient } from '../net/NetworkClient';
 import { UIManager } from '../ui/UIManager';
-import { InputManager } from './InputManager';
+import { InputManager, type ActionKey } from './InputManager';
 import { SceneManager } from './SceneManager';
+
+const PROFILE_STORAGE_KEY = 'ap_profile_v1';
+
+interface StoredProfile {
+  name: string;
+  animal: AnimalId;
+  loadout: AccessoryLoadout;
+  wins: number;
+  kos: number;
+  winStreak: number;
+}
 
 const WEAPON_EMOJI: Record<WeaponType, string> = {
   pan: '🍳',
@@ -41,6 +59,10 @@ const WEAPON_EMOJI: Record<WeaponType, string> = {
   bomb: '💣',
   mallet: '🔨',
   candy: '🍬',
+  freeze: '❄️',
+  taser: '⚡',
+  plunger: '🪠',
+  banana: '🍌',
 };
 
 export class GameController {
@@ -51,11 +73,15 @@ export class GameController {
 
   private screen: 'menu' | 'lobby' | 'match' = 'menu';
   private selectedAnimal: AnimalId = 'corgi';
+  private selectedLoadout: AccessoryLoadout = { ...DEFAULT_LOADOUT };
   private selectedAccessory: AccessoryId = 'none';
   private soloMode: SoloMode = 'classic';
   private botDifficulty: BotDifficulty = 'normal';
   private soloWinStreak = 0;
-  private soloOutcomeRecorded = false;
+  private profileWins = 0;
+  private profileKos = 0;
+  private matchOutcomeRecorded = false;
+  private matchLocalKos = 0;
   private graphicsQuality: GraphicsQuality = this.loadGraphicsQuality();
   private playerName = 'Người Chơi';
   private pointerDownPos: { x: number; y: number } | null = null;
@@ -66,6 +92,7 @@ export class GameController {
   private netClient: NetworkClient | null = null;
   private localPlayerId: string | null = null;
   private currentLobby: LobbyState | null = null;
+  private lobbyChatMessages: LobbyChatMessage[] = [];
   private lanInfo: LanInfo | null = null;
   private transportMode: TransportMode = 'solo';
 
@@ -148,12 +175,22 @@ export class GameController {
     this.pointerDownPos = null;
     if (this.screen === 'menu' && !wasDragged) {
       this.scene.setMenuAnimal(this.selectedAnimal, true, this.selectedAccessory);
+      this.scene.setMenuLoadout(this.selectedLoadout);
       this.sound.playAnimalVoice(this.selectedAnimal);
     }
   };
 
   constructor(mount: HTMLElement) {
     mount.innerHTML = '';
+
+    const stored = this.loadProfile();
+    this.playerName = stored.name;
+    this.selectedAnimal = stored.animal;
+    this.selectedLoadout = stored.loadout;
+    this.selectedAccessory = loadoutPrimaryAccessory(stored.loadout);
+    this.profileWins = stored.wins;
+    this.profileKos = stored.kos;
+    this.soloWinStreak = stored.winStreak;
 
     const canvasHost = document.createElement('div');
     canvasHost.className = 'ap-canvas-layer';
@@ -169,16 +206,21 @@ export class GameController {
     this.ui = new UIManager(uiHost, {
       onSelectAnimal: (animal) => this.handleSelectMenuAnimal(animal),
       onSelectAccessory: (accessory) => this.handleSelectMenuAccessory(accessory),
+      onSelectLoadout: (loadout) => this.handleSelectMenuLoadout(loadout),
       onLoadCustomGlb: (animal, file) => this.handleLoadCustomGlb(animal, file),
       onClearCustomGlb: (animal) => this.handleClearCustomGlb(animal),
       onNameChange: (name) => {
         this.playerName = name;
+        this.saveProfile();
       },
       onStartSolo: (opts) => this.startSoloMatch(opts),
       onCreateRoom: (opts) => this.createOnlineRoom(opts),
       onJoinRoom: (opts) => this.joinOnlineRoom(opts),
       onLobbySelectAnimal: (animal) => this.handleLobbySelectAnimal(animal),
       onLobbySelectAccessory: (accessory) => this.handleLobbySelectAccessory(accessory),
+      onLobbySelectLoadout: (loadout) => this.handleLobbySelectLoadout(loadout),
+      onLobbySelectTeam: (team) => this.handleLobbySelectTeam(team),
+      onLobbySendSticker: (stickerId) => this.handleLobbySendSticker(stickerId),
       onLobbyUpdateSettings: (settings) => this.handleLobbyUpdateSettings(settings),
       onLobbyToggleReady: () => {
         this.sound.unlock();
@@ -196,6 +238,9 @@ export class GameController {
       onToggleQuality: () => this.toggleQuality(),
       onToggleFullscreen: () => this.toggleFullscreen(),
       onEmote: (emote) => this.triggerEmote(emote),
+      onTouchMove: (x, z, sprint) => this.input.setTouchMove(x, z, sprint),
+      onTouchAction: (action: ActionKey, pressed: boolean) =>
+        this.input.setTouchAction(action, pressed),
       onTogglePause: () => this.toggleSoloPause(),
       onResumeSolo: () => this.resumeSolo(),
       onChangeSoloDifficulty: (difficulty) => this.changeSoloDifficulty(difficulty),
@@ -206,10 +251,17 @@ export class GameController {
 
     const prefilledRoom = this.readRoomParam();
     this.scene.setModeMenu(this.selectedAnimal, this.selectedAccessory);
+    this.scene.setMenuLoadout(this.selectedLoadout);
     this.ui.showMenu({
       name: this.playerName,
       animal: this.selectedAnimal,
       accessory: this.selectedAccessory,
+      loadout: this.selectedLoadout,
+      profile: {
+        wins: this.profileWins,
+        kos: this.profileKos,
+        winStreak: this.soloWinStreak,
+      },
       soloMode: this.soloMode,
       botDifficulty: this.botDifficulty,
       hasCustomModel: this.scene.hasCustomAnimalGlb(this.selectedAnimal),
@@ -310,7 +362,12 @@ export class GameController {
   private async prefetchLanInfo(): Promise<void> {
     this.lanInfo = await NetworkClient.fetchLanInfo();
     if (this.screen === 'lobby' && this.currentLobby && this.localPlayerId) {
-      this.ui.updateLobby(this.currentLobby, this.localPlayerId, this.lanInfo);
+      this.ui.updateLobby(
+        this.currentLobby,
+        this.localPlayerId,
+        this.lanInfo,
+        this.lobbyChatMessages
+      );
     }
   }
 
@@ -319,15 +376,23 @@ export class GameController {
     this.sound.playUiClick();
     this.sound.playAnimalVoice(animal);
     this.selectedAnimal = animal;
+    this.saveProfile();
     this.scene.setMenuAnimal(animal, true, this.selectedAccessory);
+    this.scene.setMenuLoadout(this.selectedLoadout);
     this.ui.setCustomModelActive(animal, this.scene.hasCustomAnimalGlb(animal));
   }
 
   private handleSelectMenuAccessory(accessory: AccessoryId): void {
+    this.handleSelectMenuLoadout(normalizeLoadout(undefined, accessory));
+  }
+
+  private handleSelectMenuLoadout(loadout: AccessoryLoadout): void {
     this.sound.unlock();
     this.sound.playUiClick();
-    this.selectedAccessory = accessory;
-    this.scene.setMenuAccessory(accessory);
+    this.selectedLoadout = normalizeLoadout(loadout);
+    this.selectedAccessory = loadoutPrimaryAccessory(this.selectedLoadout);
+    this.saveProfile();
+    this.scene.setMenuLoadout(this.selectedLoadout);
   }
 
   private async handleLoadCustomGlb(animal: AnimalId, file: File): Promise<void> {
@@ -338,6 +403,7 @@ export class GameController {
       if (ok) {
         this.sound.playAnimalVoice(animal);
         this.scene.setMenuAnimal(animal, true, this.selectedAccessory);
+        this.scene.setMenuLoadout(this.selectedLoadout);
         this.ui.setCustomModelActive(animal, true);
         this.ui.showInfoToast(`Đã nạp mô hình 3D cho ${ANIMALS[animal].name}!`);
       } else {
@@ -353,6 +419,7 @@ export class GameController {
     this.sound.playUiClick();
     this.scene.clearCustomAnimalGlb(animal);
     this.scene.setMenuAnimal(animal, false, this.selectedAccessory);
+    this.scene.setMenuLoadout(this.selectedLoadout);
     this.ui.setCustomModelActive(animal, false);
     this.ui.showInfoToast(`Đã khôi phục thú bông mặc định cho ${ANIMALS[animal].name}!`);
   }
@@ -362,16 +429,36 @@ export class GameController {
     this.sound.playUiClick();
     this.sound.playAnimalVoice(animal);
     this.selectedAnimal = animal;
+    this.saveProfile();
     this.scene.setMenuAnimal(animal, true, this.selectedAccessory);
+    this.scene.setMenuLoadout(this.selectedLoadout);
     this.netClient?.selectAnimal(animal);
   }
 
   private handleLobbySelectAccessory(accessory: AccessoryId): void {
+    this.handleLobbySelectLoadout(normalizeLoadout(undefined, accessory));
+  }
+
+  private handleLobbySelectLoadout(loadout: AccessoryLoadout): void {
     this.sound.unlock();
     this.sound.playUiClick();
-    this.selectedAccessory = accessory;
-    this.scene.setMenuAccessory(accessory);
-    this.netClient?.selectAccessory(accessory);
+    this.selectedLoadout = normalizeLoadout(loadout);
+    this.selectedAccessory = loadoutPrimaryAccessory(this.selectedLoadout);
+    this.saveProfile();
+    this.scene.setMenuLoadout(this.selectedLoadout);
+    this.netClient?.selectLoadout(this.selectedLoadout);
+  }
+
+  private handleLobbySelectTeam(team: TeamId): void {
+    this.sound.unlock();
+    this.sound.playUiClick();
+    this.netClient?.selectTeam(team);
+  }
+
+  private handleLobbySendSticker(stickerId: string): void {
+    this.sound.unlock();
+    this.sound.playUiClick();
+    this.netClient?.sendLobbyChat(stickerId);
   }
 
   private handleLobbyUpdateSettings(settings: Partial<LobbySettings>): void {
@@ -380,10 +467,18 @@ export class GameController {
     this.netClient?.updateSettings(settings);
   }
 
+  private soloModeToGameMode(mode: SoloMode): GameMode {
+    if (mode === 'teams') return 'teams';
+    if (mode === 'soccer') return 'soccer';
+    if (mode === 'koth') return 'koth';
+    return 'brawl';
+  }
+
   private startSoloMatch(opts: {
     name: string;
     animal: AnimalId;
     accessory: AccessoryId;
+    loadout?: AccessoryLoadout;
     soloMode: SoloMode;
     botDifficulty: BotDifficulty;
     map: MapChoice;
@@ -396,26 +491,32 @@ export class GameController {
 
     this.playerName = opts.name;
     this.selectedAnimal = opts.animal;
-    this.selectedAccessory = opts.accessory;
+    this.selectedLoadout = normalizeLoadout(opts.loadout, opts.accessory);
+    this.selectedAccessory = loadoutPrimaryAccessory(this.selectedLoadout);
     this.soloMode = opts.soloMode;
     this.botDifficulty = opts.botDifficulty;
-    this.soloOutcomeRecorded = false;
+    this.matchOutcomeRecorded = false;
+    this.matchLocalKos = 0;
+    this.saveProfile();
 
+    const gameMode = this.soloModeToGameMode(opts.soloMode);
+    const resolvedMap: MapChoice = gameMode === 'soccer' ? 'stadium' : opts.map;
     const roster = this.buildSoloRoster(
       opts.name,
       opts.animal,
-      opts.accessory,
+      this.selectedLoadout,
       opts.soloMode,
       opts.botCount
     );
     const localId = 'local-player';
     const client = new LocalGameClient(
       {
-        map: opts.map,
+        map: resolvedMap,
         targetScore: opts.targetScore,
         roster,
         botDifficulty: opts.botDifficulty,
         soloMode: opts.soloMode,
+        gameMode,
       },
       localId,
       (snapshot) => this.handleSnapshot(snapshot)
@@ -449,10 +550,11 @@ export class GameController {
   private buildSoloRoster(
     playerName: string,
     playerAnimal: AnimalId,
-    playerAccessory: AccessoryId,
+    playerLoadout: AccessoryLoadout,
     soloMode: SoloMode,
     botCount: number
   ): RosterEntry[] {
+    const isTeamMode = soloMode === 'teams' || soloMode === 'soccer';
     const roster: RosterEntry[] = [
       {
         id: 'local-player',
@@ -460,7 +562,9 @@ export class GameController {
         animal: playerAnimal,
         isBot: false,
         color: PLAYER_COLORS[0],
-        accessory: playerAccessory,
+        accessory: loadoutPrimaryAccessory(playerLoadout),
+        loadout: playerLoadout,
+        team: isTeamMode ? 'red' : undefined,
       },
     ];
 
@@ -480,6 +584,7 @@ export class GameController {
         isBot: true,
         color: PLAYER_COLORS[1],
         accessory: bossAccessory,
+        loadout: normalizeLoadout(undefined, bossAccessory),
         personality: Math.random() < 0.5 ? 'brawler' : 'grappler',
       });
       return roster;
@@ -498,6 +603,7 @@ export class GameController {
         isBot: true,
         color: PLAYER_COLORS[(i + 1) % PLAYER_COLORS.length],
         personality: personalities[i % personalities.length],
+        team: isTeamMode ? (i % 2 === 0 ? 'blue' : 'red') : undefined,
       });
     }
 
@@ -508,15 +614,18 @@ export class GameController {
     name: string;
     animal: AnimalId;
     accessory: AccessoryId;
+    loadout?: AccessoryLoadout;
   }): void {
     this.sound.unlock();
     this.sound.playUiClick();
     this.playerName = opts.name;
     this.selectedAnimal = opts.animal;
-    this.selectedAccessory = opts.accessory;
+    this.selectedLoadout = normalizeLoadout(opts.loadout, opts.accessory);
+    this.selectedAccessory = loadoutPrimaryAccessory(this.selectedLoadout);
+    this.saveProfile();
 
     const net = this.prepareNetworkClient();
-    net.createRoom(opts.name, opts.animal, opts.accessory);
+    net.createRoom(opts.name, opts.animal, this.selectedAccessory, this.selectedLoadout);
   }
 
   private joinOnlineRoom(opts: {
@@ -524,15 +633,24 @@ export class GameController {
     name: string;
     animal: AnimalId;
     accessory: AccessoryId;
+    loadout?: AccessoryLoadout;
   }): void {
     this.sound.unlock();
     this.sound.playUiClick();
     this.playerName = opts.name;
     this.selectedAnimal = opts.animal;
-    this.selectedAccessory = opts.accessory;
+    this.selectedLoadout = normalizeLoadout(opts.loadout, opts.accessory);
+    this.selectedAccessory = loadoutPrimaryAccessory(this.selectedLoadout);
+    this.saveProfile();
 
     const net = this.prepareNetworkClient();
-    net.joinRoom(opts.roomCode, opts.name, opts.animal, opts.accessory);
+    net.joinRoom(
+      opts.roomCode,
+      opts.name,
+      opts.animal,
+      this.selectedAccessory,
+      this.selectedLoadout
+    );
   }
 
   private prepareNetworkClient(): NetworkClient {
@@ -542,9 +660,12 @@ export class GameController {
       onRoomJoined: ({ playerId, lobby }) => {
         this.localPlayerId = playerId;
         this.currentLobby = lobby;
+        this.lobbyChatMessages = [];
         this.screen = 'lobby';
         this.input.setInMatch(false);
-        this.ui.showLobby(lobby, playerId, this.lanInfo);
+        this.sound.setAmbientMap(null);
+        this.sound.setUrgentBgm(false);
+        this.ui.showLobby(lobby, playerId, this.lanInfo, this.lobbyChatMessages);
         void this.prefetchLanInfo();
       },
       onLobbyState: (lobby) => {
@@ -552,8 +673,12 @@ export class GameController {
         const self = lobby.players.find((p) => p.id === this.localPlayerId);
         if (self) {
           this.selectedAnimal = self.animal;
-          if (self.accessory) {
+          if (self.loadout) {
+            this.selectedLoadout = normalizeLoadout(self.loadout, self.accessory);
+            this.selectedAccessory = loadoutPrimaryAccessory(this.selectedLoadout);
+          } else if (self.accessory) {
             this.selectedAccessory = self.accessory;
+            this.selectedLoadout = normalizeLoadout(undefined, self.accessory);
           }
         }
         if (this.screen === 'match' && lobby.phase === 'lobby') {
@@ -561,17 +686,29 @@ export class GameController {
           this.transportMode = 'server';
           this.screen = 'lobby';
           this.input.setInMatch(false);
+          this.sound.setAmbientMap(null);
+          this.sound.setUrgentBgm(false);
           this.activeMap = null;
           this.lastPhase = null;
           this.latestSnapshot = null;
           this.scene.setModeMenu(this.selectedAnimal, this.selectedAccessory);
+          this.scene.setMenuLoadout(this.selectedLoadout);
           if (this.localPlayerId) {
-            this.ui.showLobby(lobby, this.localPlayerId, this.lanInfo);
+            this.ui.showLobby(lobby, this.localPlayerId, this.lanInfo, this.lobbyChatMessages);
           }
           return;
         }
         if (this.screen === 'lobby' && this.localPlayerId) {
-          this.ui.updateLobby(lobby, this.localPlayerId, this.lanInfo);
+          this.ui.updateLobby(lobby, this.localPlayerId, this.lanInfo, this.lobbyChatMessages);
+        }
+      },
+      onLobbyChat: (message) => {
+        this.lobbyChatMessages.push(message);
+        if (this.lobbyChatMessages.length > 15) {
+          this.lobbyChatMessages.shift();
+        }
+        if (this.screen === 'lobby') {
+          this.ui.appendLobbyChat(message);
         }
       },
       onP2PStart: ({ roster, settings }) => {
@@ -601,6 +738,8 @@ export class GameController {
           this.activeMap = null;
           this.lastPhase = null;
           this.latestSnapshot = null;
+          this.matchOutcomeRecorded = false;
+          this.matchLocalKos = 0;
           this.input.setInMatch(true);
           this.ui.showMatch({
             localPlayerId: this.localPlayerId,
@@ -643,33 +782,67 @@ export class GameController {
 
     if (mapChanged || exitedPodium) {
       this.scene.setModeMatch(snapshot.map);
+      this.sound.setAmbientMap(snapshot.map);
       this.activeMap = snapshot.map;
     }
 
-    if (snapshot.phase === 'match_end' && this.lastPhase !== 'match_end') {
-      this.scene.setModePodium(snapshot);
-      if (this.localClient && !this.soloOutcomeRecorded) {
-        this.soloOutcomeRecorded = true;
-        if (snapshot.winnerId === this.localPlayerId) {
-          this.soloWinStreak += 1;
-        } else {
-          this.soloWinStreak = 0;
-        }
-        this.ui.showSoloPause(false, this.botDifficulty);
-        this.input.setInMatch(false);
-      }
-    } else if (snapshot.phase !== 'match_end') {
-      this.soloOutcomeRecorded = false;
+    if (exitedPodium) {
+      this.matchOutcomeRecorded = false;
+      this.matchLocalKos = 0;
+      this.input.setInMatch(true);
     }
 
-    this.lastPhase = snapshot.phase;
-    this.latestSnapshot = snapshot;
+    const isUrgent = snapshot.phase === 'playing' && snapshot.roundTimer <= 15;
+    this.sound.setUrgentBgm(isUrgent);
 
     if (snapshot.events.length > 0) {
       this.scene.handleEvents(snapshot.events);
       this.sound.handleEvents(snapshot.events, snapshot.fighters);
       this.emitKillFeedEvents(snapshot);
     }
+
+    if (snapshot.phase === 'match_end' && this.lastPhase !== 'match_end') {
+      this.scene.setModePodium(snapshot);
+      this.sound.setAmbientMap(null);
+      this.sound.setUrgentBgm(false);
+      this.input.setInMatch(false);
+      if (this.localClient) {
+        this.ui.showSoloPause(false, this.botDifficulty);
+      }
+      if (!this.matchOutcomeRecorded) {
+        this.matchOutcomeRecorded = true;
+        const localFighter = this.localPlayerId
+          ? snapshot.fighters.find((f) => f.id === this.localPlayerId)
+          : undefined;
+        const isTeamMode =
+          snapshot.gameMode === 'teams' || snapshot.gameMode === 'soccer';
+        const wonMatch = Boolean(
+          localFighter &&
+            (snapshot.winnerId === localFighter.id ||
+              (isTeamMode &&
+                localFighter.team &&
+                snapshot.teamScores &&
+                snapshot.teamScores[localFighter.team] >
+                  snapshot.teamScores[localFighter.team === 'red' ? 'blue' : 'red']))
+        );
+        if (wonMatch) {
+          this.profileWins += 1;
+          this.soloWinStreak += 1;
+        } else if (localFighter) {
+          this.soloWinStreak = 0;
+        }
+        const earnedKos = this.localClient
+          ? this.localClient.getSoloStats().kos
+          : this.matchLocalKos;
+        this.profileKos += Math.max(0, earnedKos);
+        this.saveProfile();
+      }
+    } else if (snapshot.phase !== 'match_end') {
+      this.matchOutcomeRecorded = false;
+    }
+
+    this.lastPhase = snapshot.phase;
+    this.latestSnapshot = snapshot;
 
     const soloSummary =
       snapshot.phase === 'match_end' && this.localClient
@@ -692,6 +865,22 @@ export class GameController {
           weaponType: ev.weaponType,
           timeMs: nowMs,
         });
+      }
+      if (ev.type === 'ko' && this.localPlayerId) {
+        const victim = (ev.targetId ? byId.get(ev.targetId) : undefined) ??
+          (ev.actorId ? byId.get(ev.actorId) : undefined);
+        if (victim) {
+          const recent = this.lastAttackerByTarget.get(victim.id);
+          const attackerId =
+            ev.targetId && ev.actorId && ev.actorId !== victim.id
+              ? ev.actorId
+              : recent && nowMs - recent.timeMs < 2500
+                ? recent.actorId
+                : undefined;
+          if (attackerId === this.localPlayerId && victim.id !== this.localPlayerId) {
+            this.matchLocalKos += 1;
+          }
+        }
       }
       const formatted = this.formatFeedEvent(ev, byId, snapshot.round, nowMs);
       if (formatted) {
@@ -791,6 +980,60 @@ export class GameController {
           text: `🔔 Hiệp ${round} bắt đầu — Chiến thôi!`,
           tone: 'info',
         };
+      case 'freeze': {
+        const victim = target ?? actor;
+        if (!victim) return null;
+        return {
+          text: `❄️ ${victim.name} bị đóng băng cứng đờ!`,
+          tone: 'info',
+        };
+      }
+      case 'shock': {
+        const victim = target ?? actor;
+        if (!victim) return null;
+        return {
+          text: `⚡ ${victim.name} bị chích điện tê tái!`,
+          tone: 'ko',
+        };
+      }
+      case 'plunger': {
+        if (actor && target && actor.id !== target.id) {
+          return {
+            text: `🪠 ${actor.name} giật ngược ${target.name}!`,
+            tone: 'info',
+          };
+        }
+        return null;
+      }
+      case 'slip': {
+        const victim = target ?? actor;
+        if (!victim) return null;
+        return {
+          text: `🍌 ${victim.name} trượt vỏ chuối lộn nhào!`,
+          tone: 'ko',
+        };
+      }
+      case 'goal': {
+        return {
+          text: `⚽ VÀOOO! ${ev.text || 'Bàn thắng siêu phẩm!'}`,
+          tone: 'power',
+        };
+      }
+      case 'ledge': {
+        if (!actor) return null;
+        return {
+          text: `🧗 ${actor.name} bám mép leo lên ngoạn mục!`,
+          tone: 'info',
+        };
+      }
+      case 'spectatorThrow': {
+        const victim = target ?? actor;
+        if (!victim) return null;
+        return {
+          text: `🍅 Cà chua khán giả bay thẳng vào ${victim.name}!`,
+          tone: 'info',
+        };
+      }
       default:
         return null;
     }
@@ -832,7 +1075,8 @@ export class GameController {
     if (!this.localClient) return;
     this.sound.unlock();
     this.sound.playUiClick();
-    this.soloOutcomeRecorded = false;
+    this.matchOutcomeRecorded = false;
+    this.matchLocalKos = 0;
     this.ui.showSoloPause(false, this.botDifficulty);
     this.input.setInMatch(true);
     this.localClient.requestPlayAgain();
@@ -841,7 +1085,8 @@ export class GameController {
   private handlePlayAgain(): void {
     this.sound.unlock();
     this.sound.playUiClick();
-    this.soloOutcomeRecorded = false;
+    this.matchOutcomeRecorded = false;
+    this.matchLocalKos = 0;
     this.ui.showSoloPause(false, this.botDifficulty);
     if (this.transportMode === 'p2p-host' && this.p2pHostSim) {
       this.resetP2PHostMatch();
@@ -864,16 +1109,27 @@ export class GameController {
     this.screen = 'menu';
     this.transportMode = 'solo';
     this.input.setInMatch(false);
+    this.sound.setAmbientMap(null);
+    this.sound.setUrgentBgm(false);
     this.activeMap = null;
     this.lastPhase = null;
     this.latestSnapshot = null;
-    this.soloOutcomeRecorded = false;
+    this.matchOutcomeRecorded = false;
+    this.matchLocalKos = 0;
+    this.lobbyChatMessages = [];
     this.lastAttackerByTarget.clear();
     this.scene.setModeMenu(this.selectedAnimal, this.selectedAccessory);
+    this.scene.setMenuLoadout(this.selectedLoadout);
     this.ui.showMenu({
       name: this.playerName,
       animal: this.selectedAnimal,
       accessory: this.selectedAccessory,
+      loadout: this.selectedLoadout,
+      profile: {
+        wins: this.profileWins,
+        kos: this.profileKos,
+        winStreak: this.soloWinStreak,
+      },
       soloMode: this.soloMode,
       botDifficulty: this.botDifficulty,
       hasCustomModel: this.scene.hasCustomAnimalGlb(this.selectedAnimal),
@@ -884,6 +1140,8 @@ export class GameController {
   }
 
   private cleanupSession(): void {
+    this.sound.setAmbientMap(null);
+    this.sound.setUrgentBgm(false);
     if (this.transportMode === 'p2p-host' && this.netClient) {
       this.netClient.broadcastP2PHostBye();
       this.netClient.notifyP2PMatchEnded();
@@ -898,6 +1156,7 @@ export class GameController {
     this.netClient = null;
     this.localPlayerId = null;
     this.currentLobby = null;
+    this.lobbyChatMessages = [];
     this.currentPingMs = null;
     this.transportMode = 'solo';
   }
@@ -910,6 +1169,8 @@ export class GameController {
     this.activeMap = null;
     this.lastPhase = null;
     this.latestSnapshot = null;
+    this.matchOutcomeRecorded = false;
+    this.matchLocalKos = 0;
     this.lastAttackerByTarget.clear();
     this.input.setInMatch(true);
 
@@ -918,11 +1179,13 @@ export class GameController {
       this.currentPingMs = 0;
       this.p2pBroadcastTick = 0;
       this.hostBroadcastAccum = 0;
+      const gameMode = settings.gameMode ?? 'brawl';
       this.p2pHostSim = new GameSimulation({
-        map: settings.map,
+        map: gameMode === 'soccer' ? 'stadium' : settings.map,
         targetScore: settings.targetScore,
         roster,
         botDifficulty: settings.botDifficulty ?? 'normal',
+        gameMode,
       });
 
       this.ui.showMatch({
@@ -1049,18 +1312,24 @@ export class GameController {
                     timer: r2(g.timer),
                   })),
                 }
-              : {
-                  ...snap.hazard,
-                  windX: r2(snap.hazard.windX),
-                  windZ: r2(snap.hazard.windZ),
-                  windStrength: r2(snap.hazard.windStrength),
-                  planeTiltZ: r2(snap.hazard.planeTiltZ),
-                };
+              : snap.hazard.map === 'stadium'
+                ? {
+                    ...snap.hazard,
+                    goalFlashTimer: r2(snap.hazard.goalFlashTimer),
+                  }
+                : {
+                    ...snap.hazard,
+                    windX: r2(snap.hazard.windX),
+                    windZ: r2(snap.hazard.windZ),
+                    windStrength: r2(snap.hazard.windStrength),
+                    planeTiltZ: r2(snap.hazard.planeTiltZ),
+                  };
 
     return {
       ...snap,
       roundTimer: r2(snap.roundTimer),
       phaseTimer: r2(snap.phaseTimer),
+      slowMoTimer: snap.slowMoTimer !== undefined ? r2(snap.slowMoTimer) : undefined,
       tick: ++this.p2pBroadcastTick,
       events: [],
       hazard,
@@ -1083,6 +1352,10 @@ export class GameController {
         powerTimer: r2(f.powerTimer),
         emoteTimer: r2(f.emoteTimer),
         invulnTimer: r2(f.invulnTimer),
+        frozenTimer: f.frozenTimer !== undefined ? r2(f.frozenTimer) : undefined,
+        shockedTimer: f.shockedTimer !== undefined ? r2(f.shockedTimer) : undefined,
+        struggleProgress:
+          f.struggleProgress !== undefined ? r2(f.struggleProgress) : undefined,
       })),
       weapons: snap.weapons.map((w) => ({
         ...w,
@@ -1096,7 +1369,93 @@ export class GameController {
         fuseTimer: r2(w.fuseTimer),
         dropTargetY: r2(w.dropTargetY),
       })),
+      projectiles: snap.projectiles?.map((p) => ({
+        ...p,
+        x: r2(p.x),
+        y: r2(p.y),
+        z: r2(p.z),
+        vx: r2(p.vx),
+        vy: r2(p.vy),
+        vz: r2(p.vz),
+        rotY: r2(p.rotY),
+      })),
+      ball: snap.ball
+        ? {
+            ...snap.ball,
+            x: r2(snap.ball.x),
+            y: r2(snap.ball.y),
+            z: r2(snap.ball.z),
+            vx: r2(snap.ball.vx),
+            vy: r2(snap.ball.vy),
+            vz: r2(snap.ball.vz),
+            spinX: r2(snap.ball.spinX),
+            spinZ: r2(snap.ball.spinZ),
+          }
+        : snap.ball,
+      koth: snap.koth
+        ? {
+            ...snap.koth,
+            x: r2(snap.koth.x),
+            y: r2(snap.koth.y),
+            z: r2(snap.koth.z),
+            progressByKey: Object.fromEntries(
+              Object.entries(snap.koth.progressByKey).map(([k, v]) => [k, r2(v)])
+            ),
+          }
+        : snap.koth,
     };
+  }
+
+  private loadProfile(): StoredProfile {
+    const fallback: StoredProfile = {
+      name: 'Người Chơi',
+      animal: 'corgi',
+      loadout: { ...DEFAULT_LOADOUT },
+      wins: 0,
+      kos: 0,
+      winStreak: 0,
+    };
+    try {
+      const raw = window.localStorage?.getItem(PROFILE_STORAGE_KEY);
+      if (!raw) return fallback;
+      const parsed = JSON.parse(raw) as Partial<StoredProfile>;
+      const animal =
+        typeof parsed.animal === 'string' && ANIMAL_IDS.includes(parsed.animal as AnimalId)
+          ? (parsed.animal as AnimalId)
+          : fallback.animal;
+      const name =
+        typeof parsed.name === 'string' && parsed.name.trim().length > 0
+          ? parsed.name.trim().slice(0, 16)
+          : fallback.name;
+      const cleanInt = (v: unknown): number =>
+        typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0;
+      return {
+        name,
+        animal,
+        loadout: normalizeLoadout(parsed.loadout),
+        wins: cleanInt(parsed.wins),
+        kos: cleanInt(parsed.kos),
+        winStreak: cleanInt(parsed.winStreak),
+      };
+    } catch {
+      return fallback;
+    }
+  }
+
+  private saveProfile(): void {
+    try {
+      const payload: StoredProfile = {
+        name: this.playerName.trim().slice(0, 16) || 'Người Chơi',
+        animal: this.selectedAnimal,
+        loadout: this.selectedLoadout,
+        wins: this.profileWins,
+        kos: this.profileKos,
+        winStreak: this.soloWinStreak,
+      };
+      window.localStorage?.setItem(PROFILE_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore storage failures
+    }
   }
 
   private loadGraphicsQuality(): GraphicsQuality {

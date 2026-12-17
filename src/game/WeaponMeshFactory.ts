@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { WeaponSnapshot, WeaponType } from '../../shared/types';
+import type { BallSnapshot, ProjectileSnapshot, WeaponSnapshot, WeaponType } from '../../shared/types';
 
 export interface WeaponVisual {
   id: string;
@@ -17,6 +17,22 @@ export interface WeaponVisual {
   renderPos: THREE.Vector3;
 }
 
+export interface ProjectileVisual {
+  id: string;
+  kind: ProjectileSnapshot['kind'];
+  root: THREE.Group;
+  bodyGroup: THREE.Group;
+  dangerRing: THREE.Mesh | null;
+  renderPos: THREE.Vector3;
+}
+
+export interface BallVisual {
+  root: THREE.Group;
+  ballMesh: THREE.Mesh;
+  shadowMesh: THREE.Mesh;
+  renderPos: THREE.Vector3;
+}
+
 interface WeaponTextureCache {
   panBumpMap: THREE.CanvasTexture;
   panRoughnessMap: THREE.CanvasTexture;
@@ -30,6 +46,10 @@ interface WeaponTextureCache {
   malletDrumMap: THREE.CanvasTexture;
   candySwirlMap: THREE.CanvasTexture;
   candyFoilMap: THREE.CanvasTexture;
+  taserHazardMap: THREE.CanvasTexture;
+  soccerBallMap: THREE.CanvasTexture;
+  soccerBallBumpMap: THREE.CanvasTexture;
+  softShadowMap: THREE.CanvasTexture;
 }
 
 let cachedTextures: WeaponTextureCache | null = null;
@@ -326,6 +346,135 @@ function getWeaponTextureCache(): WeaponTextureCache {
     foilCtx.fillRect(i * 8 + 1, 0, 2, 128);
   }
 
+  // 9. Taser yellow/black hazard chevron stripe texture
+  const [hazardCanvas, hazardCtx] = createCanvas(128, 128);
+  hazardCtx.fillStyle = '#ffc300';
+  hazardCtx.fillRect(0, 0, 128, 128);
+  hazardCtx.fillStyle = '#1b1f29';
+  for (let i = -128; i < 256; i += 32) {
+    hazardCtx.beginPath();
+    hazardCtx.moveTo(i, 0);
+    hazardCtx.lineTo(i + 16, 0);
+    hazardCtx.lineTo(i + 144, 128);
+    hazardCtx.lineTo(i + 128, 128);
+    hazardCtx.closePath();
+    hazardCtx.fill();
+  }
+
+  // 10. 512x512 procedural classic stitched pentagon soccer ball texture + bumpMap
+  const [soccerCanvas, soccerCtx] = createCanvas(512, 512);
+  const [soccerBumpCanvas, soccerBumpCtx] = createCanvas(512, 512);
+  soccerCtx.fillStyle = '#f8fafc';
+  soccerCtx.fillRect(0, 0, 512, 512);
+  soccerBumpCtx.fillStyle = '#b4b4b4';
+  soccerBumpCtx.fillRect(0, 0, 512, 512);
+
+  // Subtle pebbled leather grain on white panels
+  for (let i = 0; i < 1400; i++) {
+    const gx = pseudoNoise(i * 4.1) * 512;
+    const gy = pseudoNoise(i * 9.7) * 512;
+    const gShade = 232 + Math.floor(pseudoNoise(i * 15.3) * 20);
+    soccerCtx.fillStyle = `rgba(${gShade},${gShade + 2},248,0.45)`;
+    soccerCtx.fillRect(gx, gy, 2, 2);
+  }
+
+  // Equirectangular pentagon centers + stitched seam network
+  const drawPentagon = (
+    cx: number,
+    cy: number,
+    rx: number,
+    ry: number,
+    rot: number,
+    fillBlack: boolean
+  ) => {
+    for (const wrapX of [-512, 0, 512]) {
+      const px0 = cx + wrapX;
+      soccerCtx.beginPath();
+      soccerBumpCtx.beginPath();
+      for (let k = 0; k < 5; k++) {
+        const a = rot + (k / 5) * Math.PI * 2;
+        const vx = px0 + Math.cos(a) * rx;
+        const vy = cy + Math.sin(a) * ry;
+        if (k === 0) {
+          soccerCtx.moveTo(vx, vy);
+          soccerBumpCtx.moveTo(vx, vy);
+        } else {
+          soccerCtx.lineTo(vx, vy);
+          soccerBumpCtx.lineTo(vx, vy);
+        }
+      }
+      soccerCtx.closePath();
+      soccerBumpCtx.closePath();
+      if (fillBlack) {
+        soccerCtx.fillStyle = '#1b202b';
+        soccerCtx.fill();
+      }
+      soccerCtx.strokeStyle = '#94a3b8';
+      soccerCtx.lineWidth = 3;
+      soccerCtx.stroke();
+      soccerBumpCtx.strokeStyle = '#404040';
+      soccerBumpCtx.lineWidth = 5;
+      soccerBumpCtx.stroke();
+
+      // Radiating panel seams from pentagon vertices
+      for (let k = 0; k < 5; k++) {
+        const a = rot + (k / 5) * Math.PI * 2;
+        const vx = px0 + Math.cos(a) * rx;
+        const vy = cy + Math.sin(a) * ry;
+        const ex = px0 + Math.cos(a) * rx * 1.95;
+        const ey = cy + Math.sin(a) * ry * 1.95;
+        soccerCtx.strokeStyle = '#cbd5e1';
+        soccerCtx.lineWidth = 2.6;
+        soccerCtx.beginPath();
+        soccerCtx.moveTo(vx, vy);
+        soccerCtx.lineTo(ex, ey);
+        soccerCtx.stroke();
+
+        soccerBumpCtx.strokeStyle = '#4e4e4e';
+        soccerBumpCtx.lineWidth = 4;
+        soccerBumpCtx.beginPath();
+        soccerBumpCtx.moveTo(vx, vy);
+        soccerBumpCtx.lineTo(ex, ey);
+        soccerBumpCtx.stroke();
+      }
+    }
+  };
+
+  // Top & bottom polar black bands
+  soccerCtx.fillStyle = '#1b202b';
+  soccerCtx.fillRect(0, 0, 512, 34);
+  soccerCtx.fillRect(0, 478, 512, 34);
+  soccerBumpCtx.strokeStyle = '#404040';
+  soccerBumpCtx.lineWidth = 4;
+  soccerBumpCtx.beginPath();
+  soccerBumpCtx.moveTo(0, 34);
+  soccerBumpCtx.lineTo(512, 34);
+  soccerBumpCtx.moveTo(0, 478);
+  soccerBumpCtx.lineTo(512, 478);
+  soccerBumpCtx.stroke();
+
+  // Upper & lower pentagon rings (5 panels each)
+  for (let i = 0; i < 5; i++) {
+    const uUpper = ((i + 0.2) / 5) * 512;
+    drawPentagon(uUpper, 158, 36, 31, -Math.PI / 2, true);
+    const uLower = ((i + 0.7) / 5) * 512;
+    drawPentagon(uLower, 354, 36, 31, Math.PI / 2, true);
+  }
+  // Equatorial pentagon row (5 panels)
+  for (let i = 0; i < 5; i++) {
+    const uMid = ((i + 0.45) / 5) * 512;
+    drawPentagon(uMid, 256, 33, 33, 0, i % 2 === 0);
+  }
+
+  // 11. Soft radial shadow texture for ball ground shadow
+  const [shadowCanvas, shadowCtx] = createCanvas(128, 128);
+  const sGrad = shadowCtx.createRadialGradient(64, 64, 8, 64, 64, 60);
+  sGrad.addColorStop(0, 'rgba(15, 23, 42, 0.56)');
+  sGrad.addColorStop(0.65, 'rgba(15, 23, 42, 0.22)');
+  sGrad.addColorStop(1, 'rgba(15, 23, 42, 0)');
+  shadowCtx.fillStyle = sGrad;
+  shadowCtx.fillRect(0, 0, 128, 128);
+
   cachedTextures = {
     panBumpMap: makeTexture(panBumpCanvas, false, 2, 2),
     panRoughnessMap: makeTexture(panRoughCanvas, false, 2, 2),
@@ -339,6 +488,10 @@ function getWeaponTextureCache(): WeaponTextureCache {
     malletDrumMap: makeTexture(malletCanvas, true, 1, 1),
     candySwirlMap: makeTexture(candyCanvas, true, 1, 1),
     candyFoilMap: makeTexture(foilCanvas, true, 2, 1),
+    taserHazardMap: makeTexture(hazardCanvas, true, 2, 1),
+    soccerBallMap: makeTexture(soccerCanvas, true, 1, 1),
+    soccerBallBumpMap: makeTexture(soccerBumpCanvas, false, 1, 1),
+    softShadowMap: makeTexture(shadowCanvas, true, 1, 1),
   };
   return cachedTextures;
 }
@@ -1001,6 +1154,294 @@ export function createWeaponModel(type: WeaponType): {
       group.add(candyOrbiters);
       break;
     }
+
+    case 'freeze': {
+      const cryoShellMat = new THREE.MeshPhysicalMaterial({
+        color: 0x5cc9ff,
+        roughness: 0.24,
+        metalness: 0.18,
+        clearcoat: 0.65,
+      });
+      const snowTrimMat = new THREE.MeshStandardMaterial({
+        color: 0xeef9ff,
+        roughness: 0.32,
+        metalness: 0.1,
+      });
+      const chromeMat = new THREE.MeshStandardMaterial({
+        color: 0xc8d6e5,
+        roughness: 0.2,
+        metalness: 0.88,
+      });
+      const gripMat = new THREE.MeshStandardMaterial({
+        color: 0x1d3557,
+        roughness: 0.62,
+        metalness: 0.1,
+      });
+      const cryoCoreMat = new THREE.MeshPhysicalMaterial({
+        color: 0x72efdd,
+        emissive: 0x00b4d8,
+        emissiveIntensity: 0.92,
+        roughness: 0.1,
+        clearcoat: 1.0,
+        transparent: true,
+        opacity: 0.86,
+      });
+
+      // Ergonomic grip
+      const grip = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.22, 0.11), gripMat);
+      grip.position.set(0, -0.07, 0.01);
+      grip.rotation.x = -0.24;
+      grip.castShadow = true;
+      group.add(grip);
+
+      // Rounded sci-fi blaster receiver & snow-blue barrel housing
+      const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.095, 0.28, 8, 16), cryoShellMat);
+      body.rotation.x = Math.PI / 2;
+      body.position.set(0, 0.08, 0.18);
+      body.castShadow = true;
+      group.add(body);
+
+      const shroud = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.12, 0.26), snowTrimMat);
+      shroud.position.set(0, 0.11, 0.22);
+      shroud.castShadow = true;
+      group.add(shroud);
+
+      // Glowing translucent icy crystal barrel core
+      const iceCore = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.062, 0.34, 14), cryoCoreMat);
+      iceCore.rotation.x = Math.PI / 2;
+      iceCore.position.set(0, 0.08, 0.34);
+      group.add(iceCore);
+
+      // Brushed chrome cooling fins & flared cryo nozzle
+      for (let f = 0; f < 3; f++) {
+        const fin = new THREE.Mesh(new THREE.TorusGeometry(0.084, 0.012, 6, 18), chromeMat);
+        fin.position.set(0, 0.08, 0.28 + f * 0.085);
+        group.add(fin);
+      }
+
+      const muzzle = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.075, 0.11, 16), chromeMat);
+      muzzle.rotation.x = Math.PI / 2;
+      muzzle.position.set(0, 0.08, 0.54);
+      muzzle.castShadow = true;
+      group.add(muzzle);
+
+      // Translucent cryo canister slung beneath barrel
+      const canister = new THREE.Mesh(new THREE.CapsuleGeometry(0.056, 0.16, 6, 12), cryoCoreMat);
+      canister.rotation.x = Math.PI / 2;
+      canister.position.set(0, -0.02, 0.26);
+      group.add(canister);
+
+      const canisterCap = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.03, 12), chromeMat);
+      canisterCap.rotation.x = Math.PI / 2;
+      canisterCap.position.set(0, -0.02, 0.36);
+      group.add(canisterCap);
+      break;
+    }
+
+    case 'taser': {
+      const yellowMat = new THREE.MeshPhysicalMaterial({
+        color: 0xffc300,
+        roughness: 0.34,
+        metalness: 0.08,
+        clearcoat: 0.42,
+      });
+      const hazardMat = new THREE.MeshStandardMaterial({
+        map: tex.taserHazardMap,
+        color: 0xffffff,
+        roughness: 0.46,
+        metalness: 0.1,
+      });
+      const charcoalMat = new THREE.MeshStandardMaterial({
+        color: 0x20242e,
+        roughness: 0.52,
+        metalness: 0.34,
+      });
+      const chromeMat = new THREE.MeshStandardMaterial({
+        color: 0xdbe4ee,
+        roughness: 0.18,
+        metalness: 0.92,
+      });
+      const arcMat = new THREE.MeshBasicMaterial({
+        color: 0x38e8ff,
+      });
+
+      // Tactical handle
+      const grip = new THREE.Mesh(new THREE.BoxGeometry(0.082, 0.21, 0.11), charcoalMat);
+      grip.position.set(0, -0.065, 0.0);
+      grip.rotation.x = -0.22;
+      grip.castShadow = true;
+      group.add(grip);
+
+      // Rugged stunner frame + hazard warning top plate
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(0.145, 0.145, 0.34), yellowMat);
+      frame.position.set(0, 0.075, 0.16);
+      frame.castShadow = true;
+      group.add(frame);
+
+      const stripePlate = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.048, 0.22), hazardMat);
+      stripePlate.position.set(0, 0.075, 0.15);
+      group.add(stripePlate);
+
+      const frontBlock = new THREE.Mesh(new THREE.BoxGeometry(0.135, 0.13, 0.09), charcoalMat);
+      frontBlock.position.set(0, 0.075, 0.36);
+      frontBlock.castShadow = true;
+      group.add(frontBlock);
+
+      // Twin chrome electrode prongs + glowing electric blue arc coil
+      for (const side of [-1, 1]) {
+        const prong = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.018, 0.17, 10), chromeMat);
+        prong.rotation.x = Math.PI / 2;
+        prong.position.set(side * 0.046, 0.082, 0.48);
+        group.add(prong);
+
+        const tip = new THREE.Mesh(new THREE.SphereGeometry(0.02, 8, 8), arcMat);
+        tip.position.set(side * 0.046, 0.082, 0.565);
+        group.add(tip);
+      }
+
+      const arcCoil = new THREE.Mesh(new THREE.TorusGeometry(0.056, 0.014, 6, 16), arcMat);
+      arcCoil.rotation.x = Math.PI / 2;
+      arcCoil.position.set(0, 0.082, 0.48);
+      group.add(arcCoil);
+
+      const arcBridge = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.018, 0.018), arcMat);
+      arcBridge.position.set(0, 0.082, 0.555);
+      arcBridge.rotation.z = 0.22;
+      group.add(arcBridge);
+      break;
+    }
+
+    case 'plunger': {
+      const woodMat = new THREE.MeshPhysicalMaterial({
+        map: tex.walnutMap,
+        color: 0xd99b66,
+        roughness: 0.42,
+        metalness: 0.04,
+        clearcoat: 0.38,
+      });
+      const brassMat = new THREE.MeshStandardMaterial({
+        color: 0xe6b64c,
+        roughness: 0.26,
+        metalness: 0.85,
+      });
+      const rubberMat = new THREE.MeshPhysicalMaterial({
+        color: 0xe6294b,
+        roughness: 0.32,
+        metalness: 0.04,
+        clearcoat: 0.65,
+      });
+      const stringMat = new THREE.MeshStandardMaterial({
+        color: 0xfff3d6,
+        roughness: 0.72,
+      });
+
+      // Varnished crossbow stock + grip
+      const grip = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.2, 0.1), woodMat);
+      grip.position.set(0, -0.06, -0.02);
+      grip.rotation.x = -0.25;
+      grip.castShadow = true;
+      group.add(grip);
+
+      const stock = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.085, 0.54), woodMat);
+      stock.position.set(0, 0.055, 0.18);
+      stock.castShadow = true;
+      group.add(stock);
+
+      // Curved brass bow limbs spanning ±X
+      const bowCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(-0.3, 0.06, 0.26),
+        new THREE.Vector3(-0.16, 0.065, 0.4),
+        new THREE.Vector3(0, 0.07, 0.43),
+        new THREE.Vector3(0.16, 0.065, 0.4),
+        new THREE.Vector3(0.3, 0.06, 0.26),
+      ]);
+      const bowLimb = new THREE.Mesh(new THREE.TubeGeometry(bowCurve, 18, 0.022, 8, false), brassMat);
+      bowLimb.castShadow = true;
+      group.add(bowLimb);
+
+      // Taut bowstring
+      const stringMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.6, 6), stringMat);
+      stringMesh.rotation.z = Math.PI / 2;
+      stringMesh.position.set(0, 0.065, 0.26);
+      group.add(stringMesh);
+
+      // Loaded wooden dart shaft + glossy crimson rubber suction cup plunger
+      const dartShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.44, 10), woodMat);
+      dartShaft.rotation.x = Math.PI / 2;
+      dartShaft.position.set(0, 0.115, 0.34);
+      group.add(dartShaft);
+
+      const cupProfile = [
+        new THREE.Vector2(0.001, -0.02),
+        new THREE.Vector2(0.042, -0.02),
+        new THREE.Vector2(0.068, 0.04),
+        new THREE.Vector2(0.132, 0.115),
+        new THREE.Vector2(0.142, 0.135),
+        new THREE.Vector2(0.122, 0.138),
+        new THREE.Vector2(0.065, 0.06),
+        new THREE.Vector2(0.001, 0.045),
+      ];
+      const suctionCup = new THREE.Mesh(new THREE.LatheGeometry(cupProfile, 22), rubberMat);
+      suctionCup.rotation.x = Math.PI / 2;
+      suctionCup.position.set(0, 0.115, 0.54);
+      suctionCup.castShadow = true;
+      group.add(suctionCup);
+      break;
+    }
+
+    case 'banana': {
+      const yellowMat = new THREE.MeshPhysicalMaterial({
+        color: 0xffe135,
+        roughness: 0.28,
+        metalness: 0.04,
+        clearcoat: 0.55,
+      });
+      const innerMat = new THREE.MeshStandardMaterial({
+        color: 0xfff5bd,
+        roughness: 0.68,
+      });
+      const tipMat = new THREE.MeshStandardMaterial({
+        color: 0x4a2e16,
+        roughness: 0.8,
+      });
+
+      // Curved glossy cartoon banana arc
+      const bananaCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, -0.08, -0.14),
+        new THREE.Vector3(0.05, 0.07, 0.08),
+        new THREE.Vector3(0.03, 0.15, 0.3),
+        new THREE.Vector3(-0.04, 0.08, 0.48),
+      ]);
+      const body = new THREE.Mesh(new THREE.TubeGeometry(bananaCurve, 18, 0.088, 12, false), yellowMat);
+      body.castShadow = true;
+      group.add(body);
+
+      // Dark stem & tip caps
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.046, 0.1, 8), tipMat);
+      stem.position.set(0, -0.11, -0.17);
+      stem.rotation.x = 0.85;
+      group.add(stem);
+
+      const blossom = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.09, 8), tipMat);
+      blossom.position.set(-0.055, 0.05, 0.51);
+      blossom.rotation.x = 2.05;
+      group.add(blossom);
+
+      // Playful peeled petal collar
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI * 2;
+        const petal = new THREE.Mesh(new THREE.CapsuleGeometry(0.032, 0.13, 6, 8), yellowMat);
+        petal.position.set(-0.02 + Math.cos(a) * 0.095, 0.11 + Math.sin(a) * 0.06, 0.37);
+        petal.rotation.z = a + 0.8;
+        petal.rotation.x = 0.55;
+        group.add(petal);
+      }
+
+      const fruitTip = new THREE.Mesh(new THREE.SphereGeometry(0.058, 10, 8), innerMat);
+      fruitTip.position.set(0.01, 0.13, 0.35);
+      group.add(fruitTip);
+      break;
+    }
   }
 
   return {
@@ -1229,6 +1670,349 @@ export class WeaponMeshFactory {
 
     return group;
   }
+}
+
+export function createProjectileVisual(p: ProjectileSnapshot): ProjectileVisual {
+  const tex = getWeaponTextureCache();
+  const root = new THREE.Group();
+  const bodyGroup = new THREE.Group();
+  root.add(bodyGroup);
+  let dangerRing: THREE.Mesh | null = null;
+
+  switch (p.kind) {
+    case 'freeze_bolt': {
+      const iceMat = new THREE.MeshPhysicalMaterial({
+        color: 0x72efdd,
+        emissive: 0x00b4d8,
+        emissiveIntensity: 0.95,
+        roughness: 0.1,
+        clearcoat: 1.0,
+        transparent: true,
+        opacity: 0.88,
+      });
+      const coreMat = new THREE.MeshBasicMaterial({ color: 0xeaffff });
+      const glowMat = new THREE.MeshBasicMaterial({
+        color: 0x38e8ff,
+        transparent: true,
+        opacity: 0.36,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+
+      const spear = new THREE.Mesh(new THREE.OctahedronGeometry(0.18, 0), iceMat);
+      spear.scale.set(0.62, 0.62, 2.35);
+      bodyGroup.add(spear);
+
+      const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.09, 0), coreMat);
+      core.scale.set(0.55, 0.55, 2.45);
+      bodyGroup.add(core);
+
+      const starGeo = createStarShapeGeometry(0.22, 0.065, 4, 0);
+      const fins = new THREE.Mesh(starGeo, iceMat);
+      fins.position.z = -0.14;
+      bodyGroup.add(fins);
+
+      const halo = new THREE.Mesh(new THREE.SphereGeometry(0.28, 10, 8), glowMat);
+      halo.scale.set(1, 1, 1.8);
+      bodyGroup.add(halo);
+      break;
+    }
+
+    case 'plunger_dart': {
+      const woodMat = new THREE.MeshStandardMaterial({
+        map: tex.walnutMap,
+        color: 0xd99b66,
+        roughness: 0.45,
+      });
+      const rubberMat = new THREE.MeshPhysicalMaterial({
+        color: 0xe6294b,
+        roughness: 0.32,
+        clearcoat: 0.68,
+      });
+      const brassMat = new THREE.MeshStandardMaterial({
+        color: 0xe6b64c,
+        roughness: 0.28,
+        metalness: 0.82,
+      });
+
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.46, 10), woodMat);
+      shaft.rotation.x = Math.PI / 2;
+      shaft.position.z = -0.06;
+      shaft.castShadow = true;
+      bodyGroup.add(shaft);
+
+      const tailRing = new THREE.Mesh(new THREE.TorusGeometry(0.036, 0.01, 6, 12), brassMat);
+      tailRing.position.z = -0.28;
+      bodyGroup.add(tailRing);
+
+      const cupProfile = [
+        new THREE.Vector2(0.001, -0.02),
+        new THREE.Vector2(0.044, -0.02),
+        new THREE.Vector2(0.072, 0.042),
+        new THREE.Vector2(0.142, 0.12),
+        new THREE.Vector2(0.152, 0.142),
+        new THREE.Vector2(0.13, 0.145),
+        new THREE.Vector2(0.068, 0.062),
+        new THREE.Vector2(0.001, 0.045),
+      ];
+      const cup = new THREE.Mesh(new THREE.LatheGeometry(cupProfile, 22), rubberMat);
+      cup.rotation.x = Math.PI / 2;
+      cup.position.z = 0.16;
+      cup.castShadow = true;
+      bodyGroup.add(cup);
+      break;
+    }
+
+    case 'banana_trap': {
+      const yellowMat = new THREE.MeshPhysicalMaterial({
+        color: 0xffe135,
+        roughness: 0.28,
+        clearcoat: 0.55,
+      });
+      const innerMat = new THREE.MeshStandardMaterial({
+        color: 0xfff6c7,
+        roughness: 0.72,
+      });
+      const stemMat = new THREE.MeshStandardMaterial({
+        color: 0x4a2e16,
+        roughness: 0.82,
+      });
+
+      // Splayed 3-petal yellow banana peel resting on floor
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI * 2;
+        const petalGroup = new THREE.Group();
+        petalGroup.rotation.y = a;
+
+        const petalCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(0, 0.17, 0.02),
+          new THREE.Vector3(0, 0.12, 0.15),
+          new THREE.Vector3(0, 0.03, 0.3),
+          new THREE.Vector3(0, 0.055, 0.42),
+        ]);
+        const petal = new THREE.Mesh(
+          new THREE.TubeGeometry(petalCurve, 10, 0.052, 8, false),
+          yellowMat
+        );
+        petal.scale.set(1.25, 0.55, 1);
+        petal.castShadow = true;
+        petalGroup.add(petal);
+
+        const tip = new THREE.Mesh(new THREE.SphereGeometry(0.035, 8, 6), stemMat);
+        tip.position.set(0, 0.04, 0.42);
+        petalGroup.add(tip);
+
+        bodyGroup.add(petalGroup);
+      }
+
+      const center = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 8), innerMat);
+      center.position.y = 0.14;
+      bodyGroup.add(center);
+
+      const topStem = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.042, 0.09, 8), stemMat);
+      topStem.position.y = 0.21;
+      topStem.castShadow = true;
+      bodyGroup.add(topStem);
+
+      const ringGeo = new THREE.RingGeometry(0.55, 0.72, 24);
+      ringGeo.rotateX(-Math.PI / 2);
+      dangerRing = new THREE.Mesh(
+        ringGeo,
+        new THREE.MeshBasicMaterial({
+          color: 0xffd13b,
+          transparent: true,
+          opacity: 0.55,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+      dangerRing.position.y = 0.03;
+      dangerRing.visible = Boolean(p.armed);
+      root.add(dangerRing);
+      break;
+    }
+
+    case 'tomato': {
+      const tomatoMat = new THREE.MeshPhysicalMaterial({
+        color: 0xef233c,
+        roughness: 0.22,
+        clearcoat: 0.78,
+        clearcoatRoughness: 0.14,
+      });
+      const leafMat = new THREE.MeshStandardMaterial({
+        color: 0x38b000,
+        roughness: 0.65,
+      });
+
+      const fruit = new THREE.Mesh(new THREE.SphereGeometry(0.22, 16, 12), tomatoMat);
+      fruit.scale.set(1.06, 0.84, 1.06);
+      fruit.castShadow = true;
+      bodyGroup.add(fruit);
+
+      const calyxGeo = createStarShapeGeometry(0.11, 0.038, 5, 0.012);
+      const calyx = new THREE.Mesh(calyxGeo, leafMat);
+      calyx.rotation.x = Math.PI / 2;
+      calyx.position.y = 0.18;
+      bodyGroup.add(calyx);
+
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.022, 0.06, 6), leafMat);
+      stem.position.y = 0.21;
+      bodyGroup.add(stem);
+      break;
+    }
+  }
+
+  const visual: ProjectileVisual = {
+    id: p.id,
+    kind: p.kind,
+    root,
+    bodyGroup,
+    dangerRing,
+    renderPos: new THREE.Vector3(p.x, p.y, p.z),
+  };
+  updateProjectileVisual(visual, p, 0, 1 / 60, 0);
+  return visual;
+}
+
+export function updateProjectileVisual(
+  v: ProjectileVisual,
+  p: ProjectileSnapshot,
+  time: number,
+  dt = 1 / 60,
+  leadTime = 0
+): void {
+  const targetX = p.x + p.vx * leadTime;
+  const targetY = p.y + p.vy * leadTime;
+  const targetZ = p.z + p.vz * leadTime;
+  const dx = targetX - v.renderPos.x;
+  const dy = targetY - v.renderPos.y;
+  const dz = targetZ - v.renderPos.z;
+  const distSq = dx * dx + dy * dy + dz * dz;
+
+  if (distSq > 25) {
+    v.renderPos.set(targetX, targetY, targetZ);
+  } else {
+    const alpha = 1 - Math.exp(-24 * dt);
+    v.renderPos.x += dx * alpha;
+    v.renderPos.y += dy * alpha;
+    v.renderPos.z += dz * alpha;
+  }
+
+  v.bodyGroup.position.copy(v.renderPos);
+
+  if (p.kind === 'freeze_bolt' || p.kind === 'plunger_dart') {
+    const speedSq = p.vx * p.vx + p.vy * p.vy + p.vz * p.vz;
+    if (speedSq > 0.05) {
+      v.bodyGroup.lookAt(
+        v.renderPos.x + p.vx,
+        v.renderPos.y + p.vy,
+        v.renderPos.z + p.vz
+      );
+    } else {
+      v.bodyGroup.rotation.set(0, p.rotY, 0);
+    }
+    if (p.kind === 'freeze_bolt') {
+      v.bodyGroup.rotateZ(time * 14);
+    }
+  } else if (p.kind === 'banana_trap') {
+    v.bodyGroup.rotation.set(0, p.rotY, 0);
+    if (v.dangerRing) {
+      v.dangerRing.visible = Boolean(p.armed);
+      if (p.armed) {
+        v.dangerRing.position.set(v.renderPos.x, v.renderPos.y + 0.03, v.renderPos.z);
+        const pulse = 0.9 + Math.sin(time * 8.5) * 0.12;
+        v.dangerRing.scale.setScalar(pulse);
+        (v.dangerRing.material as THREE.MeshBasicMaterial).opacity =
+          0.42 + Math.sin(time * 8.5) * 0.2;
+      }
+    }
+  } else if (p.kind === 'tomato') {
+    v.bodyGroup.rotation.set(time * 12, p.rotY + time * 9, time * 10);
+  }
+}
+
+export function disposeProjectileVisual(v: ProjectileVisual): void {
+  disposeHierarchy(v.root);
+}
+
+export function createSoccerBallVisual(radius = 1.15): BallVisual {
+  const tex = getWeaponTextureCache();
+  const root = new THREE.Group();
+
+  const ballMat = new THREE.MeshPhysicalMaterial({
+    map: tex.soccerBallMap,
+    bumpMap: tex.soccerBallBumpMap,
+    bumpScale: 0.016,
+    color: 0xffffff,
+    roughness: 0.34,
+    metalness: 0.04,
+    clearcoat: 0.45,
+    clearcoatRoughness: 0.22,
+  });
+  const ballMesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 32, 24), ballMat);
+  ballMesh.castShadow = true;
+  ballMesh.receiveShadow = true;
+  ballMesh.position.set(0, radius, 0);
+  root.add(ballMesh);
+
+  const shadowGeo = new THREE.PlaneGeometry(radius * 2.2, radius * 2.2);
+  shadowGeo.rotateX(-Math.PI / 2);
+  const shadowMat = new THREE.MeshBasicMaterial({
+    map: tex.softShadowMap,
+    transparent: true,
+    opacity: 0.72,
+    depthWrite: false,
+  });
+  const shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
+  shadowMesh.position.set(0, 0.025, 0);
+  root.add(shadowMesh);
+
+  return {
+    root,
+    ballMesh,
+    shadowMesh,
+    renderPos: new THREE.Vector3(0, radius, 0),
+  };
+}
+
+export function updateSoccerBallVisual(
+  v: BallVisual,
+  ball: BallSnapshot,
+  dt = 1 / 60,
+  leadTime = 0
+): void {
+  const targetX = ball.x + ball.vx * leadTime;
+  const targetY = ball.y + ball.vy * leadTime;
+  const targetZ = ball.z + ball.vz * leadTime;
+  const dx = targetX - v.renderPos.x;
+  const dy = targetY - v.renderPos.y;
+  const dz = targetZ - v.renderPos.z;
+  const distSq = dx * dx + dy * dy + dz * dz;
+
+  if (distSq > 25) {
+    v.renderPos.set(targetX, targetY, targetZ);
+  } else {
+    const alpha = 1 - Math.exp(-24 * dt);
+    v.renderPos.x += dx * alpha;
+    v.renderPos.y += dy * alpha;
+    v.renderPos.z += dz * alpha;
+  }
+
+  v.ballMesh.position.copy(v.renderPos);
+  const rollRadius = Math.max(0.4, ball.radius);
+  v.ballMesh.rotation.x += (ball.vz / rollRadius) * dt;
+  v.ballMesh.rotation.z -= (ball.vx / rollRadius) * dt;
+
+  const heightAboveGround = Math.max(0, v.renderPos.y - ball.radius);
+  const shadowScale = Math.max(0.45, 1 - heightAboveGround * 0.14);
+  v.shadowMesh.position.set(v.renderPos.x, 0.025, v.renderPos.z);
+  v.shadowMesh.scale.setScalar(shadowScale);
+  (v.shadowMesh.material as THREE.MeshBasicMaterial).opacity =
+    Math.max(0.18, 0.72 - heightAboveGround * 0.12);
+}
+
+export function disposeBallVisual(v: BallVisual): void {
+  disposeHierarchy(v.root);
 }
 
 export function disposeHierarchy(root: THREE.Object3D): void {

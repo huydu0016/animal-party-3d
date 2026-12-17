@@ -1,10 +1,11 @@
 import * as CANNON from 'cannon-es';
-import type { HazardSnapshot, IceTileState, MapId } from '../types';
+import type { HazardSnapshot, IceTileState, MapId, TeamId } from '../types';
 import { MAPS } from '../constants';
 
 export const COL_ARENA = 1;
 export const COL_FIGHTER = 2;
 export const COL_WEAPON = 4;
+export const COL_BALL = 8;
 
 interface IceTileInternal extends IceTileState {
   body: CANNON.Body;
@@ -42,16 +43,19 @@ export interface ArenaHazardEvent {
 
 export interface ArenaHandle {
   map: MapId;
+  arenaMaterial: CANNON.Material;
   arenaBodies: CANNON.Body[];
   isOverSafeGround(x: number, z: number, margin?: number): boolean;
   getSafeDropPoint(rng?: () => number): { x: number; y: number; z: number };
   getSurfaceY(x: number, z: number): number | null;
+  getKothCenter(): { x: number; y: number; z: number };
   updateHazard(dt: number, roundTimer: number, suddenDeath: boolean): void;
   getHazardSnapshot(): HazardSnapshot;
   getEliminationType(y: number): 'splash' | 'fallout' | null;
   getWindForce(): { fx: number; fz: number };
   getFighterHazardForces?(fighters: ArenaHazardFighterInput[]): ArenaHazardForce[];
   consumeHazardEvents?(): ArenaHazardEvent[];
+  triggerGoalFlash?(team: TeamId): void;
   dispose(): void;
 }
 
@@ -72,7 +76,7 @@ function createStaticBox(
     material,
     position: new CANNON.Vec3(x, y, z),
     collisionFilterGroup: COL_ARENA,
-    collisionFilterMask: COL_FIGHTER | COL_WEAPON,
+    collisionFilterMask: COL_FIGHTER | COL_WEAPON | COL_BALL,
   });
   if (rotY !== 0) {
     body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), rotY);
@@ -158,6 +162,7 @@ export function buildArena(
   mapId: MapId,
   fighterMaterial: CANNON.Material,
   weaponMaterial: CANNON.Material,
+  options?: { isSoccerMode?: boolean },
 ): ArenaHandle {
   const arenaMaterial = new CANNON.Material(`arena_${mapId}`);
   const groundFriction = mapId === 'iceberg' ? 0.04 : MAPS[mapId].friction;
@@ -265,10 +270,12 @@ export function buildArena(
 
     return {
       map: mapId,
+      arenaMaterial,
       arenaBodies,
       isOverSafeGround,
       getSafeDropPoint,
       getSurfaceY,
+      getKothCenter: () => ({ x: 0, y: 2.9, z: 0 }),
       updateHazard(dt: number, _roundTimer: number, suddenDeath: boolean) {
         elapsed += dt;
         if (elapsed >= 18 || suddenDeath) {
@@ -312,7 +319,7 @@ export function buildArena(
         material: arenaMaterial,
         position: new CANNON.Vec3(x, -0.7, z),
         collisionFilterGroup: COL_ARENA,
-        collisionFilterMask: COL_FIGHTER | COL_WEAPON,
+        collisionFilterMask: COL_FIGHTER | COL_WEAPON | COL_BALL,
       });
       body.addShape(new CANNON.Cylinder(radius, radius, 1.4, 6));
       world.addBody(body);
@@ -380,10 +387,12 @@ export function buildArena(
 
     return {
       map: mapId,
+      arenaMaterial,
       arenaBodies,
       isOverSafeGround,
       getSafeDropPoint,
       getSurfaceY,
+      getKothCenter: () => ({ x: 0, y: 0, z: 0 }),
       updateHazard(dt: number, _roundTimer: number, suddenDeath: boolean) {
         elapsed += dt;
         const interval = suddenDeath ? 3.8 : 7.5;
@@ -512,10 +521,12 @@ export function buildArena(
 
     return {
       map: mapId,
+      arenaMaterial,
       arenaBodies,
       isOverSafeGround,
       getSafeDropPoint,
       getSurfaceY,
+      getKothCenter: () => ({ x: 0, y: 0, z: 0 }),
       updateHazard(dt: number, _roundTimer: number, suddenDeath: boolean) {
         const calmDuration = suddenDeath ? 0.6 : 2.0;
         const warnDuration = 2.5;
@@ -656,10 +667,12 @@ export function buildArena(
 
     return {
       map: mapId,
+      arenaMaterial,
       arenaBodies,
       isOverSafeGround,
       getSafeDropPoint,
       getSurfaceY,
+      getKothCenter: () => ({ x: 0, y: 0, z: 0 }),
       updateHazard(dt: number, _roundTimer: number, suddenDeath: boolean) {
         elapsed += dt;
         swayX = Math.sin(elapsed * 2.1) * 0.028;
@@ -755,6 +768,107 @@ export function buildArena(
     };
   }
 
+  if (mapId === 'stadium') {
+    arenaBodies.push(
+      createStaticBox(world, arenaMaterial, 24.0, 1.2, 15.0, 0, -0.6, 0),
+      createStaticBox(world, arenaMaterial, 2.4, 1.2, 6.6, -13.2, -0.6, 0),
+      createStaticBox(world, arenaMaterial, 2.4, 1.2, 6.6, 13.2, -0.6, 0),
+      createStaticBox(world, arenaMaterial, 24.8, 2.2, 0.8, 0, 0.9, 7.9),
+      createStaticBox(world, arenaMaterial, 24.8, 2.2, 0.8, 0, 0.9, -7.9),
+      createStaticBox(world, arenaMaterial, 0.8, 2.2, 4.8, -12.4, 0.9, 5.5),
+      createStaticBox(world, arenaMaterial, 0.8, 2.2, 4.8, -12.4, 0.9, -5.5),
+      createStaticBox(world, arenaMaterial, 0.8, 2.2, 4.8, 12.4, 0.9, 5.5),
+      createStaticBox(world, arenaMaterial, 0.8, 2.2, 4.8, 12.4, 0.9, -5.5),
+      createStaticBox(world, arenaMaterial, 0.6, 3.6, 6.8, -14.4, 1.6, 0),
+      createStaticBox(world, arenaMaterial, 0.6, 3.6, 6.8, 14.4, 1.6, 0),
+      createStaticBox(world, arenaMaterial, 2.2, 3.6, 0.4, -13.3, 1.6, 3.2),
+      createStaticBox(world, arenaMaterial, 2.2, 3.6, 0.4, -13.3, 1.6, -3.2),
+      createStaticBox(world, arenaMaterial, 2.2, 3.6, 0.4, 13.3, 1.6, 3.2),
+      createStaticBox(world, arenaMaterial, 2.2, 3.6, 0.4, 13.3, 1.6, -3.2),
+      createStaticBox(world, arenaMaterial, 2.2, 0.4, 6.8, -13.3, 3.5, 0),
+      createStaticBox(world, arenaMaterial, 2.2, 0.4, 6.8, 13.3, 3.5, 0),
+    );
+
+    let lastGoalTeam: TeamId | null = null;
+    let goalFlashTimer = 0;
+    let warning: string | null = null;
+
+    const getSurfaceY = (x: number, z: number): number | null => {
+      const ax = Math.abs(x);
+      const az = Math.abs(z);
+      if (ax <= 12.0 && az <= 7.5) return 0;
+      if (ax <= 14.2 && az <= 3.2) return 0;
+      return null;
+    };
+
+    const isOverSafeGround = (x: number, z: number, margin = 0): boolean => {
+      return (
+        isPointInBox2D(x, z, 0, 0, 12.0, 7.5, margin) ||
+        isPointInBox2D(x, z, -13.2, 0, 1.0, 3.2, margin) ||
+        isPointInBox2D(x, z, 13.2, 0, 1.0, 3.2, margin) ||
+        isPointInBox2D(x, z, 0, 0, 14.2, 3.2, margin)
+      );
+    };
+
+    const getSafeDropPoint = (rng: () => number = Math.random) => ({
+      x: (rng() * 2 - 1) * 9.0,
+      y: 0,
+      z: (rng() * 2 - 1) * 5.2,
+    });
+
+    return {
+      map: mapId,
+      arenaMaterial,
+      arenaBodies,
+      isOverSafeGround,
+      getSafeDropPoint,
+      getSurfaceY,
+      getKothCenter: () => ({ x: 0, y: 0, z: 0 }),
+      updateHazard(dt: number, _roundTimer: number, suddenDeath: boolean) {
+        if (goalFlashTimer > 0) {
+          goalFlashTimer = Math.max(0, goalFlashTimer - dt);
+        }
+        if (goalFlashTimer > 0 && lastGoalTeam) {
+          warning =
+            lastGoalTeam === 'red'
+              ? '⚽ VÀOOO! ĐỘI ĐỎ GHI BÀN!'
+              : '⚽ VÀOOO! ĐỘI XANH GHI BÀN!';
+        } else if (suddenDeath && options?.isSoccerMode) {
+          warning = '⚡ BÀN THẮNG VÀNG! ĐỘI NÀO GHI BÀN THẮNG NGAY!';
+        } else {
+          warning = null;
+        }
+      },
+      triggerGoalFlash(team: TeamId) {
+        lastGoalTeam = team;
+        goalFlashTimer = 2.6;
+        warning =
+          team === 'red' ? '⚽ VÀOOO! ĐỘI ĐỎ GHI BÀN!' : '⚽ VÀOOO! ĐỘI XANH GHI BÀN!';
+      },
+      getHazardSnapshot(): HazardSnapshot {
+        return {
+          map: 'stadium',
+          lastGoalTeam,
+          goalFlashTimer,
+          warning,
+        };
+      },
+      getEliminationType(y: number) {
+        return y < -5.8 ? 'fallout' : null;
+      },
+      getWindForce() {
+        return { fx: 0, fz: 0 };
+      },
+      dispose() {
+        for (const body of arenaBodies) {
+          if (body.world) world.removeBody(body);
+        }
+        world.removeContactMaterial(fighterGroundContact);
+        world.removeContactMaterial(weaponGroundContact);
+      },
+    };
+  }
+
   // volcano
   const addStaticCylinder = (
     x: number,
@@ -770,7 +884,7 @@ export function buildArena(
       material: arenaMaterial,
       position: new CANNON.Vec3(x, y, z),
       collisionFilterGroup: COL_ARENA,
-      collisionFilterMask: COL_FIGHTER | COL_WEAPON,
+      collisionFilterMask: COL_FIGHTER | COL_WEAPON | COL_BALL,
     });
     body.addShape(new CANNON.Cylinder(radius, radius, height, segments));
     world.addBody(body);
@@ -852,10 +966,12 @@ export function buildArena(
 
   return {
     map: mapId,
+    arenaMaterial,
     arenaBodies,
     isOverSafeGround,
     getSafeDropPoint,
     getSurfaceY,
+    getKothCenter: () => ({ x: 0, y: 0.9, z: 0 }),
     updateHazard(dt: number, _roundTimer: number, suddenDeath: boolean) {
       elapsed += dt;
       if (elapsed >= 14 || suddenDeath) {

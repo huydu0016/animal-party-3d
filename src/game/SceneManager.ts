@@ -1,7 +1,13 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { DEFAULT_LOADOUT, loadoutPrimaryAccessory, normalizeLoadout } from '../../shared/constants';
 import type {
   AccessoryId,
+  AccessoryLoadout,
   AnimalId,
   FighterSnapshot,
   GameEvent,
@@ -17,7 +23,15 @@ import { CustomModelLoader } from './CustomModelLoader';
 import { VfxManager } from './VfxManager';
 import {
   WeaponMeshFactory,
+  createProjectileVisual,
+  createSoccerBallVisual,
+  disposeBallVisual,
   disposeHierarchy,
+  disposeProjectileVisual,
+  updateProjectileVisual,
+  updateSoccerBallVisual,
+  type BallVisual,
+  type ProjectileVisual,
   type WeaponVisual,
 } from './WeaponMeshFactory';
 
@@ -48,6 +62,11 @@ export class SceneManager {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly envRenderTarget: THREE.WebGLRenderTarget;
   private readonly envMapTex: THREE.Texture;
+  private composer: EffectComposer | null = null;
+  private renderPass: RenderPass | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
+  private outputPass: OutputPass | null = null;
+  private composerEnabled = true;
   private graphicsQuality: GraphicsQuality = 'high';
 
   private readonly sunLight: THREE.DirectionalLight;
@@ -80,6 +99,7 @@ export class SceneManager {
   private menuRig: AnimalRig | null = null;
   private menuAnimalId: AnimalId = 'corgi';
   private menuAccessoryId: AccessoryId = 'none';
+  private menuLoadout: AccessoryLoadout = { ...DEFAULT_LOADOUT };
   private menuCelebrateTimer = 0;
   private menuTurntableAngle = -0.2;
   private menuTargetAngle: number | null = null;
@@ -106,6 +126,10 @@ export class SceneManager {
   private readonly fighterRigs = new Map<string, AnimalRig>();
   private readonly fighterInterp = new Map<string, FighterInterp>();
   private readonly weaponVisuals = new Map<string, WeaponVisual>();
+  private readonly projectileVisuals = new Map<string, ProjectileVisual>();
+  private ballVisual: BallVisual | null = null;
+  private slowMoTimer = 0;
+  private readonly slowMoFocus = new THREE.Vector3(0, 0.5, 0);
   private latestHazard: HazardSnapshot | null = null;
   private lastSnapshotRef: GameSnapshot | null = null;
   private snapshotAge = 0;
@@ -286,6 +310,23 @@ export class SceneManager {
       }
     });
 
+    try {
+      const composerTarget = new THREE.WebGLRenderTarget(1, 1, {
+        type: THREE.HalfFloatType,
+        depthBuffer: true,
+      });
+      this.composer = new EffectComposer(this.renderer, composerTarget);
+      this.renderPass = new RenderPass(this.scene, this.camera);
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.15, 0.25, 1.55);
+      this.outputPass = new OutputPass();
+      this.composer.addPass(this.renderPass);
+      this.composer.addPass(this.bloomPass);
+      this.composer.addPass(this.outputPass);
+    } catch {
+      this.composer = null;
+      this.composerEnabled = false;
+    }
+
     this.resize();
   }
 
@@ -316,7 +357,11 @@ export class SceneManager {
     return this.graphicsQuality;
   }
 
-  public setModeMenu(animal: AnimalId, accessory?: AccessoryId): void {
+  public setModeMenu(
+    animal: AnimalId,
+    accessory?: AccessoryId,
+    loadout?: AccessoryLoadout
+  ): void {
     this.clearMatchState();
     this.clearPodiumState();
     this.vfx.clear();
@@ -331,8 +376,12 @@ export class SceneManager {
       this.resize();
     }
 
-    if (accessory !== undefined) {
+    if (loadout !== undefined) {
+      this.menuLoadout = normalizeLoadout(loadout);
+      this.menuAccessoryId = loadoutPrimaryAccessory(this.menuLoadout);
+    } else if (accessory !== undefined) {
       this.menuAccessoryId = accessory;
+      this.menuLoadout = normalizeLoadout(undefined, accessory);
     }
 
     this.applyLightingForMode('menu');
@@ -350,7 +399,7 @@ export class SceneManager {
       this.menuTurntable.rotation.y = this.menuTurntableAngle;
     }
 
-    this.setMenuAnimal(animal, false, this.menuAccessoryId);
+    this.setMenuAnimal(animal, false, this.menuAccessoryId, this.menuLoadout);
     this.menuCelebrateTimer = 0;
     this.menuTargetAngle = null;
     this.menuPopScale = 1;
@@ -360,9 +409,18 @@ export class SceneManager {
     this.snapMenuCamera();
   }
 
-  public setMenuAnimal(animal: AnimalId, celebrate = false, accessory?: AccessoryId): void {
-    if (accessory !== undefined) {
+  public setMenuAnimal(
+    animal: AnimalId,
+    celebrate = false,
+    accessory?: AccessoryId,
+    loadout?: AccessoryLoadout
+  ): void {
+    if (loadout !== undefined) {
+      this.menuLoadout = normalizeLoadout(loadout);
+      this.menuAccessoryId = loadoutPrimaryAccessory(this.menuLoadout);
+    } else if (accessory !== undefined) {
       this.menuAccessoryId = accessory;
+      this.menuLoadout = normalizeLoadout(undefined, accessory);
     }
 
     const changed = !this.menuRig || this.menuAnimalId !== animal;
@@ -381,7 +439,8 @@ export class SceneManager {
         '#ffd13b',
         false,
         this.menuAccessoryId,
-        this.customModels
+        this.customModels,
+        this.menuLoadout
       );
       rig.root.position.set(0, 0.55, 0);
       this.menuTurntable?.add(rig.root);
@@ -393,7 +452,7 @@ export class SceneManager {
         this.menuAutoSpinPause = 2.6;
       }
     } else if (this.menuRig) {
-      this.animalFactory.setRigAccessory(this.menuRig, this.menuAccessoryId);
+      this.animalFactory.setRigLoadout(this.menuRig, this.menuLoadout);
     }
 
     if (celebrate) {
@@ -408,11 +467,16 @@ export class SceneManager {
     }
   }
 
-  public setMenuAccessory(accessory: AccessoryId): void {
-    const changed = this.menuAccessoryId !== accessory;
-    this.menuAccessoryId = accessory;
+  public setMenuLoadout(loadout: AccessoryLoadout): void {
+    const next = normalizeLoadout(loadout);
+    const changed =
+      this.menuLoadout.head !== next.head ||
+      this.menuLoadout.eyes !== next.eyes ||
+      this.menuLoadout.back !== next.back;
+    this.menuLoadout = next;
+    this.menuAccessoryId = loadoutPrimaryAccessory(next);
     if (this.menuRig) {
-      this.animalFactory.setRigAccessory(this.menuRig, accessory);
+      this.animalFactory.setRigLoadout(this.menuRig, next);
       if (changed) {
         this.menuPopScale = 0.88;
         this.menuCelebrateTimer = Math.max(this.menuCelebrateTimer, 0.65);
@@ -423,6 +487,10 @@ export class SceneManager {
         }
       }
     }
+  }
+
+  public setMenuAccessory(accessory: AccessoryId): void {
+    this.setMenuLoadout(normalizeLoadout(undefined, accessory));
   }
 
   public async loadCustomAnimalGlb(animal: AnimalId, file: File): Promise<boolean> {
@@ -483,6 +551,8 @@ export class SceneManager {
       this.applySkyPalette(0xc44b3b, 0xffdca8, 0xf2b587, 55, 180);
     } else if (map === 'volcano') {
       this.applySkyPalette(0x29111c, 0xff6a2b, 0x6b281d, 48, 165);
+    } else if (map === 'stadium') {
+      this.applySkyPalette(0x268bf5, 0xdbf4ff, 0xb9e7ff, 60, 200);
     } else {
       this.applySkyPalette(0x227fe0, 0xdbf4ff, 0xb3e2fa, 54, 170);
     }
@@ -544,9 +614,17 @@ export class SceneManager {
     }
     const lead = Math.min(this.snapshotAge, 0.055);
 
+    if (isNewSnapshot || snapshot.slowMoTimer !== undefined) {
+      this.slowMoTimer = snapshot.slowMoTimer ?? 0;
+    }
+    if (snapshot.ball && this.slowMoTimer > 0.05) {
+      this.slowMoFocus.set(snapshot.ball.x, Math.max(0.2, snapshot.ball.y), snapshot.ball.z);
+    }
+
     const frozenByHitstop = this.hitstopTimer > 0;
+    const simScale = this.slowMoTimer > 0.05 ? 0.38 : 1.0;
     if (!frozenByHitstop) {
-      this.arenaRenderer.update(snapshot.hazard, dt, this.elapsedTime);
+      this.arenaRenderer.update(snapshot.hazard, dt * simScale, this.elapsedTime);
     }
 
     if (this.localPredTimer > 0 && !frozenByHitstop) {
@@ -592,10 +670,13 @@ export class SceneManager {
           f.color,
           true,
           f.accessory ?? 'none',
-          this.customModels
+          this.customModels,
+          f.loadout ?? normalizeLoadout(undefined, f.accessory)
         );
         this.fighterRigs.set(f.id, rig);
         this.matchGroup.add(rig.root);
+      } else if (f.loadout && !rig.hasCustomModel) {
+        this.animalFactory.setRigLoadout(rig, f.loadout);
       }
 
       const isLocal = Boolean(localPlayerId && f.id === localPlayerId);
@@ -939,6 +1020,47 @@ export class SceneManager {
       }
     }
 
+    // Sync active projectiles (freeze bolt, plunger dart, banana trap, spectator tomato)
+    const activeProjIds = new Set<string>();
+    const projectiles = snapshot.projectiles ?? [];
+    for (const p of projectiles) {
+      activeProjIds.add(p.id);
+      let pv = this.projectileVisuals.get(p.id);
+      if (!pv || pv.kind !== p.kind) {
+        if (pv) {
+          this.matchGroup.remove(pv.root);
+          disposeProjectileVisual(pv);
+        }
+        pv = createProjectileVisual(p);
+        this.projectileVisuals.set(p.id, pv);
+        this.matchGroup.add(pv.root);
+      }
+      updateProjectileVisual(pv, p, this.elapsedTime, dt, lead);
+    }
+    for (const [id, pv] of this.projectileVisuals.entries()) {
+      if (!activeProjIds.has(id)) {
+        this.matchGroup.remove(pv.root);
+        disposeProjectileVisual(pv);
+        this.projectileVisuals.delete(id);
+      }
+    }
+
+    // Sync soccer ball visual
+    if (snapshot.ball) {
+      if (!this.ballVisual) {
+        this.ballVisual = createSoccerBallVisual(snapshot.ball.radius || 1.15);
+        this.matchGroup.add(this.ballVisual.root);
+      }
+      updateSoccerBallVisual(this.ballVisual, snapshot.ball, dt, lead);
+    } else if (this.ballVisual) {
+      this.matchGroup.remove(this.ballVisual.root);
+      disposeBallVisual(this.ballVisual);
+      this.ballVisual = null;
+    }
+
+    // Sync King of the Hill capture zone
+    this.arenaRenderer.updateKothZone(snapshot.koth ?? null, this.elapsedTime);
+
     this.updateMatchCamera(alivePoints, localPos, dt);
   }
 
@@ -962,14 +1084,23 @@ export class SceneManager {
       if (ev.type === 'explosion') {
         this.shakeIntensity = Math.min(0.85, Math.max(this.shakeIntensity, 0.52 * intensity));
         this.hitstopTimer = Math.max(this.hitstopTimer, isFinisher ? 0.065 : 0.038);
+        if (isFinisher) this.slowMoFocus.set(ev.x, Math.max(0.2, ev.y), ev.z);
       } else if (ev.type === 'ko') {
         this.shakeIntensity = Math.min(0.7, Math.max(this.shakeIntensity, isFinisher ? 0.52 : 0.3));
         this.hitstopTimer = Math.max(this.hitstopTimer, isFinisher ? 0.065 : 0.036);
+        if (isFinisher) this.slowMoFocus.set(ev.x, Math.max(0.2, ev.y), ev.z);
       } else if (ev.type === 'splash' || ev.type === 'fallout') {
         if (isFinisher) {
           this.shakeIntensity = Math.min(0.72, Math.max(this.shakeIntensity, 0.48));
           this.hitstopTimer = Math.max(this.hitstopTimer, 0.065);
+          this.slowMoFocus.set(ev.x, Math.max(0.2, ev.y), ev.z);
         }
+      } else if (ev.type === 'goal') {
+        this.shakeIntensity = Math.min(0.75, Math.max(this.shakeIntensity, 0.55));
+        this.hitstopTimer = Math.max(this.hitstopTimer, 0.055);
+        this.slowMoFocus.set(ev.x, Math.max(0.3, ev.y), ev.z);
+      } else if (ev.type === 'shock' || ev.type === 'freeze' || ev.type === 'slip') {
+        this.shakeIntensity = Math.min(0.45, Math.max(this.shakeIntensity, 0.2));
       } else if (ev.type === 'hit') {
         const isHeavyWeapon =
           ev.weaponType === 'pan' || ev.weaponType === 'mallet' || ev.weaponType === 'bat';
@@ -1032,6 +1163,14 @@ export class SceneManager {
       this.renderPodium(clampedDt);
     }
 
+    if (this.graphicsQuality === 'high' && this.composer && this.composerEnabled) {
+      try {
+        this.composer.render();
+        return;
+      } catch {
+        this.composerEnabled = false;
+      }
+    }
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -1043,6 +1182,10 @@ export class SceneManager {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height, false);
+    if (this.composer && this.composerEnabled) {
+      this.composer.setPixelRatio(this.renderer.getPixelRatio());
+      this.composer.setSize(width, height);
+    }
 
     if (this.mode === 'menu') {
       this.snapMenuCamera();
@@ -1075,6 +1218,14 @@ export class SceneManager {
       this.softParticleTexture.dispose();
       this.softParticleTexture = null;
     }
+    this.bloomPass?.dispose();
+    this.outputPass?.dispose();
+    this.renderPass?.dispose();
+    this.composer?.dispose();
+    this.composer = null;
+    this.renderPass = null;
+    this.bloomPass = null;
+    this.outputPass = null;
     this.scene.environment = null;
     this.envRenderTarget.dispose();
     disposeHierarchy(this.skyDome);
@@ -1177,11 +1328,15 @@ export class SceneManager {
     if (frozen) {
       this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
     }
-    if (this.latestHazard && !frozen) {
-      this.arenaRenderer.update(this.latestHazard, dt, this.elapsedTime);
+    const slowScale = this.slowMoTimer > 0.05 ? 0.38 : 1.0;
+    if (this.slowMoTimer > 0) {
+      this.slowMoTimer = Math.max(0, this.slowMoTimer - dt);
     }
-    this.updateWeather(frozen ? dt * 0.25 : dt);
-    this.vfx.update(frozen ? dt * 0.35 : dt);
+    if (this.latestHazard && !frozen) {
+      this.arenaRenderer.update(this.latestHazard, dt * slowScale, this.elapsedTime);
+    }
+    this.updateWeather(frozen ? dt * 0.25 : dt * slowScale);
+    this.vfx.update(frozen ? dt * 0.35 : dt * slowScale);
 
     const camSmooth = 1 - Math.exp(-5.5 * dt);
     this.camBasePos.lerp(this.camTargetPos, camSmooth);
@@ -1245,7 +1400,13 @@ export class SceneManager {
       maxSpan = Math.max(maxSpan, dx * 1.15, dz * 1.35, dy * 1.2);
     }
 
-    const dist = THREE.MathUtils.clamp(13.5 + maxSpan * 1.18, 16.0, 32.0);
+    const isSlowMo = this.slowMoTimer > 0.05;
+    if (isSlowMo) {
+      centroid.lerp(this.slowMoFocus, 0.35);
+    }
+
+    const baseDist = THREE.MathUtils.clamp(13.5 + maxSpan * 1.18, 16.0, 32.0);
+    const dist = isSlowMo ? Math.max(11.5, baseDist * 0.78) : baseDist;
     this.camTargetLook.set(centroid.x, Math.max(-0.5, centroid.y + 0.35), centroid.z);
     this.camTargetPos.set(
       this.camTargetLook.x,
@@ -1773,7 +1934,8 @@ export class SceneManager {
         fighter.color,
         false,
         fighter.accessory ?? 'none',
-        this.customModels
+        this.customModels,
+        fighter.loadout ?? normalizeLoadout(undefined, fighter.accessory)
       );
       rig.root.position.set(step.x, step.h + 0.62, 0);
       rig.crownMesh.visible = !rig.hasCustomModel && i === 0;
@@ -1877,6 +2039,16 @@ export class SceneManager {
         this.rimLight.intensity = 0.78;
         this.fillLight.color.setHex(0xd8f3ff);
         this.fillLight.intensity = 0.42;
+      } else if (map === 'stadium') {
+        this.hemiLight.color.setHex(0xbef0ff);
+        this.hemiLight.groundColor.setHex(0x68c46e);
+        this.hemiLight.intensity = 1.04;
+        this.sunLight.color.setHex(0xfff8ea);
+        this.sunLight.intensity = 2.16;
+        this.rimLight.color.setHex(0xffe6b8);
+        this.rimLight.intensity = 0.78;
+        this.fillLight.color.setHex(0xdbeeff);
+        this.fillLight.intensity = 0.4;
       } else {
         this.hemiLight.color.setHex(0xb6ecff);
         this.hemiLight.groundColor.setHex(0x4b87a8);
@@ -1950,6 +2122,22 @@ export class SceneManager {
       this.weaponFactory.disposeWeaponVisual(visual);
     }
     this.weaponVisuals.clear();
+
+    for (const pv of this.projectileVisuals.values()) {
+      this.matchGroup.remove(pv.root);
+      disposeProjectileVisual(pv);
+    }
+    this.projectileVisuals.clear();
+
+    if (this.ballVisual) {
+      this.matchGroup.remove(this.ballVisual.root);
+      disposeBallVisual(this.ballVisual);
+      this.ballVisual = null;
+    }
+
+    this.arenaRenderer.updateKothZone(null, 0);
+    this.slowMoTimer = 0;
+    this.slowMoFocus.set(0, 0.5, 0);
     this.latestHazard = null;
     this.lastSnapshotRef = null;
     this.snapshotAge = 0;
@@ -2280,6 +2468,43 @@ export class SceneManager {
       this.weatherSecondaryPoints = new THREE.Points(ashGeo, ashMat);
       this.weatherSecondarySeeds = ashSeeds;
       this.weatherGroup.add(this.weatherSecondaryPoints);
+    } else if (map === 'stadium') {
+      // Festive floating stadium confetti motes drifting high around the arena grandstands
+      const confCount = 95;
+      const confPos = new Float32Array(confCount * 3);
+      const confCol = new Float32Array(confCount * 3);
+      const confSeeds = new Float32Array(confCount);
+      const palette = [
+        new THREE.Color(0xffd700),
+        new THREE.Color(0xff595e),
+        new THREE.Color(0x4cc9f0),
+        new THREE.Color(0x8ac926),
+        new THREE.Color(0xffffff),
+      ];
+      for (let i = 0; i < confCount; i++) {
+        confPos[i * 3] = (Math.random() - 0.5) * 34;
+        confPos[i * 3 + 1] = 2.6 + Math.random() * 8.5;
+        confPos[i * 3 + 2] = (Math.random() - 0.5) * 24;
+        confSeeds[i] = Math.random() * Math.PI * 2;
+        const c = palette[i % palette.length];
+        confCol[i * 3] = c.r;
+        confCol[i * 3 + 1] = c.g;
+        confCol[i * 3 + 2] = c.b;
+      }
+      const confGeo = new THREE.BufferGeometry();
+      confGeo.setAttribute('position', new THREE.BufferAttribute(confPos, 3));
+      confGeo.setAttribute('color', new THREE.BufferAttribute(confCol, 3));
+      const confMat = new THREE.PointsMaterial({
+        vertexColors: true,
+        map: softTex,
+        size: 0.24,
+        transparent: true,
+        opacity: 0.85,
+        depthWrite: false,
+      });
+      this.weatherPrimaryPoints = new THREE.Points(confGeo, confMat);
+      this.weatherPrimarySeeds = confSeeds;
+      this.weatherGroup.add(this.weatherPrimaryPoints);
     }
   }
 
@@ -2476,6 +2701,21 @@ export class SceneManager {
             y = 11.5;
             x = (Math.random() - 0.5) * 36;
             z = (Math.random() - 0.5) * 32;
+          }
+          pos.setXYZ(i, x, y, z);
+        }
+        pos.needsUpdate = true;
+      }
+    } else if (map === 'stadium') {
+      if (this.weatherPrimaryPoints && this.weatherPrimarySeeds) {
+        const pos = this.weatherPrimaryPoints.geometry.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < pos.count; i++) {
+          const seed = this.weatherPrimarySeeds[i];
+          const x = pos.getX(i) + Math.sin(t * 1.4 + seed) * 0.75 * dt;
+          let y = pos.getY(i) - (0.42 + (seed % 0.35)) * dt;
+          const z = pos.getZ(i) + Math.cos(t * 1.2 + seed) * 0.65 * dt;
+          if (y < 2.2) {
+            y = 11.0;
           }
           pos.setXYZ(i, x, y, z);
         }

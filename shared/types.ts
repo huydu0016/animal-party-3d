@@ -12,11 +12,20 @@ export type AnimalId =
   | 'otter'
   | 'dino';
 
-export type MapId = 'submarine' | 'iceberg' | 'skywing' | 'train' | 'volcano';
+export type MapId = 'submarine' | 'iceberg' | 'skywing' | 'train' | 'volcano' | 'stadium';
 
 export type MapChoice = MapId | 'random';
 
-export type WeaponType = 'pan' | 'bat' | 'bomb' | 'mallet' | 'candy';
+export type WeaponType =
+  | 'pan'
+  | 'bat'
+  | 'bomb'
+  | 'mallet'
+  | 'candy'
+  | 'freeze'
+  | 'taser'
+  | 'plunger'
+  | 'banana';
 
 export type FighterAction =
   | 'idle'
@@ -27,6 +36,7 @@ export type FighterAction =
   | 'headbutt'
   | 'grabbing'
   | 'carrying'
+  | 'ledge_grab'
   | 'ko'
   | 'eliminated'
   | 'celebrate';
@@ -35,11 +45,21 @@ export type EmoteType = 'wave' | 'dance' | 'angry';
 
 export type AccessoryId = 'none' | 'goggles' | 'sunglasses' | 'beanie' | 'scarf' | 'cape';
 
+export interface AccessoryLoadout {
+  head: 'none' | 'beanie';
+  eyes: 'none' | 'goggles' | 'sunglasses';
+  back: 'none' | 'scarf' | 'cape';
+}
+
+export type TeamId = 'red' | 'blue';
+
+export type GameMode = 'brawl' | 'teams' | 'soccer' | 'koth';
+
 export type BotDifficulty = 'chill' | 'normal' | 'chaos';
 
 export type BotPersonality = 'brawler' | 'acrobat' | 'trickster' | 'grappler';
 
-export type SoloMode = 'classic' | 'weapons' | 'duel';
+export type SoloMode = 'classic' | 'weapons' | 'duel' | 'teams' | 'soccer' | 'koth';
 
 export type GraphicsQuality = 'high' | 'smooth';
 
@@ -84,6 +104,19 @@ export interface SoloModeMetadata {
   description: string;
 }
 
+export interface GameModeMetadata {
+  id: GameMode;
+  name: string;
+  emoji: string;
+  description: string;
+}
+
+export interface LobbySticker {
+  id: string;
+  emoji: string;
+  text: string;
+}
+
 export interface PlayerInput {
   moveX: number;
   moveZ: number;
@@ -104,6 +137,8 @@ export interface RosterEntry {
   isBot: boolean;
   color: string;
   accessory?: AccessoryId;
+  loadout?: AccessoryLoadout;
+  team?: TeamId;
   personality?: BotPersonality;
   lastInputSeq?: number;
 }
@@ -114,6 +149,7 @@ export interface MatchConfig {
   roster: RosterEntry[];
   botDifficulty?: BotDifficulty;
   soloMode?: SoloMode;
+  gameMode?: GameMode;
 }
 
 export interface FighterSnapshot {
@@ -153,8 +189,14 @@ export interface FighterSnapshot {
   emoteTimer: number;
   invulnTimer: number;
   accessory?: AccessoryId;
+  loadout?: AccessoryLoadout;
+  team?: TeamId;
   personality?: BotPersonality;
   lastInputSeq?: number;
+  frozenTimer?: number;
+  shockedTimer?: number;
+  struggleProgress?: number;
+  ledgeGrabbing?: boolean;
 }
 
 export interface WeaponSnapshot {
@@ -212,6 +254,12 @@ export type HazardSnapshot =
         timer: number;
       }>;
       warning: string | null;
+    }
+  | {
+      map: 'stadium';
+      lastGoalTeam: TeamId | null;
+      goalFlashTimer: number;
+      warning: string | null;
     };
 
 export type GameEventType =
@@ -231,7 +279,14 @@ export type GameEventType =
   | 'roundStart'
   | 'roundEnd'
   | 'matchEnd'
-  | 'emote';
+  | 'emote'
+  | 'freeze'
+  | 'shock'
+  | 'plunger'
+  | 'slip'
+  | 'goal'
+  | 'ledge'
+  | 'spectatorThrow';
 
 export interface GameEvent {
   id: string;
@@ -245,6 +300,61 @@ export interface GameEvent {
   animal?: AnimalId;
   text?: string;
   intensity?: number;
+}
+
+export interface ProjectileSnapshot {
+  id: string;
+  kind: 'freeze_bolt' | 'plunger_dart' | 'banana_trap' | 'tomato';
+  ownerId: string;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  rotY: number;
+  armed?: boolean;
+}
+
+export interface BallSnapshot {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  radius: number;
+  spinX: number;
+  spinZ: number;
+  lastTouchId: string | null;
+}
+
+export interface KothZoneSnapshot {
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  ownerId: string | null;
+  ownerTeam: TeamId | null;
+  contested: boolean;
+  progressByKey: Record<string, number>;
+}
+
+export interface MatchAward {
+  fighterId: string;
+  name: string;
+  emoji: string;
+  title: string;
+  detail: string;
+}
+
+export interface LobbyChatMessage {
+  id: string;
+  senderId: string;
+  senderName: string;
+  emoji: string;
+  text: string;
+  ts: number;
 }
 
 export interface GameSnapshot {
@@ -261,6 +371,13 @@ export interface GameSnapshot {
   hazard: HazardSnapshot;
   events: GameEvent[];
   tick?: number;
+  gameMode?: GameMode;
+  teamScores?: { red: number; blue: number };
+  projectiles?: ProjectileSnapshot[];
+  ball?: BallSnapshot | null;
+  koth?: KothZoneSnapshot | null;
+  slowMoTimer?: number;
+  awards?: MatchAward[];
 }
 
 export interface LobbyPlayer {
@@ -271,6 +388,8 @@ export interface LobbyPlayer {
   isHost: boolean;
   ready: boolean;
   accessory?: AccessoryId;
+  loadout?: AccessoryLoadout;
+  team?: TeamId;
   p2pReady?: boolean;
 }
 
@@ -279,6 +398,7 @@ export interface LobbySettings {
   botCount: number;
   targetScore: number;
   botDifficulty?: BotDifficulty;
+  gameMode?: GameMode;
 }
 
 export interface LobbyState {
@@ -297,10 +417,26 @@ export interface LanInfo {
 }
 
 export type ClientMessage =
-  | { type: 'create_room'; name: string; animal: AnimalId; accessory?: AccessoryId }
-  | { type: 'join_room'; roomCode: string; name: string; animal: AnimalId; accessory?: AccessoryId }
+  | {
+      type: 'create_room';
+      name: string;
+      animal: AnimalId;
+      accessory?: AccessoryId;
+      loadout?: AccessoryLoadout;
+    }
+  | {
+      type: 'join_room';
+      roomCode: string;
+      name: string;
+      animal: AnimalId;
+      accessory?: AccessoryId;
+      loadout?: AccessoryLoadout;
+    }
   | { type: 'select_animal'; animal: AnimalId }
   | { type: 'select_accessory'; accessory: AccessoryId }
+  | { type: 'select_loadout'; loadout: AccessoryLoadout }
+  | { type: 'select_team'; team: TeamId }
+  | { type: 'lobby_chat'; stickerId: string }
   | { type: 'update_settings'; settings: Partial<LobbySettings> }
   | { type: 'toggle_ready' }
   | { type: 'start_game'; mode?: 'p2p' | 'server' }
@@ -315,6 +451,7 @@ export type ClientMessage =
 export type ServerMessage =
   | { type: 'room_joined'; roomCode: string; playerId: string; lobby: LobbyState }
   | { type: 'lobby_state'; lobby: LobbyState }
+  | { type: 'lobby_chat'; message: LobbyChatMessage }
   | { type: 'game_snapshot'; snapshot: GameSnapshot }
   | { type: 'pong'; t: number }
   | { type: 'rtc_signal'; fromId: string; signal: RtcSignalPayload }
