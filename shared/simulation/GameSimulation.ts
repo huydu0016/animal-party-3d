@@ -2,6 +2,8 @@ import * as CANNON from 'cannon-es';
 import type {
   AccessoryId,
   AnimalId,
+  BotDifficulty,
+  BotPersonality,
   EmoteType,
   FighterAction,
   FighterSnapshot,
@@ -12,11 +14,14 @@ import type {
   MatchConfig,
   PlayerInput,
   RosterEntry,
+  SoloMode,
   WeaponSnapshot,
   WeaponType,
 } from '../types';
 import {
   ACCESSORY_IDS,
+  BOT_DIFFICULTY_IDS,
+  BOT_PERSONALITY_IDS,
   DEFAULT_INPUT,
   MAP_IDS,
   MAPS,
@@ -32,6 +37,7 @@ interface FighterState {
   name: string;
   animal: AnimalId;
   accessory: AccessoryId;
+  personality?: BotPersonality;
   isBot: boolean;
   color: string;
   score: number;
@@ -100,8 +106,12 @@ export class GameSimulation {
   private fighters: FighterState[] = [];
   private fighterMap = new Map<string, FighterState>();
   private fighterAccessories = new Map<string, AccessoryId>();
+  private fighterPersonalities = new Map<string, BotPersonality>();
   private weapons: WeaponState[] = [];
   private pendingEvents: GameEvent[] = [];
+
+  private botDifficulty: BotDifficulty = 'normal';
+  private soloMode: SoloMode = 'classic';
 
   private phase: 'playing' | 'round_end' | 'match_end' = 'playing';
   private currentMap: MapId = 'submarine';
@@ -124,6 +134,8 @@ export class GameSimulation {
 
   constructor(config: MatchConfig) {
     this.config = this.cloneConfig(config);
+    this.botDifficulty = this.sanitizeDifficulty(this.config.botDifficulty);
+    this.soloMode = this.config.soloMode ?? 'classic';
     this.world = new CANNON.World();
     this.world.gravity.set(0, PHYSICS.GRAVITY, 0);
     this.world.broadphase = new CANNON.SAPBroadphase(this.world);
@@ -151,7 +163,21 @@ export class GameSimulation {
       map: cfg.map,
       targetScore: Math.max(1, cfg.targetScore || PHYSICS.DEFAULT_TARGET_SCORE),
       roster: cfg.roster.map((r) => ({ ...r })),
+      botDifficulty: cfg.botDifficulty,
+      soloMode: cfg.soloMode,
     };
+  }
+
+  private sanitizeDifficulty(diff: unknown): BotDifficulty {
+    if (typeof diff === 'string' && BOT_DIFFICULTY_IDS.includes(diff as BotDifficulty)) {
+      return diff as BotDifficulty;
+    }
+    return 'normal';
+  }
+
+  setBotDifficulty(difficulty: BotDifficulty): void {
+    this.botDifficulty = this.sanitizeDifficulty(difficulty);
+    this.config.botDifficulty = this.botDifficulty;
   }
 
   private resolveMapForRound(roundNum: number): MapId {
@@ -181,6 +207,7 @@ export class GameSimulation {
       this.winnerName = null;
       this.pendingEvents = [];
       this.fighterAccessories.clear();
+      this.fighterPersonalities.clear();
     }
 
     this.currentMap = this.resolveMapForRound(this.round);
@@ -196,7 +223,7 @@ export class GameSimulation {
     this.roundTimer = mapMeta.roundDuration;
     this.phaseTimer = 0;
     this.accumulator = 0;
-    this.weaponSpawnTimer = 2.2;
+    this.weaponSpawnTimer = this.soloMode === 'weapons' ? 1.0 : 2.2;
 
     const prevScores = new Map<string, number>();
     if (!isNewMatch) {
@@ -210,6 +237,7 @@ export class GameSimulation {
 
     const botAccPool = ACCESSORY_IDS.filter((a) => a !== 'none');
     const spawnPoints = mapMeta.spawnPoints;
+    let botIndex = 0;
     this.config.roster.forEach((entry: RosterEntry, idx: number) => {
       const sp = spawnPoints[idx % spawnPoints.length];
       const spawnPos: [number, number, number] = [sp[0], sp[1], sp[2]];
@@ -235,12 +263,26 @@ export class GameSimulation {
       }
       this.fighterAccessories.set(entry.id, accessory);
 
+      let personality: BotPersonality | undefined;
+      if (entry.isBot) {
+        if (entry.personality && BOT_PERSONALITY_IDS.includes(entry.personality)) {
+          personality = entry.personality;
+        } else if (!isNewMatch && this.fighterPersonalities.has(entry.id)) {
+          personality = this.fighterPersonalities.get(entry.id)!;
+        } else {
+          personality = BOT_PERSONALITY_IDS[botIndex % BOT_PERSONALITY_IDS.length];
+        }
+        this.fighterPersonalities.set(entry.id, personality);
+        botIndex += 1;
+      }
+
       const facing = Math.atan2(-spawnPos[0], -spawnPos[2]);
       const fighter: FighterState = {
         id: entry.id,
         name: entry.name,
         animal: entry.animal,
         accessory,
+        personality,
         isBot: entry.isBot,
         color: entry.color,
         score: prevScores.get(entry.id) ?? 0,
@@ -347,7 +389,7 @@ export class GameSimulation {
       if (f.isBot && f.alive) {
         const snap = snapshotBefore.fighters.find((s) => s.id === f.id);
         if (snap) {
-          f.input = this.botAI.computeInput(snap, snapshotBefore, this.arena, dt);
+          f.input = this.botAI.computeInput(snap, snapshotBefore, this.arena, dt, this.botDifficulty);
         }
       }
     }
@@ -589,7 +631,7 @@ export class GameSimulation {
       }
 
       if (f.attackCooldown <= 0 && f.action !== 'dropkick' && f.action !== 'headbutt') {
-        f.punchHand = f.punchHand === 'left' ? 'right' : 'left';
+        f.punchHand = f.weaponType ? 'right' : f.punchHand === 'left' ? 'right' : 'left';
         f.action = 'punch';
         f.actionTimer = 0.26;
         f.attackHitIds.clear();
@@ -1271,12 +1313,16 @@ export class GameSimulation {
   }
 
   private updateWeapons(dt: number): void {
-    // Spawn periodic weapons
+    // Spawn periodic weapons (faster & higher cap in 'weapons' mode)
+    const isWeaponsMode = this.soloMode === 'weapons';
+    const maxUnheld = isWeaponsMode ? 7 : 4;
     const unheldCount = this.weapons.filter((w) => !w.holderId).length;
     this.weaponSpawnTimer -= dt;
     if (this.weaponSpawnTimer <= 0) {
-      this.weaponSpawnTimer = 6.5 + Math.random() * 2.5;
-      if (unheldCount < 4) {
+      this.weaponSpawnTimer = isWeaponsMode
+        ? 2.6 + Math.random() * 1.2
+        : 6.5 + Math.random() * 2.5;
+      if (unheldCount < maxUnheld) {
         this.spawnRandomWeapon();
       }
     }
@@ -1645,6 +1691,7 @@ export class GameSimulation {
       emoteTimer: f.emoteTimer,
       invulnTimer: f.invulnTimer,
       accessory: f.accessory,
+      personality: f.personality,
     }));
 
     const weapons: WeaponSnapshot[] = this.weapons.map((w) => ({
@@ -1698,6 +1745,8 @@ export class GameSimulation {
         ...newConfig,
         roster: newConfig.roster ?? this.config.roster,
       });
+      this.botDifficulty = this.sanitizeDifficulty(this.config.botDifficulty);
+      this.soloMode = this.config.soloMode ?? 'classic';
     }
     this.startMapOffset = Math.floor(Math.random() * MAP_IDS.length);
     this.initRound(true);

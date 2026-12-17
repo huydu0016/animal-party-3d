@@ -1,13 +1,17 @@
 import {
+  ACCESSORY_IDS,
   ANIMAL_IDS,
   ANIMALS,
+  BOT_DIFFICULTIES,
   BOT_NAMES,
+  BOT_PERSONALITY_IDS,
   PLAYER_COLORS,
   WEAPONS,
 } from '../../shared/constants';
 import type {
   AccessoryId,
   AnimalId,
+  BotDifficulty,
   EmoteType,
   FighterSnapshot,
   GameEvent,
@@ -18,6 +22,7 @@ import type {
   MapChoice,
   MapId,
   RosterEntry,
+  SoloMode,
   WeaponType,
 } from '../../shared/types';
 import { SoundManager } from '../audio/SoundManager';
@@ -44,6 +49,10 @@ export class GameController {
   private screen: 'menu' | 'lobby' | 'match' = 'menu';
   private selectedAnimal: AnimalId = 'corgi';
   private selectedAccessory: AccessoryId = 'none';
+  private soloMode: SoloMode = 'classic';
+  private botDifficulty: BotDifficulty = 'normal';
+  private soloWinStreak = 0;
+  private soloOutcomeRecorded = false;
   private playerName = 'Người Chơi';
   private pointerDownPos: { x: number; y: number } | null = null;
   private pointerDragged = false;
@@ -73,6 +82,31 @@ export class GameController {
 
   private readonly handleFirstUnlock = (): void => {
     this.sound.unlock();
+  };
+
+  private readonly handleWindowKeyDown = (e: KeyboardEvent): void => {
+    this.sound.unlock();
+    if (e.repeat) return;
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable)
+    ) {
+      return;
+    }
+
+    if (
+      (e.code === 'Escape' || e.code === 'KeyP') &&
+      this.screen === 'match' &&
+      this.localClient &&
+      this.latestSnapshot?.phase === 'playing'
+    ) {
+      e.preventDefault();
+      this.toggleSoloPause();
+    }
   };
 
   private readonly handleCanvasPointerDown = (e: PointerEvent): void => {
@@ -144,6 +178,10 @@ export class GameController {
       onToggleBgm: () => this.toggleBgm(),
       onToggleFullscreen: () => this.toggleFullscreen(),
       onEmote: (emote) => this.triggerEmote(emote),
+      onTogglePause: () => this.toggleSoloPause(),
+      onResumeSolo: () => this.resumeSolo(),
+      onChangeSoloDifficulty: (difficulty) => this.changeSoloDifficulty(difficulty),
+      onRestartSolo: () => this.restartSolo(),
       onPlayAgain: () => this.handlePlayAgain(),
       onLeaveMatch: () => this.leaveToMenu(),
     });
@@ -154,6 +192,8 @@ export class GameController {
       name: this.playerName,
       animal: this.selectedAnimal,
       accessory: this.selectedAccessory,
+      soloMode: this.soloMode,
+      botDifficulty: this.botDifficulty,
       hasCustomModel: this.scene.hasCustomAnimalGlb(this.selectedAnimal),
       prefilledRoomCode: prefilledRoom,
       muted: this.sound.isMuted(),
@@ -164,7 +204,7 @@ export class GameController {
 
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('pointerdown', this.handleFirstUnlock, { passive: true });
-    window.addEventListener('keydown', this.handleFirstUnlock, { passive: true });
+    window.addEventListener('keydown', this.handleWindowKeyDown);
     window.addEventListener('pointermove', this.handleWindowPointerMove, { passive: true });
     window.addEventListener('pointerup', this.handleWindowPointerUp, { passive: true });
     window.addEventListener('pointercancel', this.handleWindowPointerUp, { passive: true });
@@ -181,7 +221,7 @@ export class GameController {
     window.cancelAnimationFrame(this.rafId);
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('pointerdown', this.handleFirstUnlock);
-    window.removeEventListener('keydown', this.handleFirstUnlock);
+    window.removeEventListener('keydown', this.handleWindowKeyDown);
     window.removeEventListener('pointermove', this.handleWindowPointerMove);
     window.removeEventListener('pointerup', this.handleWindowPointerUp);
     window.removeEventListener('pointercancel', this.handleWindowPointerUp);
@@ -201,7 +241,9 @@ export class GameController {
     this.lastFrameMs = now;
     const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
 
-    if (this.screen === 'match') {
+    const isPaused = Boolean(this.localClient?.isPaused());
+
+    if (this.screen === 'match' && !isPaused) {
       const playerInput = this.input.getInput();
       if (this.session) {
         this.session.sendInput(playerInput);
@@ -214,7 +256,7 @@ export class GameController {
       }
     }
 
-    this.scene.render(dt);
+    this.scene.render(isPaused ? 0 : dt);
     this.rafId = window.requestAnimationFrame(this.frameLoop);
   };
 
@@ -301,6 +343,8 @@ export class GameController {
     name: string;
     animal: AnimalId;
     accessory: AccessoryId;
+    soloMode: SoloMode;
+    botDifficulty: BotDifficulty;
     map: MapChoice;
     botCount: number;
     targetScore: number;
@@ -312,14 +356,25 @@ export class GameController {
     this.playerName = opts.name;
     this.selectedAnimal = opts.animal;
     this.selectedAccessory = opts.accessory;
+    this.soloMode = opts.soloMode;
+    this.botDifficulty = opts.botDifficulty;
+    this.soloOutcomeRecorded = false;
 
-    const roster = this.buildSoloRoster(opts.name, opts.animal, opts.accessory, opts.botCount);
+    const roster = this.buildSoloRoster(
+      opts.name,
+      opts.animal,
+      opts.accessory,
+      opts.soloMode,
+      opts.botCount
+    );
     const localId = 'local-player';
     const client = new LocalGameClient(
       {
         map: opts.map,
         targetScore: opts.targetScore,
         roster,
+        botDifficulty: opts.botDifficulty,
+        soloMode: opts.soloMode,
       },
       localId,
       (snapshot) => this.handleSnapshot(snapshot)
@@ -340,6 +395,7 @@ export class GameController {
       muted: this.sound.isMuted(),
       bgmEnabled: this.sound.isBgmEnabled(),
       isMultiplayer: false,
+      botDifficulty: this.botDifficulty,
     });
 
     client.emitInitialSnapshot();
@@ -349,6 +405,7 @@ export class GameController {
     playerName: string,
     playerAnimal: AnimalId,
     playerAccessory: AccessoryId,
+    soloMode: SoloMode,
     botCount: number
   ): RosterEntry[] {
     const roster: RosterEntry[] = [
@@ -364,6 +421,24 @@ export class GameController {
 
     const otherAnimals = this.shuffled(ANIMAL_IDS.filter((id) => id !== playerAnimal));
     const botNames = this.shuffled([...BOT_NAMES]);
+    const personalities = this.shuffled([...BOT_PERSONALITY_IDS]);
+
+    if (soloMode === 'duel') {
+      const bossAnimal = otherAnimals[0] ?? 'croc';
+      const funAccessories = ACCESSORY_IDS.filter((a) => a !== 'none');
+      const bossAccessory =
+        funAccessories[Math.floor(Math.random() * funAccessories.length)] ?? 'cape';
+      roster.push({
+        id: 'bot-boss',
+        name: `Boss ${ANIMALS[bossAnimal].name}`,
+        animal: bossAnimal,
+        isBot: true,
+        color: PLAYER_COLORS[1],
+        accessory: bossAccessory,
+        personality: Math.random() < 0.5 ? 'brawler' : 'grappler',
+      });
+      return roster;
+    }
 
     for (let i = 0; i < botCount; i += 1) {
       const animal =
@@ -377,6 +452,7 @@ export class GameController {
         animal,
         isBot: true,
         color: PLAYER_COLORS[(i + 1) % PLAYER_COLORS.length],
+        personality: personalities[i % personalities.length],
       });
     }
 
@@ -496,6 +572,18 @@ export class GameController {
 
     if (snapshot.phase === 'match_end' && this.lastPhase !== 'match_end') {
       this.scene.setModePodium(snapshot);
+      if (this.localClient && !this.soloOutcomeRecorded) {
+        this.soloOutcomeRecorded = true;
+        if (snapshot.winnerId === this.localPlayerId) {
+          this.soloWinStreak += 1;
+        } else {
+          this.soloWinStreak = 0;
+        }
+        this.ui.showSoloPause(false, this.botDifficulty);
+        this.input.setInMatch(false);
+      }
+    } else if (snapshot.phase !== 'match_end') {
+      this.soloOutcomeRecorded = false;
     }
 
     this.lastPhase = snapshot.phase;
@@ -507,7 +595,11 @@ export class GameController {
       this.emitKillFeedEvents(snapshot);
     }
 
-    this.ui.updateMatchHUD(snapshot);
+    const soloSummary =
+      snapshot.phase === 'match_end' && this.localClient
+        ? { ...this.localClient.getSoloStats(), winStreak: this.soloWinStreak }
+        : null;
+    this.ui.updateMatchHUD(snapshot, soloSummary);
   }
 
   private emitKillFeedEvents(snapshot: GameSnapshot): void {
@@ -622,9 +714,56 @@ export class GameController {
     }
   }
 
+  private toggleSoloPause(): void {
+    if (!this.localClient || this.screen !== 'match') return;
+    if (this.localClient.isPaused()) {
+      this.resumeSolo();
+      return;
+    }
+    if (this.latestSnapshot?.phase !== 'playing') return;
+    this.sound.unlock();
+    this.sound.playUiClick();
+    this.localClient.pause();
+    this.input.setInMatch(false);
+    this.ui.showSoloPause(true, this.botDifficulty);
+  }
+
+  private resumeSolo(): void {
+    if (!this.localClient) return;
+    this.sound.unlock();
+    this.sound.playUiClick();
+    this.localClient.resume();
+    this.input.setInMatch(true);
+    this.ui.showSoloPause(false, this.botDifficulty);
+  }
+
+  private changeSoloDifficulty(difficulty: BotDifficulty): void {
+    this.sound.unlock();
+    this.sound.playUiClick();
+    this.botDifficulty = difficulty;
+    this.localClient?.setBotDifficulty(difficulty);
+    const meta = BOT_DIFFICULTIES[difficulty];
+    this.ui.showInfoToast(`Độ khó Bot: ${meta.emoji} ${meta.name}`);
+  }
+
+  private restartSolo(): void {
+    if (!this.localClient) return;
+    this.sound.unlock();
+    this.sound.playUiClick();
+    this.soloOutcomeRecorded = false;
+    this.ui.showSoloPause(false, this.botDifficulty);
+    this.input.setInMatch(true);
+    this.localClient.requestPlayAgain();
+  }
+
   private handlePlayAgain(): void {
     this.sound.unlock();
     this.sound.playUiClick();
+    this.soloOutcomeRecorded = false;
+    this.ui.showSoloPause(false, this.botDifficulty);
+    if (this.localClient) {
+      this.input.setInMatch(true);
+    }
     this.session?.requestPlayAgain();
   }
 
@@ -641,12 +780,15 @@ export class GameController {
     this.activeMap = null;
     this.lastPhase = null;
     this.latestSnapshot = null;
+    this.soloOutcomeRecorded = false;
     this.lastAttackerByTarget.clear();
     this.scene.setModeMenu(this.selectedAnimal, this.selectedAccessory);
     this.ui.showMenu({
       name: this.playerName,
       animal: this.selectedAnimal,
       accessory: this.selectedAccessory,
+      soloMode: this.soloMode,
+      botDifficulty: this.botDifficulty,
       hasCustomModel: this.scene.hasCustomAnimalGlb(this.selectedAnimal),
       muted: this.sound.isMuted(),
       bgmEnabled: this.sound.isBgmEnabled(),

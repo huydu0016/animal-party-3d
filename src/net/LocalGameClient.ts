@@ -1,6 +1,12 @@
 import { DEFAULT_INPUT, PHYSICS } from '../../shared/constants';
 import { GameSimulation } from '../../shared/simulation/GameSimulation';
-import type { EmoteType, GameSnapshot, MatchConfig, PlayerInput } from '../../shared/types';
+import type {
+  BotDifficulty,
+  EmoteType,
+  GameSnapshot,
+  MatchConfig,
+  PlayerInput,
+} from '../../shared/types';
 
 export interface IGameSession {
   sendInput(input: PlayerInput): void;
@@ -9,14 +15,30 @@ export interface IGameSession {
   dispose(): void;
 }
 
+export interface SoloStats {
+  kos: number;
+  eliminations: number;
+  roundsWon: number;
+  elapsedSec: number;
+}
+
 export class LocalGameClient implements IGameSession {
   private readonly sim: GameSimulation;
   private readonly localPlayerId: string;
   private readonly onSnapshot: (snapshot: GameSnapshot) => void;
   private disposed = false;
+  private paused = false;
   private latestInput: PlayerInput = { ...DEFAULT_INPUT };
   private queuedEmote: EmoteType | null = null;
   private stepAccum = 0;
+
+  private stats: SoloStats = {
+    kos: 0,
+    eliminations: 0,
+    roundsWon: 0,
+    elapsedSec: 0,
+  };
+  private readonly lastAttackerByTarget = new Map<string, { actorId: string; timeMs: number }>();
 
   constructor(
     config: MatchConfig,
@@ -30,7 +52,30 @@ export class LocalGameClient implements IGameSession {
 
   emitInitialSnapshot(): void {
     if (this.disposed) return;
-    this.onSnapshot(this.sim.flushSnapshot());
+    const snap = this.sim.flushSnapshot();
+    this.recordStatsFromSnapshot(snap, 0);
+    this.onSnapshot(snap);
+  }
+
+  pause(): void {
+    this.paused = true;
+  }
+
+  resume(): void {
+    this.paused = false;
+  }
+
+  isPaused(): boolean {
+    return this.paused;
+  }
+
+  setBotDifficulty(difficulty: BotDifficulty): void {
+    if (this.disposed) return;
+    this.sim.setBotDifficulty(difficulty);
+  }
+
+  getSoloStats(): SoloStats {
+    return { ...this.stats };
   }
 
   sendInput(input: PlayerInput): void {
@@ -46,7 +91,7 @@ export class LocalGameClient implements IGameSession {
   }
 
   tick(dt: number): void {
-    if (this.disposed) return;
+    if (this.disposed || this.paused) return;
     const clampedDt = Math.min(Math.max(dt, 0), 0.1);
     this.stepAccum += clampedDt;
     let stepped = false;
@@ -62,15 +107,27 @@ export class LocalGameClient implements IGameSession {
       this.sim.setInput(this.localPlayerId, this.latestInput);
     }
 
-    this.onSnapshot(this.sim.flushSnapshot());
+    const snap = this.sim.flushSnapshot();
+    this.recordStatsFromSnapshot(snap, clampedDt);
+    this.onSnapshot(snap);
   }
 
   requestPlayAgain(): void {
     if (this.disposed) return;
+    this.paused = false;
     this.queuedEmote = null;
     this.stepAccum = 0;
+    this.stats = {
+      kos: 0,
+      eliminations: 0,
+      roundsWon: 0,
+      elapsedSec: 0,
+    };
+    this.lastAttackerByTarget.clear();
     this.sim.resetMatch();
-    this.onSnapshot(this.sim.flushSnapshot());
+    const snap = this.sim.flushSnapshot();
+    this.recordStatsFromSnapshot(snap, 0);
+    this.onSnapshot(snap);
   }
 
   leave(): void {
@@ -81,5 +138,45 @@ export class LocalGameClient implements IGameSession {
     if (this.disposed) return;
     this.disposed = true;
     this.sim.dispose();
+  }
+
+  private recordStatsFromSnapshot(snapshot: GameSnapshot, dt: number): void {
+    if (snapshot.phase === 'playing') {
+      this.stats.elapsedSec += dt;
+    }
+
+    const nowMs = performance.now();
+    for (const ev of snapshot.events) {
+      if ((ev.type === 'hit' || ev.type === 'throw') && ev.actorId && ev.targetId) {
+        this.lastAttackerByTarget.set(ev.targetId, {
+          actorId: ev.actorId,
+          timeMs: nowMs,
+        });
+      } else if (ev.type === 'ko') {
+        const victimId = ev.targetId ?? ev.actorId;
+        const recent = victimId ? this.lastAttackerByTarget.get(victimId) : undefined;
+        const attackerId =
+          ev.targetId && ev.actorId && ev.actorId !== ev.targetId
+            ? ev.actorId
+            : recent && nowMs - recent.timeMs < 2500
+              ? recent.actorId
+              : ev.actorId === this.localPlayerId && !ev.targetId
+                ? undefined
+                : ev.actorId;
+        if (attackerId === this.localPlayerId && victimId !== this.localPlayerId) {
+          this.stats.kos += 1;
+        }
+      } else if (ev.type === 'splash' || ev.type === 'fallout') {
+        const victimId = ev.targetId ?? ev.actorId;
+        if (victimId && victimId !== this.localPlayerId) {
+          this.stats.eliminations += 1;
+        }
+      } else if (ev.type === 'roundEnd' || ev.type === 'matchEnd') {
+        const winnerId = snapshot.winnerId ?? ev.actorId;
+        if (winnerId === this.localPlayerId) {
+          this.stats.roundsWon += 1;
+        }
+      }
+    }
   }
 }

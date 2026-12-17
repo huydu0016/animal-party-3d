@@ -449,6 +449,96 @@ function verifyMapSimulation(mapId: MapId): void {
   );
 }
 
+function verifyBotDifficultiesAndModes(): void {
+  console.log('2b) Testing bot difficulties (chill/normal/chaos), weapons mode, and duel 1v1 mode...');
+
+  // Verify chill / normal / chaos + setBotDifficulty live switch + bot personalities
+  for (const difficulty of ['chill', 'normal', 'chaos'] as const) {
+    const sim = new GameSimulation({
+      map: 'submarine',
+      targetScore: 3,
+      botDifficulty: difficulty,
+      soloMode: 'classic',
+      roster: makeRoster(1, 3),
+    });
+    for (let tick = 0; tick < 360; tick++) {
+      sim.setInput('human_1', makeInput({ moveX: Math.cos(tick * 0.05), moveZ: Math.sin(tick * 0.05) }));
+      sim.step(PHYSICS.FIXED_DT);
+      const snap = sim.flushSnapshot();
+      assertFiniteSnapshot(snap, `difficulty-${difficulty}@${tick}`);
+      if (tick === 0) {
+        const bots = snap.fighters.filter((f) => f.isBot);
+        assert.equal(bots.length, 3);
+        for (const b of bots) {
+          assert.ok(b.personality, `Bot ${b.id} must have a personality`);
+        }
+      }
+      if (tick === 180) {
+        sim.setBotDifficulty('chaos');
+      }
+    }
+    sim.dispose();
+  }
+
+  // Verify 'weapons' soloMode spawns faster & exceeds classic 4-weapon cap (up to 7 unheld)
+  const weaponsSim = new GameSimulation({
+    map: 'submarine',
+    targetScore: 3,
+    soloMode: 'weapons',
+    botDifficulty: 'normal',
+    roster: makeRoster(2, 0),
+  });
+  let maxUnheld = 0;
+  let weaponDrops = 0;
+  for (let tick = 0; tick < 1500; tick++) {
+    weaponsSim.setInput('human_1', makeInput());
+    weaponsSim.setInput('human_2', makeInput());
+    weaponsSim.step(PHYSICS.FIXED_DT);
+    const snap = weaponsSim.flushSnapshot();
+    assertFiniteSnapshot(snap, `weapons-mode@${tick}`);
+    for (const ev of snap.events) {
+      if (ev.type === 'weaponDrop') weaponDrops++;
+    }
+    const unheld = snap.weapons.filter((w) => !w.holderId).length;
+    if (unheld > maxUnheld) maxUnheld = unheld;
+    if (maxUnheld >= 5 && weaponDrops >= 5) break;
+  }
+  weaponsSim.dispose();
+  assert.ok(maxUnheld >= 5, `Expected weapons mode to allow >4 unheld weapons (got max ${maxUnheld})`);
+  assert.ok(weaponDrops >= 5, `Expected accelerated weapon drops in weapons mode (got ${weaponDrops})`);
+
+  // Verify 'duel' 1v1 mode with Boss bot
+  const duelSim = new GameSimulation({
+    map: 'iceberg',
+    targetScore: 2,
+    soloMode: 'duel',
+    botDifficulty: 'chaos',
+    roster: [
+      { id: 'human_1', name: 'Hero', animal: 'corgi', isBot: false, color: '#ff595e', accessory: 'goggles' },
+      {
+        id: 'boss_1',
+        name: 'Boss Gấu Trúc',
+        animal: 'panda',
+        isBot: true,
+        color: '#ffca3a',
+        accessory: 'cape',
+        personality: 'brawler',
+      },
+    ],
+  });
+  for (let tick = 0; tick < 360; tick++) {
+    duelSim.setInput('human_1', makeInput({ punch: tick % 30 === 5 }));
+    duelSim.step(PHYSICS.FIXED_DT);
+    const snap = duelSim.flushSnapshot();
+    assertFiniteSnapshot(snap, `duel-mode@${tick}`);
+    assert.equal(snap.fighters.length, 2, 'Duel mode should have exactly 2 fighters');
+  }
+  duelSim.dispose();
+  console.log(
+    `   ✓ chill/normal/chaos difficulties, setBotDifficulty(), weapons mode (maxUnheld=${maxUnheld}), and duel 1v1 verified.`
+  );
+}
+
 class WsTestClient {
   readonly ws: WebSocket;
   readonly messages: ServerMessage[] = [];
@@ -629,13 +719,17 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
     client2.send({ type: 'select_animal', animal: 'duck' });
     client2.send({ type: 'select_accessory', accessory: 'cape' });
     client2.send({ type: 'toggle_ready' });
-    client1.send({ type: 'update_settings', settings: { map: 'iceberg', botCount: 2, targetScore: 2 } });
+    client1.send({
+      type: 'update_settings',
+      settings: { map: 'iceberg', botCount: 2, targetScore: 2, botDifficulty: 'chaos' },
+    });
 
     await client2.waitFor(
       (m) =>
         m.type === 'lobby_state' &&
         m.lobby.settings.map === 'iceberg' &&
         m.lobby.settings.botCount === 2 &&
+        m.lobby.settings.botDifficulty === 'chaos' &&
         m.lobby.players.some(
           (p) => p.id === client1.playerId && p.animal === 'panda' && p.accessory === 'beanie'
         ) &&
@@ -734,6 +828,7 @@ async function main(): Promise<void> {
   for (const mapId of ['submarine', 'iceberg', 'skywing'] as const) {
     verifyMapSimulation(mapId);
   }
+  verifyBotDifficultiesAndModes();
   await verifyMultiplayerServerE2E();
   console.log('\nALL AUTOMATED VERIFICATION CHECKS PASSED!');
 }

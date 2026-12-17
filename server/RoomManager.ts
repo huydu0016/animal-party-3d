@@ -2,6 +2,7 @@ import { WebSocket } from 'ws';
 import type {
   AccessoryId,
   AnimalId,
+  BotDifficulty,
   ClientMessage,
   LobbyPlayer,
   LobbySettings,
@@ -14,7 +15,9 @@ import type {
 import {
   ACCESSORY_IDS,
   ANIMAL_IDS,
+  BOT_DIFFICULTY_IDS,
   BOT_NAMES,
+  BOT_PERSONALITY_IDS,
   MAP_IDS,
   PHYSICS,
   PLAYER_COLORS,
@@ -129,6 +132,7 @@ export class RoomManager {
             map: 'random',
             botCount: 3,
             targetScore: PHYSICS.DEFAULT_TARGET_SCORE,
+            botDifficulty: 'normal',
           },
           players: [hostPlayer],
           simulation: null,
@@ -250,6 +254,9 @@ export class RoomManager {
         if (msg.settings.targetScore !== undefined && Number.isFinite(msg.settings.targetScore)) {
           room.settings.targetScore = Math.max(1, Math.min(10, Math.round(msg.settings.targetScore)));
         }
+        if (msg.settings.botDifficulty !== undefined) {
+          room.settings.botDifficulty = this.sanitizeBotDifficulty(msg.settings.botDifficulty);
+        }
         this.broadcastLobby(room);
         break;
       }
@@ -288,6 +295,7 @@ export class RoomManager {
           map: room.settings.map,
           targetScore: room.settings.targetScore,
           roster,
+          botDifficulty: room.settings.botDifficulty ?? 'normal',
         });
         room.phase = 'playing';
         room.lastTickMs = Date.now();
@@ -429,6 +437,7 @@ export class RoomManager {
         animal: botAnimal,
         isBot: true,
         color: botColor,
+        personality: BOT_PERSONALITY_IDS[i % BOT_PERSONALITY_IDS.length],
       });
     }
 
@@ -518,6 +527,13 @@ export class RoomManager {
       return choice as MapChoice;
     }
     return 'random';
+  }
+
+  private sanitizeBotDifficulty(difficulty: unknown): BotDifficulty {
+    if (typeof difficulty === 'string' && BOT_DIFFICULTY_IDS.includes(difficulty as BotDifficulty)) {
+      return difficulty as BotDifficulty;
+    }
+    return 'normal';
   }
 
   dispose(): void {

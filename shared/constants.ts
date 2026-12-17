@@ -3,9 +3,15 @@ import type {
   AccessoryMetadata,
   AnimalId,
   AnimalMetadata,
+  BotDifficulty,
+  BotDifficultyMetadata,
+  BotPersonality,
+  BotPersonalityMetadata,
   MapId,
   MapMetadata,
   PlayerInput,
+  SoloMode,
+  SoloModeMetadata,
   WeaponMetadata,
   WeaponType,
 } from './types';
@@ -237,6 +243,82 @@ export const WEAPONS: Record<WeaponType, WeaponMetadata> = {
     cooldown: 0.2,
     fuseTime: 0,
     isConsumable: true,
+  },
+};
+
+export const BOT_DIFFICULTY_IDS: BotDifficulty[] = ['chill', 'normal', 'chaos'];
+
+export const BOT_DIFFICULTIES: Record<BotDifficulty, BotDifficultyMetadata> = {
+  chill: {
+    id: 'chill',
+    name: 'Thư Giãn',
+    emoji: '🌱',
+    description: 'Bot chậm rãi, vui nhộn, cực hợp xả stress',
+  },
+  normal: {
+    id: 'normal',
+    name: 'Vui Nhộn',
+    emoji: '⚡',
+    description: 'Cân bằng, biết lượm đồ và ôm quăng',
+  },
+  chaos: {
+    id: 'chaos',
+    name: 'Siêu Quậy',
+    emoji: '🔥',
+    description: 'Phản xạ gắt, tranh vũ khí và tung cước liên tục',
+  },
+};
+
+export const BOT_PERSONALITY_IDS: BotPersonality[] = [
+  'brawler',
+  'acrobat',
+  'trickster',
+  'grappler',
+];
+
+export const BOT_PERSONALITIES: Record<BotPersonality, BotPersonalityMetadata> = {
+  brawler: {
+    id: 'brawler',
+    name: 'Hổ Báo',
+    emoji: '🥊',
+  },
+  acrobat: {
+    id: 'acrobat',
+    name: 'Bay Nhảy',
+    emoji: '🦘',
+  },
+  trickster: {
+    id: 'trickster',
+    name: 'Lượm Đồ',
+    emoji: '🍳',
+  },
+  grappler: {
+    id: 'grappler',
+    name: 'Ôm Quăng',
+    emoji: '🤼',
+  },
+};
+
+export const SOLO_MODE_IDS: SoloMode[] = ['classic', 'weapons', 'duel'];
+
+export const SOLO_MODES: Record<SoloMode, SoloModeMetadata> = {
+  classic: {
+    id: 'classic',
+    name: 'Loạn Đấu',
+    emoji: '👑',
+    description: 'Sinh tồn cổ điển đấu 3–5 Bot AI',
+  },
+  weapons: {
+    id: 'weapons',
+    name: 'Mưa Vũ Khí',
+    emoji: '🍳',
+    description: 'Chảo, gậy, búa, bom rơi gấp đôi liên tục!',
+  },
+  duel: {
+    id: 'duel',
+    name: 'Đấu 1v1',
+    emoji: '⚔️',
+    description: 'So tài tay đôi trực diện với 1 Boss Bot',
   },
 };
 

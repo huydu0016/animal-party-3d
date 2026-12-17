@@ -3,13 +3,19 @@ import {
   ACCESSORY_IDS,
   ANIMAL_IDS,
   ANIMALS,
+  BOT_DIFFICULTIES,
+  BOT_DIFFICULTY_IDS,
+  BOT_PERSONALITIES,
   MAP_IDS,
   MAPS,
   PHYSICS,
+  SOLO_MODE_IDS,
+  SOLO_MODES,
 } from '../../shared/constants';
 import type {
   AccessoryId,
   AnimalId,
+  BotDifficulty,
   EmoteType,
   FighterSnapshot,
   GameSnapshot,
@@ -17,8 +23,14 @@ import type {
   LobbySettings,
   LobbyState,
   MapChoice,
+  SoloMode,
   WeaponType,
 } from '../../shared/types';
+import type { SoloStats } from '../net/LocalGameClient';
+
+export interface SoloMatchSummary extends SoloStats {
+  winStreak: number;
+}
 
 export interface UIManagerCallbacks {
   onSelectAnimal: (animal: AnimalId) => void;
@@ -30,6 +42,8 @@ export interface UIManagerCallbacks {
     name: string;
     animal: AnimalId;
     accessory: AccessoryId;
+    soloMode: SoloMode;
+    botDifficulty: BotDifficulty;
     map: MapChoice;
     botCount: number;
     targetScore: number;
@@ -55,6 +69,10 @@ export interface UIManagerCallbacks {
   onToggleBgm: () => void;
   onToggleFullscreen: () => void;
   onEmote: (emote: EmoteType) => void;
+  onTogglePause: () => void;
+  onResumeSolo: () => void;
+  onChangeSoloDifficulty: (difficulty: BotDifficulty) => void;
+  onRestartSolo: () => void;
   onPlayAgain: () => void;
   onLeaveMatch: () => void;
 }
@@ -82,6 +100,8 @@ export class UIManager {
   private selectedAccessory: AccessoryId = 'none';
   private customModelActive = new Set<AnimalId>();
   private playerName = 'Người Chơi';
+  private soloMode: SoloMode = 'classic';
+  private botDifficulty: BotDifficulty = 'normal';
   private soloMap: MapChoice = 'random';
   private soloBotCount = 3;
   private soloTargetScore: number = PHYSICS.DEFAULT_TARGET_SCORE;
@@ -101,6 +121,8 @@ export class UIManager {
   private menuTaglineEl: HTMLElement | null = null;
   private menuGlbResetBtn: HTMLButtonElement | null = null;
   private menuGlbStatusEl: HTMLElement | null = null;
+  private soloBotCountPillsEl: HTMLElement | null = null;
+  private soloBossBadgeEl: HTMLElement | null = null;
 
   // Match HUD refs (updated incrementally without breaking event handlers)
   private localPlayerId: string | null = null;
@@ -118,6 +140,8 @@ export class UIManager {
   private feedStackEl: HTMLElement | null = null;
   private roundEndEl: HTMLElement | null = null;
   private matchEndEl: HTMLElement | null = null;
+  private pauseOverlayEl: HTMLElement | null = null;
+  private pauseDiffGroupEl: HTMLElement | null = null;
   private renderedMatchEndPhase = false;
 
   constructor(container: HTMLElement, callbacks: UIManagerCallbacks) {
@@ -138,6 +162,8 @@ export class UIManager {
     name: string;
     animal: AnimalId;
     accessory?: AccessoryId;
+    soloMode?: SoloMode;
+    botDifficulty?: BotDifficulty;
     hasCustomModel?: boolean;
     prefilledRoomCode?: string;
     muted: boolean;
@@ -148,6 +174,12 @@ export class UIManager {
     this.selectedAnimal = opts.animal;
     if (opts.accessory !== undefined) {
       this.selectedAccessory = opts.accessory;
+    }
+    if (opts.soloMode !== undefined) {
+      this.soloMode = opts.soloMode;
+    }
+    if (opts.botDifficulty !== undefined) {
+      this.botDifficulty = opts.botDifficulty;
     }
     if (opts.hasCustomModel !== undefined) {
       if (opts.hasCustomModel) {
@@ -334,6 +366,43 @@ export class UIManager {
     soloTitle.innerHTML = '<span>⚡ Chơi Ngay (Solo + AI Bots)</span>';
     soloCard.appendChild(soloTitle);
 
+    const modeRow = document.createElement('div');
+    modeRow.className = 'ap-inline-row';
+    const modeLabel = document.createElement('span');
+    modeLabel.className = 'ap-label';
+    modeLabel.textContent = 'Chế độ';
+    const modePills = this.makePillSelector<SoloMode>(
+      SOLO_MODE_IDS.map((id) => ({
+        value: id,
+        label: `${SOLO_MODES[id].emoji} ${SOLO_MODES[id].name}`,
+      })),
+      this.soloMode,
+      (val) => {
+        this.soloMode = val;
+        this.syncSoloBotCountUI();
+      }
+    );
+    modeRow.append(modeLabel, modePills);
+    soloCard.appendChild(modeRow);
+
+    const diffRow = document.createElement('div');
+    diffRow.className = 'ap-inline-row';
+    const diffLabel = document.createElement('span');
+    diffLabel.className = 'ap-label';
+    diffLabel.textContent = 'Độ khó';
+    const diffPills = this.makePillSelector<BotDifficulty>(
+      BOT_DIFFICULTY_IDS.map((id) => ({
+        value: id,
+        label: `${BOT_DIFFICULTIES[id].emoji} ${BOT_DIFFICULTIES[id].name}`,
+      })),
+      this.botDifficulty,
+      (val) => {
+        this.botDifficulty = val;
+      }
+    );
+    diffRow.append(diffLabel, diffPills);
+    soloCard.appendChild(diffRow);
+
     const mapGroupWrap = document.createElement('div');
     const mapLabel = document.createElement('span');
     mapLabel.className = 'ap-label';
@@ -366,7 +435,18 @@ export class UIManager {
         this.soloBotCount = val;
       }
     );
-    botWrap.append(botLabel, botPills);
+    this.soloBotCountPillsEl = botPills;
+
+    const bossBadge = document.createElement('div');
+    bossBadge.className = 'ap-pill-group';
+    const bossPill = document.createElement('span');
+    bossPill.className = 'ap-pill-choice is-active';
+    bossPill.textContent = '⚔️ 1 Boss';
+    bossBadge.appendChild(bossPill);
+    this.soloBossBadgeEl = bossBadge;
+
+    botWrap.append(botLabel, botPills, bossBadge);
+    this.syncSoloBotCountUI();
 
     const crownWrap = document.createElement('div');
     const crownLabel = document.createElement('span');
@@ -396,8 +476,10 @@ export class UIManager {
         name: this.getCleanName(),
         animal: this.selectedAnimal,
         accessory: this.selectedAccessory,
+        soloMode: this.soloMode,
+        botDifficulty: this.botDifficulty,
         map: this.soloMap,
-        botCount: this.soloBotCount,
+        botCount: this.soloMode === 'duel' ? 1 : this.soloBotCount,
         targetScore: this.soloTargetScore,
       });
     });
@@ -518,12 +600,16 @@ export class UIManager {
     muted: boolean;
     bgmEnabled: boolean;
     isMultiplayer: boolean;
+    botDifficulty?: BotDifficulty;
   }): void {
     this.screenMode = 'match';
     this.localPlayerId = opts.localPlayerId;
     this.isMultiplayerMatch = opts.isMultiplayer;
     this.muted = opts.muted;
     this.bgmEnabled = opts.bgmEnabled;
+    if (opts.botDifficulty) {
+      this.botDifficulty = opts.botDifficulty;
+    }
     this.lastHazardWarning = null;
     this.renderedMatchEndPhase = false;
     this.fighterPillMap.clear();
@@ -562,6 +648,19 @@ export class UIManager {
 
     const topRight = document.createElement('div');
     topRight.className = 'ap-top-right';
+    if (!opts.isMultiplayer) {
+      const pauseBtn = document.createElement('button');
+      pauseBtn.type = 'button';
+      pauseBtn.className = 'ap-btn ap-btn-yellow ap-btn-sm';
+      pauseBtn.textContent = '⏸️';
+      pauseBtn.title = 'Tạm dừng (Esc / P)';
+      pauseBtn.setAttribute('aria-label', 'Tạm dừng');
+      pauseBtn.addEventListener('click', () => {
+        pauseBtn.blur();
+        this.callbacks.onTogglePause();
+      });
+      topRight.appendChild(pauseBtn);
+    }
     this.hudMuteBtn = this.makeIconBtn(this.muted ? '🔇' : '🔊', 'Tắt/Bật hiệu ứng', (btn) => {
       btn.blur();
       this.callbacks.onToggleMute();
@@ -656,10 +755,36 @@ export class UIManager {
     this.matchEndEl = matchEnd;
 
     wrapper.append(hudTop, bottomLeft, feedStack, roundEnd, matchEnd);
+
+    if (!opts.isMultiplayer) {
+      const pauseOverlay = this.buildSoloPauseOverlay();
+      this.pauseOverlayEl = pauseOverlay;
+      wrapper.appendChild(pauseOverlay);
+    } else {
+      this.pauseOverlayEl = null;
+      this.pauseDiffGroupEl = null;
+    }
+
     this.screenEl.appendChild(wrapper);
   }
 
-  updateMatchHUD(snapshot: GameSnapshot): void {
+  showSoloPause(visible: boolean, difficulty?: BotDifficulty): void {
+    if (difficulty) {
+      this.botDifficulty = difficulty;
+    }
+    if (this.pauseDiffGroupEl) {
+      const buttons = this.pauseDiffGroupEl.querySelectorAll('button');
+      buttons.forEach((btn, idx) => {
+        const diffId = BOT_DIFFICULTY_IDS[idx];
+        btn.classList.toggle('is-active', diffId === this.botDifficulty);
+      });
+    }
+    if (this.pauseOverlayEl) {
+      this.pauseOverlayEl.classList.toggle('ap-hidden', !visible);
+    }
+  }
+
+  updateMatchHUD(snapshot: GameSnapshot, soloSummary?: SoloMatchSummary | null): void {
     if (this.screenMode !== 'match') return;
 
     // 1. Score strip
@@ -737,7 +862,7 @@ export class UIManager {
       if (snapshot.phase === 'match_end') {
         if (!this.renderedMatchEndPhase) {
           this.renderedMatchEndPhase = true;
-          this.renderMatchEndCard(snapshot);
+          this.renderMatchEndCard(snapshot, soloSummary);
         }
         this.matchEndEl.classList.remove('ap-hidden');
       } else {
@@ -1063,16 +1188,38 @@ export class UIManager {
         (targetScore) => this.callbacks.onLobbyUpdateSettings({ targetScore })
       );
 
-      settingsBox.append(mapLabel, mapPills, botLabel, botPills, crownLabel, crownPills);
+      const lobbyDiffLabel = document.createElement('span');
+      lobbyDiffLabel.className = 'ap-label';
+      lobbyDiffLabel.textContent = 'Độ khó Bot';
+      const lobbyDiffPills = this.makePillSelector<BotDifficulty>(
+        BOT_DIFFICULTY_IDS.map((id) => ({
+          value: id,
+          label: `${BOT_DIFFICULTIES[id].emoji} ${BOT_DIFFICULTIES[id].name}`,
+        })),
+        lobby.settings.botDifficulty ?? 'normal',
+        (botDifficulty) => this.callbacks.onLobbyUpdateSettings({ botDifficulty })
+      );
+
+      settingsBox.append(
+        mapLabel,
+        mapPills,
+        botLabel,
+        botPills,
+        lobbyDiffLabel,
+        lobbyDiffPills,
+        crownLabel,
+        crownPills
+      );
     } else {
       const mapName =
         lobby.settings.map === 'random' ? 'Ngẫu nhiên' : MAPS[lobby.settings.map].name;
+      const diffMeta = BOT_DIFFICULTIES[lobby.settings.botDifficulty ?? 'normal'];
       const summary = document.createElement('div');
       summary.style.fontSize = '14px';
       summary.style.fontWeight = '700';
       summary.innerHTML = `
         <div>🗺️ Đấu trường: <strong>${this.escapeHtml(mapName)}</strong></div>
-        <div>🤖 Bot AI: <strong>${lobby.settings.botCount}</strong></div>
+        <div>🤖 Bot AI: <strong>${lobby.settings.botCount} (${diffMeta.emoji} ${this.escapeHtml(diffMeta.name)})</strong></div>
         <div>👑 Mục tiêu: <strong>${lobby.settings.targetScore} vương miện</strong></div>
       `;
       settingsBox.appendChild(summary);
@@ -1111,16 +1258,18 @@ export class UIManager {
     this.screenEl.appendChild(overlay);
   }
 
-  private createFighterPill(fighter: FighterSnapshot): HTMLElement {
+  private createFighterPill(_fighter: FighterSnapshot): HTMLElement {
     const pill = document.createElement('div');
     pill.className = 'ap-fighter-pill';
 
     const dot = document.createElement('span');
     dot.className = 'ap-pill-dot';
-    dot.style.background = fighter.color;
 
     const emoji = document.createElement('span');
     emoji.className = 'ap-pill-emoji';
+
+    const role = document.createElement('span');
+    role.className = 'ap-pill-role ap-hidden';
 
     const name = document.createElement('span');
     name.className = 'ap-pill-name';
@@ -1134,7 +1283,7 @@ export class UIManager {
     const state = document.createElement('span');
     state.className = 'ap-pill-state ap-hidden';
 
-    pill.append(dot, emoji, name, crowns, weapon, state);
+    pill.append(dot, emoji, role, name, crowns, weapon, state);
     return pill;
   }
 
@@ -1145,10 +1294,11 @@ export class UIManager {
   ): void {
     const dot = pill.children[0] as HTMLElement;
     const emoji = pill.children[1] as HTMLElement;
-    const name = pill.children[2] as HTMLElement;
-    const crowns = pill.children[3] as HTMLElement;
-    const weapon = pill.children[4] as HTMLElement;
-    const state = pill.children[5] as HTMLElement;
+    const role = pill.children[2] as HTMLElement;
+    const name = pill.children[3] as HTMLElement;
+    const crowns = pill.children[4] as HTMLElement;
+    const weapon = pill.children[5] as HTMLElement;
+    const state = pill.children[6] as HTMLElement;
 
     const isSelf = this.localPlayerId !== null && fighter.id === this.localPlayerId;
     const isKo = fighter.alive && fighter.action === 'ko';
@@ -1160,6 +1310,17 @@ export class UIManager {
 
     dot.style.background = fighter.color;
     emoji.textContent = ANIMALS[fighter.animal].emoji;
+
+    if (!this.isMultiplayerMatch && fighter.isBot && fighter.personality) {
+      const pMeta = BOT_PERSONALITIES[fighter.personality];
+      role.textContent = pMeta.emoji;
+      role.title = `Bot ${pMeta.name}`;
+      role.classList.remove('ap-hidden');
+    } else {
+      role.textContent = '';
+      role.classList.add('ap-hidden');
+    }
+
     name.textContent = fighter.name;
 
     if (targetScore <= 5 && fighter.score <= 5) {
@@ -1181,7 +1342,10 @@ export class UIManager {
     }
   }
 
-  private renderMatchEndCard(snapshot: GameSnapshot): void {
+  private renderMatchEndCard(
+    snapshot: GameSnapshot,
+    soloSummary?: SoloMatchSummary | null
+  ): void {
     if (!this.matchEndEl) return;
 
     const ranked = [...snapshot.fighters].sort((a, b) => {
@@ -1222,6 +1386,31 @@ export class UIManager {
       list.appendChild(row);
     });
 
+    this.matchEndEl.append(header, list);
+
+    if (!this.isMultiplayerMatch && soloSummary) {
+      const statsStrip = document.createElement('div');
+      statsStrip.className = 'ap-solo-stats-strip';
+      const statsItems = [
+        { val: `${soloSummary.kos}`, lbl: '💥 Hạ gục (KO)' },
+        { val: `${soloSummary.eliminations}`, lbl: '🌊 Loại đối thủ' },
+        { val: `${soloSummary.winStreak}`, lbl: '🔥 Chuỗi thắng' },
+      ];
+      for (const s of statsItems) {
+        const box = document.createElement('div');
+        box.className = 'ap-solo-stat-box';
+        const val = document.createElement('div');
+        val.className = 'ap-solo-stat-val';
+        val.textContent = s.val;
+        const lbl = document.createElement('div');
+        lbl.className = 'ap-solo-stat-lbl';
+        lbl.textContent = s.lbl;
+        box.append(val, lbl);
+        statsStrip.appendChild(box);
+      }
+      this.matchEndEl.appendChild(statsStrip);
+    }
+
     const actions = document.createElement('div');
     actions.className = 'ap-match-end-actions';
 
@@ -1238,7 +1427,74 @@ export class UIManager {
     homeBtn.addEventListener('click', () => this.callbacks.onLeaveMatch());
 
     actions.append(playAgainBtn, homeBtn);
-    this.matchEndEl.append(header, list, actions);
+    this.matchEndEl.appendChild(actions);
+  }
+
+  private buildSoloPauseOverlay(): HTMLElement {
+    const overlay = document.createElement('div');
+    overlay.className = 'ap-pause-overlay ap-hidden';
+
+    const card = document.createElement('div');
+    card.className = 'ap-card ap-pause-card';
+
+    const title = document.createElement('div');
+    title.className = 'ap-pause-title';
+    title.textContent = '⏸️ Tạm Dừng';
+
+    const diffBox = document.createElement('div');
+    diffBox.className = 'ap-pause-diff-box';
+    const diffLbl = document.createElement('span');
+    diffLbl.className = 'ap-label';
+    diffLbl.textContent = 'Độ khó Bot AI';
+    const diffPills = this.makePillSelector<BotDifficulty>(
+      BOT_DIFFICULTY_IDS.map((id) => ({
+        value: id,
+        label: `${BOT_DIFFICULTIES[id].emoji} ${BOT_DIFFICULTIES[id].name}`,
+      })),
+      this.botDifficulty,
+      (val) => {
+        this.botDifficulty = val;
+        this.callbacks.onChangeSoloDifficulty(val);
+      }
+    );
+    this.pauseDiffGroupEl = diffPills;
+    diffBox.append(diffLbl, diffPills);
+
+    const actions = document.createElement('div');
+    actions.className = 'ap-pause-actions';
+
+    const resumeBtn = document.createElement('button');
+    resumeBtn.type = 'button';
+    resumeBtn.className = 'ap-btn ap-btn-green ap-btn-lg';
+    resumeBtn.textContent = '▶ Tiếp Tục';
+    resumeBtn.addEventListener('click', () => this.callbacks.onResumeSolo());
+
+    const restartBtn = document.createElement('button');
+    restartBtn.type = 'button';
+    restartBtn.className = 'ap-btn ap-btn-yellow';
+    restartBtn.textContent = '🔄 Đấu Lại Ván Mới';
+    restartBtn.addEventListener('click', () => this.callbacks.onRestartSolo());
+
+    const homeBtn = document.createElement('button');
+    homeBtn.type = 'button';
+    homeBtn.className = 'ap-btn ap-btn-red';
+    homeBtn.textContent = '🏠 Về Trang Chủ';
+    homeBtn.addEventListener('click', () => this.callbacks.onLeaveMatch());
+
+    actions.append(resumeBtn, restartBtn, homeBtn);
+    card.append(title, diffBox, actions);
+    overlay.appendChild(card);
+    return overlay;
+  }
+
+  private syncSoloBotCountUI(): void {
+    const isDuel = this.soloMode === 'duel';
+    if (this.soloBotCountPillsEl) {
+      this.soloBotCountPillsEl.classList.toggle('ap-hidden', isDuel);
+    }
+    if (this.soloBossBadgeEl) {
+      this.soloBossBadgeEl.classList.toggle('ap-hidden', !isDuel);
+    }
   }
 
   private makePillSelector<T>(
@@ -1369,6 +1625,8 @@ export class UIManager {
     this.menuTaglineEl = null;
     this.menuGlbResetBtn = null;
     this.menuGlbStatusEl = null;
+    this.soloBotCountPillsEl = null;
+    this.soloBossBadgeEl = null;
     this.scoreStripEl = null;
     this.fighterPillMap.clear();
     this.roundBadgeEl = null;
@@ -1381,6 +1639,8 @@ export class UIManager {
     this.feedStackEl = null;
     this.roundEndEl = null;
     this.matchEndEl = null;
+    this.pauseOverlayEl = null;
+    this.pauseDiffGroupEl = null;
     this.renderedMatchEndPhase = false;
   }
 

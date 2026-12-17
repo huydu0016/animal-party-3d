@@ -23,8 +23,34 @@ export type EmoteType = 'wave' | 'dance' | 'angry';
 
 export type AccessoryId = 'none' | 'goggles' | 'sunglasses' | 'beanie' | 'scarf' | 'cape';
 
+export type BotDifficulty = 'chill' | 'normal' | 'chaos';
+
+export type BotPersonality = 'brawler' | 'acrobat' | 'trickster' | 'grappler';
+
+export type SoloMode = 'classic' | 'weapons' | 'duel';
+
 export interface AccessoryMetadata {
   id: AccessoryId;
+  name: string;
+  emoji: string;
+  description: string;
+}
+
+export interface BotDifficultyMetadata {
+  id: BotDifficulty;
+  name: string;
+  emoji: string;
+  description: string;
+}
+
+export interface BotPersonalityMetadata {
+  id: BotPersonality;
+  name: string;
+  emoji: string;
+}
+
+export interface SoloModeMetadata {
+  id: SoloMode;
   name: string;
   emoji: string;
   description: string;
@@ -50,12 +76,15 @@ export interface RosterEntry {
   isBot: boolean;
   color: string;
   accessory?: AccessoryId;
+  personality?: BotPersonality;
 }
 
 export interface MatchConfig {
   map: MapChoice;
   targetScore: number;
   roster: RosterEntry[];
+  botDifficulty?: BotDifficulty;
+  soloMode?: SoloMode;
 }
 
 export interface FighterSnapshot {
@@ -95,6 +124,7 @@ export interface FighterSnapshot {
   emoteTimer: number;
   invulnTimer: number;
   accessory?: AccessoryId;
+  personality?: BotPersonality;
 }
 
 export interface WeaponSnapshot {
@@ -196,6 +226,7 @@ export interface LobbySettings {
   map: MapChoice;
   botCount: number;
   targetScore: number;
+  botDifficulty?: BotDifficulty;
 }
 
 export interface LobbyState {

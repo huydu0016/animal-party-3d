@@ -67,11 +67,13 @@ export class SceneManager {
   private readonly menuGroup = new THREE.Group();
   private menuTurntable: THREE.Group | null = null;
   private menuClouds: THREE.Group[] = [];
+  private menuMotes: THREE.Points | null = null;
   private menuRig: AnimalRig | null = null;
   private menuAnimalId: AnimalId = 'corgi';
   private menuAccessoryId: AccessoryId = 'none';
   private menuCelebrateTimer = 0;
-  private menuTurntableAngle = -0.3;
+  private menuTurntableAngle = -0.28;
+  private menuTargetAngle: number | null = null;
   private menuPopScale = 1;
   private menuDragging = false;
   private menuDragPointerId = -1;
@@ -86,12 +88,16 @@ export class SceneManager {
   private readonly weaponVisuals = new Map<string, WeaponVisual>();
   private latestHazard: HazardSnapshot | null = null;
 
-  // Dynamic camera & shake state
+  // Dynamic camera, shake, hitstop & contact shadow raycaster
   private readonly camTargetPos = new THREE.Vector3(0, 10.5, 16.5);
   private readonly camTargetLook = new THREE.Vector3(0, 0.5, 0);
   private readonly camCurrentLook = new THREE.Vector3(0, 0.5, 0);
   private readonly camBasePos = new THREE.Vector3(0, 10.5, 16.5);
+  private readonly shadowRaycaster = new THREE.Raycaster();
+  private readonly shadowRayOrigin = new THREE.Vector3();
+  private readonly shadowRayDown = new THREE.Vector3(0, -1, 0);
   private shakeIntensity = 0;
+  private hitstopTimer = 0;
 
   // Podium state
   private readonly podiumGroup = new THREE.Group();
@@ -105,6 +111,7 @@ export class SceneManager {
     this.menuDragPointerId = e.pointerId;
     this.menuLastPointerX = e.clientX;
     this.menuDragVel = 0;
+    this.menuTargetAngle = null;
     this.renderer.domElement.style.cursor = 'grabbing';
     try {
       this.renderer.domElement.setPointerCapture(e.pointerId);
@@ -228,6 +235,8 @@ export class SceneManager {
     this.matchGroup.add(this.arenaRenderer.root);
     this.scene.add(this.menuGroup, this.matchGroup, this.podiumGroup, this.vfx.root);
 
+    this.shadowRaycaster.far = 12;
+
     const canvas = this.renderer.domElement;
     canvas.addEventListener('pointerdown', this.onPointerDown);
     window.addEventListener('pointermove', this.onPointerMove);
@@ -264,7 +273,8 @@ export class SceneManager {
       this.buildMenuDiorama();
     }
 
-    this.menuTurntableAngle = -0.3;
+    this.menuTurntableAngle = -0.28;
+    this.menuTargetAngle = null;
     this.menuDragVel = 0;
     this.menuAutoSpinPause = 0;
     if (this.menuTurntable) {
@@ -273,6 +283,7 @@ export class SceneManager {
 
     this.setMenuAnimal(animal, false, this.menuAccessoryId);
     this.menuCelebrateTimer = 0;
+    this.menuTargetAngle = null;
     this.menuPopScale = 1;
     if (this.menuRig) {
       this.menuRig.root.scale.setScalar(1);
@@ -307,6 +318,10 @@ export class SceneManager {
       this.menuTurntable?.add(rig.root);
       this.menuRig = rig;
       this.menuPopScale = 0.72;
+      if (!this.menuDragging) {
+        this.menuTargetAngle = -0.28;
+        this.menuDragVel = 0;
+      }
     } else if (this.menuRig) {
       this.animalFactory.setRigAccessory(this.menuRig, this.menuAccessoryId);
     }
@@ -417,7 +432,12 @@ export class SceneManager {
     if (this.mode !== 'match') return;
 
     this.latestHazard = snapshot.hazard;
-    this.arenaRenderer.update(snapshot.hazard, dt, this.elapsedTime);
+    const frozenByHitstop = this.hitstopTimer > 0;
+    if (!frozenByHitstop) {
+      this.arenaRenderer.update(snapshot.hazard, dt, this.elapsedTime);
+    }
+    this.arenaRenderer.root.updateMatrixWorld(true);
+    const floorMeshes = this.arenaRenderer.getFloorMeshes();
 
     let maxScore = 0;
     for (const f of snapshot.fighters) {
@@ -451,6 +471,7 @@ export class SceneManager {
       }
 
       let interp = this.fighterInterp.get(f.id);
+      const isNewInterp = !interp;
       if (!interp) {
         interp = {
           pos: new THREE.Vector3(f.x, f.y, f.z),
@@ -458,7 +479,7 @@ export class SceneManager {
           lastDustAt: 0,
         };
         this.fighterInterp.set(f.id, interp);
-      } else {
+      } else if (!frozenByHitstop) {
         const distSq =
           (f.x - interp.pos.x) ** 2 + (f.y - interp.pos.y) ** 2 + (f.z - interp.pos.z) ** 2;
         if (distSq > 20) {
@@ -473,21 +494,49 @@ export class SceneManager {
         }
       }
 
-      if (f.alive && f.grounded && f.action === 'run' && this.elapsedTime - interp.lastDustAt > 0.22) {
+      if (
+        !frozenByHitstop &&
+        f.alive &&
+        f.grounded &&
+        f.action === 'run' &&
+        this.elapsedTime - interp.lastDustAt > 0.22
+      ) {
         interp.lastDustAt = this.elapsedTime;
         this.vfx.spawnDust(interp.pos.x, interp.pos.y - 0.52, interp.pos.z);
       }
 
-      this.animalFactory.updateRig(rig, f, dt, this.elapsedTime, {
-        isLeader: maxScore > 0 && f.score === maxScore,
-        showHud: true,
-        renderPos: interp.pos,
-        renderFacing: interp.facing,
-      });
+      const isLocal = Boolean(localPlayerId && f.id === localPlayerId);
+      if (!frozenByHitstop || isNewInterp) {
+        this.animalFactory.updateRig(rig, f, dt, this.elapsedTime, {
+          isLeader: maxScore > 0 && f.score === maxScore,
+          isLocalPlayer: isLocal,
+          showHud: true,
+          renderPos: interp.pos,
+          renderFacing: interp.facing,
+        });
+      }
+
+      // Raycast down onto active arena floor meshes for soft contact shadow & local ring
+      let groundY: number | null = null;
+      if (rig.root.visible && floorMeshes.length > 0) {
+        this.shadowRayOrigin.set(interp.pos.x, interp.pos.y + 0.35, interp.pos.z);
+        this.shadowRaycaster.set(this.shadowRayOrigin, this.shadowRayDown);
+        const hits = this.shadowRaycaster.intersectObjects(floorMeshes, false);
+        if (hits.length > 0) {
+          groundY = hits[0].point.y;
+        }
+      }
+      this.animalFactory.updateRigShadow(
+        rig,
+        groundY,
+        interp.pos.y,
+        isLocal && f.alive,
+        this.elapsedTime
+      );
 
       if (f.alive) {
         alivePoints.push(interp.pos);
-        if (localPlayerId && f.id === localPlayerId) {
+        if (isLocal) {
           localPos = interp.pos;
         }
       }
@@ -537,14 +586,31 @@ export class SceneManager {
       const intensity = ev.intensity ?? 1;
       if (ev.type === 'explosion') {
         this.shakeIntensity = Math.min(0.75, Math.max(this.shakeIntensity, 0.52 * intensity));
+        this.hitstopTimer = Math.max(this.hitstopTimer, 0.036);
       } else if (ev.type === 'ko') {
         this.shakeIntensity = Math.min(0.55, Math.max(this.shakeIntensity, 0.3));
+        this.hitstopTimer = Math.max(this.hitstopTimer, 0.036);
       } else if (ev.type === 'hit') {
-        const boost =
-          ev.weaponType === 'pan' || ev.weaponType === 'mallet' || ev.weaponType === 'bat'
-            ? 0.22
-            : 0.12;
+        const isHeavyWeapon =
+          ev.weaponType === 'pan' || ev.weaponType === 'mallet' || ev.weaponType === 'bat';
+        const boost = isHeavyWeapon ? 0.24 : 0.12;
         this.shakeIntensity = Math.min(0.45, Math.max(this.shakeIntensity, boost * intensity));
+
+        if (isHeavyWeapon) {
+          this.hitstopTimer = Math.max(this.hitstopTimer, 0.036);
+          const actor = ev.actorId ? this.fighterInterp.get(ev.actorId) : undefined;
+          const arcX = actor ? actor.pos.x : ev.x;
+          const arcY = actor ? actor.pos.y : ev.y;
+          const arcZ = actor ? actor.pos.z : ev.z;
+          const arcYaw = actor ? actor.facing : 0;
+          const arcColor =
+            ev.weaponType === 'pan'
+              ? 0x90e0ef
+              : ev.weaponType === 'mallet'
+              ? 0xff6b9d
+              : 0xffe066;
+          this.vfx.spawnSwingArc(arcX, arcY, arcZ, arcYaw, arcColor);
+        }
       } else if (ev.type === 'headbutt') {
         this.shakeIntensity = Math.min(0.4, Math.max(this.shakeIntensity, 0.18));
       }
@@ -593,6 +659,8 @@ export class SceneManager {
     if (this.disposed) return;
     this.disposed = true;
 
+    this.shadowRaycaster.far = 12;
+
     const canvas = this.renderer.domElement;
     canvas.removeEventListener('pointerdown', this.onPointerDown);
     window.removeEventListener('pointermove', this.onPointerMove);
@@ -636,7 +704,14 @@ export class SceneManager {
 
     if (this.menuTurntable) {
       if (!this.menuDragging) {
-        if (Math.abs(this.menuDragVel) > 0.02) {
+        if (this.menuTargetAngle !== null) {
+          const diff = shortestAngleDiff(this.menuTurntableAngle, this.menuTargetAngle);
+          this.menuTurntableAngle += diff * (1 - Math.exp(-10 * dt));
+          if (Math.abs(diff) < 0.015) {
+            this.menuTurntableAngle = this.menuTargetAngle;
+            this.menuTargetAngle = null;
+          }
+        } else if (Math.abs(this.menuDragVel) > 0.02) {
           this.menuTurntableAngle += this.menuDragVel * dt;
           this.menuDragVel *= Math.exp(-5.5 * dt);
         } else if (this.menuAutoSpinPause <= 0) {
@@ -661,13 +736,31 @@ export class SceneManager {
       const c = this.menuClouds[i];
       c.position.y += Math.sin(this.elapsedTime * 1.1 + i * 1.4) * dt * 0.14;
     }
+
+    if (this.menuMotes) {
+      const pos = this.menuMotes.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) {
+        let y = pos.getY(i) + dt * 0.28;
+        let x = pos.getX(i) + Math.sin(this.elapsedTime * 1.6 + i) * dt * 0.12;
+        if (y > 2.35) {
+          y = -0.35;
+          x = (Math.random() - 0.5) * 3.6;
+        }
+        pos.setXY(i, x, y);
+      }
+      pos.needsUpdate = true;
+    }
   }
 
   private renderMatch(dt: number): void {
-    if (this.latestHazard) {
+    const frozen = this.hitstopTimer > 0;
+    if (frozen) {
+      this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
+    }
+    if (this.latestHazard && !frozen) {
       this.arenaRenderer.update(this.latestHazard, dt, this.elapsedTime);
     }
-    this.vfx.update(dt);
+    this.vfx.update(frozen ? dt * 0.35 : dt);
 
     const camSmooth = 1 - Math.exp(-5.5 * dt);
     this.camBasePos.lerp(this.camTargetPos, camSmooth);
@@ -817,6 +910,29 @@ export class SceneManager {
       this.menuGroup.add(cg);
       this.menuClouds.push(cg);
     }
+
+    // Subtle floating sunlit sparkle motes around the menu pedestal
+    const moteCount = 28;
+    const motePos = new Float32Array(moteCount * 3);
+    for (let i = 0; i < moteCount; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const rad = 0.55 + Math.random() * 1.55;
+      motePos[i * 3] = Math.cos(angle) * rad;
+      motePos[i * 3 + 1] = -0.3 + Math.random() * 2.5;
+      motePos[i * 3 + 2] = Math.sin(angle) * rad;
+    }
+    const moteGeo = new THREE.BufferGeometry();
+    moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
+    const moteMat = new THREE.PointsMaterial({
+      color: 0xfff7c2,
+      size: 0.06,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
+    const motes = new THREE.Points(moteGeo, moteMat);
+    this.menuGroup.add(motes);
+    this.menuMotes = motes;
   }
 
   private buildPodiumStage(snapshot: GameSnapshot): void {
@@ -929,6 +1045,11 @@ export class SceneManager {
       this.animalFactory.disposeRig(this.menuRig);
       this.menuRig = null;
     }
+    if (this.menuMotes) {
+      this.menuMotes.geometry.dispose();
+      (this.menuMotes.material as THREE.Material).dispose();
+      this.menuMotes = null;
+    }
     disposeHierarchy(this.menuGroup);
     this.menuGroup.clear();
     this.menuTurntable = null;
@@ -951,6 +1072,7 @@ export class SceneManager {
     this.weaponVisuals.clear();
     this.latestHazard = null;
     this.shakeIntensity = 0;
+    this.hitstopTimer = 0;
   }
 
   private clearPodiumState(): void {
