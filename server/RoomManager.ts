@@ -27,7 +27,7 @@ import {
 import { GameSimulation } from '../shared/simulation/GameSimulation';
 
 const ROOM_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const BROADCAST_INTERVAL = 1 / 30;
+const BROADCAST_INTERVAL = 1 / 40;
 
 function r2(n: number): number {
   return Math.round(n * 100) / 100 || 0;
@@ -108,6 +108,7 @@ function compactSnapshot(s: GameSnapshot): GameSnapshot {
 
 interface RoomPlayer extends LobbyPlayer {
   ws: WebSocket;
+  p2pReady: boolean;
 }
 
 interface Room {
@@ -209,6 +210,7 @@ export class RoomManager {
           color: PLAYER_COLORS[0],
           isHost: true,
           ready: true,
+          p2pReady: false,
           ws,
         };
 
@@ -284,6 +286,7 @@ export class RoomManager {
           color,
           isHost: false,
           ready: false,
+          p2pReady: false,
           ws,
         };
 
@@ -378,7 +381,24 @@ export class RoomManager {
         const roster = this.buildRoster(room);
         if (room.simulation) {
           room.simulation.dispose();
+          room.simulation = null;
         }
+
+        const nonHostPlayers = room.players.filter((p) => p.id !== room.hostId);
+        const canUseP2P =
+          msg.mode === 'p2p' && nonHostPlayers.every((p) => p.p2pReady);
+
+        if (canUseP2P) {
+          room.phase = 'playing';
+          this.broadcastLobby(room);
+          this.broadcastToRoom(room, {
+            type: 'p2p_start',
+            roster,
+            settings: { ...room.settings },
+          });
+          break;
+        }
+
         room.simulation = new GameSimulation({
           map: room.settings.map,
           targetScore: room.settings.targetScore,
@@ -394,6 +414,42 @@ export class RoomManager {
           type: 'game_snapshot',
           snapshot: compactSnapshot(room.simulation.flushSnapshot()),
         });
+        break;
+      }
+
+      case 'rtc_signal': {
+        const room = this.getRoomForSession(session);
+        if (!room) return;
+        const target = room.players.find((p) => p.id === msg.targetId);
+        if (!target || target.id === session.playerId) return;
+        this.send(target.ws, {
+          type: 'rtc_signal',
+          fromId: session.playerId,
+          signal: msg.signal,
+        });
+        break;
+      }
+
+      case 'rtc_ready': {
+        const room = this.getRoomForSession(session);
+        if (!room) return;
+        const player = room.players.find((p) => p.id === session.playerId);
+        if (!player) return;
+        player.p2pReady = Boolean(msg.ready);
+        this.broadcastLobby(room);
+        break;
+      }
+
+      case 'p2p_match_ended': {
+        const room = this.getRoomForSession(session);
+        if (!room || room.hostId !== session.playerId) return;
+        if (room.phase === 'playing' && !room.simulation) {
+          room.phase = 'lobby';
+          for (const p of room.players) {
+            if (!p.isHost) p.ready = false;
+          }
+          this.broadcastLobby(room);
+        }
         break;
       }
 
@@ -459,6 +515,15 @@ export class RoomManager {
       room.hostId = room.players[0].id;
       room.players[0].isHost = true;
       room.players[0].ready = true;
+      for (const p of room.players) {
+        p.p2pReady = false;
+      }
+      if (room.phase === 'playing' && !room.simulation) {
+        room.phase = 'lobby';
+        for (const p of room.players) {
+          if (!p.isHost) p.ready = false;
+        }
+      }
     }
 
     this.broadcastLobby(room);
@@ -477,9 +542,10 @@ export class RoomManager {
       const currPhase = room.simulation.getPhase();
 
       room.broadcastAccum += dt;
-      if (currPhase !== prevPhase || room.broadcastAccum >= BROADCAST_INTERVAL) {
+      const hasEvents = room.simulation.hasPendingEvents();
+      if (currPhase !== prevPhase || hasEvents || room.broadcastAccum >= BROADCAST_INTERVAL) {
         room.broadcastAccum =
-          currPhase !== prevPhase ? 0 : room.broadcastAccum % BROADCAST_INTERVAL;
+          currPhase !== prevPhase || hasEvents ? 0 : room.broadcastAccum % BROADCAST_INTERVAL;
         const snapshot = compactSnapshot(room.simulation.flushSnapshot());
         this.broadcastToRoom(room, { type: 'game_snapshot', snapshot });
       }
@@ -547,6 +613,7 @@ export class RoomManager {
         color: p.color,
         isHost: p.isHost,
         ready: p.ready,
+        p2pReady: p.p2pReady,
       })),
       maxFighters: PHYSICS.MAX_FIGHTERS,
     };

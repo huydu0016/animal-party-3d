@@ -105,14 +105,14 @@ export function buildArena(
 
   if (mapId === 'submarine') {
     arenaBodies.push(
-      createStaticBox(world, arenaMaterial, 16.0, 1.2, 6.4, 0, -0.6, 0), // Main hull deck
-      createStaticBox(world, arenaMaterial, 3.2, 1.0, 4.0, 9.2, -0.5, 0), // Bow
-      createStaticBox(world, arenaMaterial, 3.2, 1.0, 4.0, -9.2, -0.5, 0), // Stern
-      createStaticBox(world, arenaMaterial, 4.0, 2.9, 2.8, 0, 1.45, 0), // Conning tower
-      createStaticBox(world, arenaMaterial, 1.2, 0.9, 2.4, -3.2, 0.45, 0), // West lower step
-      createStaticBox(world, arenaMaterial, 1.2, 0.9, 2.4, 3.2, 0.45, 0), // East lower step
-      createStaticBox(world, arenaMaterial, 1.0, 1.9, 2.4, -2.3, 0.95, 0), // West upper step
-      createStaticBox(world, arenaMaterial, 1.0, 1.9, 2.4, 2.3, 0.95, 0), // East upper step
+      createStaticBox(world, arenaMaterial, 21.0, 1.2, 8.6, 0, -0.6, 0), // Main hull deck
+      createStaticBox(world, arenaMaterial, 4.0, 1.0, 5.2, 12.0, -0.5, 0), // Bow
+      createStaticBox(world, arenaMaterial, 4.0, 1.0, 5.2, -12.0, -0.5, 0), // Stern
+      createStaticBox(world, arenaMaterial, 4.4, 2.9, 3.4, 0, 1.45, 0), // Conning tower
+      createStaticBox(world, arenaMaterial, 1.1, 0.9, 2.8, -3.4, 0.45, 0), // West lower step
+      createStaticBox(world, arenaMaterial, 1.1, 0.9, 2.8, 3.4, 0.45, 0), // East lower step
+      createStaticBox(world, arenaMaterial, 1.0, 1.9, 2.8, -2.55, 0.95, 0), // West upper step
+      createStaticBox(world, arenaMaterial, 1.0, 1.9, 2.8, 2.55, 0.95, 0), // East upper step
     );
 
     let elapsed = 0;
@@ -121,23 +121,23 @@ export function buildArena(
     let warning: string | null = null;
 
     const getSurfaceY = (x: number, z: number): number | null => {
-      if (isPointInBox2D(x, z, 0, 0, 2.0, 1.4, 0)) return 2.9;
+      if (isPointInBox2D(x, z, 0, 0, 2.2, 1.7, 0)) return 2.9;
       if (
-        isPointInBox2D(x, z, -2.3, 0, 0.5, 1.2, 0) ||
-        isPointInBox2D(x, z, 2.3, 0, 0.5, 1.2, 0)
+        isPointInBox2D(x, z, -2.55, 0, 0.5, 1.4, 0) ||
+        isPointInBox2D(x, z, 2.55, 0, 0.5, 1.4, 0)
       ) {
         return 1.9;
       }
       if (
-        isPointInBox2D(x, z, -3.2, 0, 0.6, 1.2, 0) ||
-        isPointInBox2D(x, z, 3.2, 0, 0.6, 1.2, 0)
+        isPointInBox2D(x, z, -3.4, 0, 0.55, 1.4, 0) ||
+        isPointInBox2D(x, z, 3.4, 0, 0.55, 1.4, 0)
       ) {
         return 0.9;
       }
       if (
-        isPointInBox2D(x, z, 0, 0, 8.0, 3.2, 0) ||
-        isPointInBox2D(x, z, 9.2, 0, 1.6, 2.0, 0) ||
-        isPointInBox2D(x, z, -9.2, 0, 1.6, 2.0, 0)
+        isPointInBox2D(x, z, 0, 0, 10.5, 4.3, 0) ||
+        isPointInBox2D(x, z, 12.0, 0, 2.0, 2.6, 0) ||
+        isPointInBox2D(x, z, -12.0, 0, 2.0, 2.6, 0)
       ) {
         return 0.0;
       }
@@ -147,40 +147,40 @@ export function buildArena(
     const isOverSafeGround = (x: number, z: number, margin = 0): boolean => {
       if (waterLevel > 0.35) {
         // When flooded, only steps above water & conning tower remain safe
-        if (isPointInBox2D(x, z, 0, 0, 2.0, 1.4, margin)) return true;
+        if (isPointInBox2D(x, z, 0, 0, 2.2, 1.7, margin)) return true;
         if (
           waterLevel < 1.55 &&
-          (isPointInBox2D(x, z, -2.3, 0, 0.5, 1.2, margin) ||
-            isPointInBox2D(x, z, 2.3, 0, 0.5, 1.2, margin))
+          (isPointInBox2D(x, z, -2.55, 0, 0.5, 1.4, margin) ||
+            isPointInBox2D(x, z, 2.55, 0, 0.5, 1.4, margin))
         ) {
           return true;
         }
         return false;
       }
       return (
-        isPointInBox2D(x, z, 0, 0, 8.0, 3.2, margin) ||
-        isPointInBox2D(x, z, 9.2, 0, 1.6, 2.0, margin) ||
-        isPointInBox2D(x, z, -9.2, 0, 1.6, 2.0, margin)
+        isPointInBox2D(x, z, 0, 0, 10.5, 4.3, margin) ||
+        isPointInBox2D(x, z, 12.0, 0, 2.0, 2.6, margin) ||
+        isPointInBox2D(x, z, -12.0, 0, 2.0, 2.6, margin)
       );
     };
 
     const getSafeDropPoint = (rng: () => number = Math.random) => {
       if (waterLevel > 0.35) {
-        const x = (rng() * 2 - 1) * 1.4;
-        const z = (rng() * 2 - 1) * 0.9;
+        const x = (rng() * 2 - 1) * 1.6;
+        const z = (rng() * 2 - 1) * 1.15;
         return { x, y: 2.9, z };
       }
       const zone = rng();
       let x = 0;
       let z = 0;
       if (zone < 0.2) {
-        x = (rng() * 2 - 1) * 1.5;
-        z = (rng() * 2 - 1) * 0.95;
+        x = (rng() * 2 - 1) * 1.6;
+        z = (rng() * 2 - 1) * 1.15;
       } else {
         // Pick left or right deck away from tower footprint
         const side = rng() < 0.5 ? -1 : 1;
-        x = side * (3.9 + rng() * 4.2);
-        z = (rng() * 2 - 1) * 2.3;
+        x = side * (4.3 + rng() * 5.2);
+        z = (rng() * 2 - 1) * 3.1;
       }
       const surf = getSurfaceY(x, z) ?? 0;
       return { x, y: surf, z };
@@ -253,10 +253,10 @@ export function buildArena(
       });
     };
 
-    addHexTile(0, 0, 0, 4.8);
+    addHexTile(0, 0, 0, 6.2);
     for (let k = 0; k < 6; k++) {
       const a = (k * Math.PI) / 3;
-      addHexTile(k + 1, Math.cos(a) * 7.6, Math.sin(a) * 7.6, 3.4);
+      addHexTile(k + 1, Math.cos(a) * 9.8, Math.sin(a) * 9.8, 4.4);
     }
 
     let elapsed = 0;
@@ -377,10 +377,10 @@ export function buildArena(
 
   // skywing
   arenaBodies.push(
-    createStaticBox(world, arenaMaterial, 16.0, 1.2, 3.8, 0, -0.6, 0), // Fuselage
-    createStaticBox(world, arenaMaterial, 5.2, 0.9, 17.2, 0, -0.45, 0), // Wings
-    createStaticBox(world, arenaMaterial, 3.4, 0.8, 7.4, -6.8, -0.2, 0), // Tail stabilizer
-    createStaticBox(world, arenaMaterial, 2.6, 1.1, 2.6, 5.8, 0.55, 0), // Cockpit dome obstacle
+    createStaticBox(world, arenaMaterial, 21.2, 1.2, 5.4, 0, -0.6, 0), // Fuselage
+    createStaticBox(world, arenaMaterial, 7.2, 0.9, 23.2, 0, -0.45, 0), // Wings
+    createStaticBox(world, arenaMaterial, 4.4, 0.8, 9.6, -8.8, -0.2, 0), // Tail stabilizer
+    createStaticBox(world, arenaMaterial, 3.2, 1.1, 3.2, 7.6, 0.55, 0), // Cockpit dome obstacle
   );
 
   let cycleClock = 0;
@@ -392,11 +392,11 @@ export function buildArena(
   let warning: string | null = null;
 
   const getSurfaceY = (x: number, z: number): number | null => {
-    if (isPointInBox2D(x, z, 5.8, 0, 1.3, 1.3, 0)) return 1.1;
-    if (isPointInBox2D(x, z, -6.8, 0, 1.7, 3.7, 0)) return 0.2;
+    if (isPointInBox2D(x, z, 7.6, 0, 1.6, 1.6, 0)) return 1.1;
+    if (isPointInBox2D(x, z, -8.8, 0, 2.2, 4.8, 0)) return 0.2;
     if (
-      isPointInBox2D(x, z, 0, 0, 8.0, 1.9, 0) ||
-      isPointInBox2D(x, z, 0, 0, 2.6, 8.6, 0)
+      isPointInBox2D(x, z, 0, 0, 10.6, 2.7, 0) ||
+      isPointInBox2D(x, z, 0, 0, 3.6, 11.6, 0)
     ) {
       return 0.0;
     }
@@ -405,9 +405,9 @@ export function buildArena(
 
   const isOverSafeGround = (x: number, z: number, margin = 0): boolean => {
     return (
-      isPointInBox2D(x, z, 0, 0, 8.0, 1.9, margin) ||
-      isPointInBox2D(x, z, 0, 0, 2.6, 8.6, margin) ||
-      isPointInBox2D(x, z, -6.8, 0, 1.7, 3.7, margin)
+      isPointInBox2D(x, z, 0, 0, 10.6, 2.7, margin) ||
+      isPointInBox2D(x, z, 0, 0, 3.6, 11.6, margin) ||
+      isPointInBox2D(x, z, -8.8, 0, 2.2, 4.8, margin)
     );
   };
 
@@ -417,17 +417,17 @@ export function buildArena(
     let z = 0;
     if (zone < 0.5) {
       // Fuselage center area (avoid cockpit dome)
-      x = -4.2 + rng() * 8.0;
-      z = (rng() * 2 - 1) * 1.25;
+      x = -5.6 + rng() * 10.6;
+      z = (rng() * 2 - 1) * 1.9;
     } else if (zone < 0.85) {
       // Wings
-      x = (rng() * 2 - 1) * 1.9;
+      x = (rng() * 2 - 1) * 2.7;
       const side = rng() < 0.5 ? -1 : 1;
-      z = side * (2.5 + rng() * 4.5);
+      z = side * (3.2 + rng() * 6.8);
     } else {
       // Tail stabilizer
-      x = -6.8 + (rng() * 2 - 1) * 1.1;
-      z = (rng() * 2 - 1) * 2.8;
+      x = -8.8 + (rng() * 2 - 1) * 1.5;
+      z = (rng() * 2 - 1) * 3.8;
     }
     const surf = getSurfaceY(x, z) ?? 0;
     return { x, y: surf, z };

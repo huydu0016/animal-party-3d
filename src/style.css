@@ -727,6 +727,31 @@
   color: #5e5078;
 }
 
+.ap-chip-p2p {
+  background: linear-gradient(180deg, #b8f9d3 0%, #6ee7a8 100%);
+  color: #0b4a26;
+  border: 1px solid rgba(11, 74, 38, 0.22);
+}
+
+.ap-p2p-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 800;
+  border: 2px solid var(--ap-border);
+  background: #f4f7ff;
+  color: #203764;
+}
+
+.ap-p2p-summary.is-ready {
+  background: linear-gradient(180deg, #dfffea 0%, #bbf7d0 100%);
+  color: #0d4a26;
+  border-color: #1c8549;
+}
+
 .ap-lobby-side {
   display: flex;
   flex-direction: column;
@@ -948,6 +973,13 @@
 .ap-perf-badge.is-good {
   background: #e9fcf0;
   color: #125c2f;
+}
+
+.ap-perf-badge.is-p2p {
+  background: linear-gradient(180deg, #e5fff0 0%, #b7f7d2 100%);
+  color: #0a4a25;
+  border-color: #1b8a4b;
+  box-shadow: 0 3px 0 rgba(27, 138, 75, 0.28), 0 0 10px rgba(66, 209, 122, 0.32);
 }
 
 .ap-perf-badge.is-warn {

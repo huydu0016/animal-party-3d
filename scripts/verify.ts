@@ -764,7 +764,7 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
       initialPos.set(f.id, { x: f.x, z: f.z });
     }
 
-    // Drive both players with inputs over ~1.2 seconds
+    // Drive both players with inputs over ~1.2 seconds (including seq for reconciliation check)
     for (let step = 0; step < 30; step++) {
       client1.send({
         type: 'input',
@@ -774,6 +774,7 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
           sprint: true,
           jump: step === 4,
           punch: step === 10 || step === 20,
+          seq: step + 1,
         }),
       });
       client2.send({
@@ -783,6 +784,7 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
           moveZ: -0.35,
           sprint: true,
           headbutt: step === 12,
+          seq: step + 1,
         }),
       });
       await delay(40);
@@ -824,10 +826,76 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
     assert.ok(movedEnough(p1Latest), 'Player 1 should move from spawn in game_snapshot');
     assert.ok(movedEnough(p2Latest), 'Player 2 should move from spawn in game_snapshot');
     assert.ok(botsLatest.some(movedEnough), 'Bots should move in game_snapshot');
+    assert.ok((latest1.tick ?? 0) >= 1, `Expected monotonic snapshot tick >= 1, got ${latest1.tick}`);
+    assert.ok((p1Latest.lastInputSeq ?? 0) >= 1, `Expected player 1 lastInputSeq >= 1, got ${p1Latest.lastInputSeq}`);
+    assert.ok((p2Latest.lastInputSeq ?? 0) >= 1, `Expected player 2 lastInputSeq >= 1, got ${p2Latest.lastInputSeq}`);
 
     console.log(
-      `   ✓ Server /api/lan-info, room ${roomCode}, ping/pong, 2-decimal rounded 30Hz snapshots (${client1.snapshots.length}/${client2.snapshots.length}) verified.`
+      `   ✓ Server /api/lan-info, room ${roomCode}, ping/pong, 2-decimal rounded 40Hz snapshots (${client1.snapshots.length}/${client2.snapshots.length}) verified.`
     );
+
+    // 4) Verify WebRTC P2P signaling relay, rtc_ready, and p2p_start
+    const p2pHost = new WsTestClient('ws://127.0.0.1:3456/ws');
+    const p2pGuest = new WsTestClient('ws://127.0.0.1:3456/ws');
+    await Promise.all([p2pHost.open(), p2pGuest.open()]);
+    try {
+      p2pHost.send({ type: 'create_room', name: 'P2PHost', animal: 'corgi' });
+      const p2pJoined1 = await p2pHost.waitFor((m) => m.type === 'room_joined');
+      assert.equal(p2pJoined1.type, 'room_joined');
+
+      p2pGuest.send({ type: 'join_room', roomCode: p2pJoined1.roomCode, name: 'P2PGuest', animal: 'duck' });
+      await p2pGuest.waitFor((m) => m.type === 'room_joined');
+      await p2pHost.waitFor((m) => m.type === 'lobby_state' && m.lobby.players.length === 2);
+
+      // Signal offer & answer relay
+      p2pHost.send({
+        type: 'rtc_signal',
+        targetId: p2pGuest.playerId!,
+        signal: { kind: 'offer', sdp: 'v=0-offer-test' },
+      });
+      const relayedOffer = await p2pGuest.waitFor(
+        (m) => m.type === 'rtc_signal' && m.signal.kind === 'offer'
+      );
+      assert.equal(relayedOffer.type, 'rtc_signal');
+      assert.equal(relayedOffer.fromId, p2pHost.playerId);
+
+      p2pGuest.send({
+        type: 'rtc_signal',
+        targetId: p2pHost.playerId!,
+        signal: { kind: 'answer', sdp: 'v=0-answer-test' },
+      });
+      const relayedAnswer = await p2pHost.waitFor(
+        (m) => m.type === 'rtc_signal' && m.signal.kind === 'answer'
+      );
+      assert.equal(relayedAnswer.type, 'rtc_signal');
+      assert.equal(relayedAnswer.fromId, p2pGuest.playerId);
+
+      // Guest reports WebRTC DataChannels open -> rtc_ready
+      p2pGuest.send({ type: 'rtc_ready', ready: true });
+      await p2pHost.waitFor(
+        (m) =>
+          m.type === 'lobby_state' &&
+          m.lobby.players.some((p) => p.id === p2pGuest.playerId && p.p2pReady === true)
+      );
+
+      // Host starts P2P match -> both receive p2p_start
+      p2pHost.send({ type: 'start_game', mode: 'p2p' });
+      const [start1, start2] = await Promise.all([
+        p2pHost.waitFor((m) => m.type === 'p2p_start'),
+        p2pGuest.waitFor((m) => m.type === 'p2p_start'),
+      ]);
+      assert.equal(start1.type, 'p2p_start');
+      assert.equal(start2.type, 'p2p_start');
+      assert.equal(start1.roster.length, 5, 'Expected 2 humans + 3 default bots in p2p_start roster');
+
+      // Host returns room to lobby via p2p_match_ended
+      p2pHost.send({ type: 'p2p_match_ended' });
+      await p2pGuest.waitFor((m) => m.type === 'lobby_state' && m.lobby.phase === 'lobby');
+      console.log(`   ✓ WebRTC P2P signaling relay, rtc_ready, p2p_start, and p2p_match_ended (room ${p2pJoined1.roomCode}) verified.`);
+    } finally {
+      p2pHost.close();
+      p2pGuest.close();
+    }
   } catch (err) {
     console.error('Server stdout:', stdout);
     console.error('Server stderr:', stderr);

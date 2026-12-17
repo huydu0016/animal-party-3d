@@ -98,6 +98,13 @@ export class SceneManager {
 
   // Client-side local player prediction for zero-latency online feel
   private prevPredInput: PlayerInput | null = null;
+  private pendingPredInputs: Array<{
+    seq: number;
+    mx: number;
+    mz: number;
+    sprint: boolean;
+    dt: number;
+  }> = [];
   private localPredAction: FighterSnapshot['action'] | null = null;
   private localPredTimer = 0;
   private localPredHand: 'left' | 'right' = 'left';
@@ -190,7 +197,7 @@ export class SceneManager {
     roomEnv.dispose();
     pmrem.dispose();
 
-    this.camera = new THREE.PerspectiveCamera(45, 1, 0.1, 220);
+    this.camera = new THREE.PerspectiveCamera(45, 1, 0.1, 340);
 
     // Bright gradient sky dome
     this.skyUniforms = {
@@ -220,7 +227,7 @@ export class SceneManager {
         }
       `,
     });
-    this.skyDome = new THREE.Mesh(new THREE.SphereGeometry(110, 24, 16), skyMat);
+    this.skyDome = new THREE.Mesh(new THREE.SphereGeometry(180, 24, 16), skyMat);
     this.scene.add(this.skyDome);
 
     // Pixar-style 3-point plush lighting (warm key sun + sky/ground bounce + velvety peach rim + soft sky fill)
@@ -271,7 +278,8 @@ export class SceneManager {
   public setGraphicsQuality(quality: GraphicsQuality): void {
     this.graphicsQuality = quality;
     if (quality === 'high') {
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+      const cap = this.mode === 'match' ? 1.25 : 1.5;
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap));
       this.renderer.shadowMap.enabled = true;
       this.renderer.shadowMap.needsUpdate = true;
       this.sunLight.castShadow = true;
@@ -299,13 +307,17 @@ export class SceneManager {
     this.matchGroup.visible = false;
     this.podiumGroup.visible = false;
     this.renderer.domElement.style.cursor = 'grab';
+    if (this.graphicsQuality === 'high') {
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+      this.resize();
+    }
 
     if (accessory !== undefined) {
       this.menuAccessoryId = accessory;
     }
 
     this.applyLightingForMode('menu');
-    this.applySkyPalette(0x52c2ff, 0xe8f9ff, 0x9ce3ff);
+    this.applySkyPalette(0x52c2ff, 0xe8f9ff, 0x9ce3ff, 38, 98);
 
     if (!this.menuTurntable) {
       this.buildMenuDiorama();
@@ -430,6 +442,11 @@ export class SceneManager {
     this.menuDragging = false;
     this.renderer.domElement.style.cursor = '';
 
+    if (this.graphicsQuality === 'high') {
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
+      this.resize();
+    }
+
     if (this.camera.fov !== 45) {
       this.camera.fov = 45;
       this.camera.updateProjectionMatrix();
@@ -437,16 +454,15 @@ export class SceneManager {
 
     this.applyLightingForMode('match');
     this.arenaRenderer.loadMap(map);
-    const sky = this.arenaRenderer.getSkyColor(map);
     if (map === 'iceberg') {
-      this.applySkyPalette(0x6fd0ff, 0xecf9ff, 0xb2ebff);
+      this.applySkyPalette(0x3b86d1, 0xdff6ff, 0xc9eeff, 50, 170);
     } else if (map === 'skywing') {
-      this.applySkyPalette(0x3ea8ff, 0xdef5ff, sky);
+      this.applySkyPalette(0x267be0, 0xffe9cc, 0xd4ecff, 58, 195);
     } else {
-      this.applySkyPalette(0x4fc3ff, 0xd8f6ff, sky);
+      this.applySkyPalette(0x2b8be6, 0xdcf4ff, 0xb9e6fa, 52, 165);
     }
 
-    this.camBasePos.set(0, 10.5, 16.5);
+    this.camBasePos.set(0, 14.5, 22.0);
     this.camTargetPos.copy(this.camBasePos);
     this.camCurrentLook.set(0, 0.4, 0);
     this.camTargetLook.copy(this.camCurrentLook);
@@ -467,13 +483,18 @@ export class SceneManager {
     this.menuDragging = false;
     this.renderer.domElement.style.cursor = '';
 
+    if (this.graphicsQuality === 'high') {
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+      this.resize();
+    }
+
     if (this.camera.fov !== 45) {
       this.camera.fov = 45;
       this.camera.updateProjectionMatrix();
     }
 
     this.applyLightingForMode('podium');
-    this.applySkyPalette(0x62b6ff, 0xfff1d6, 0xbce6ff);
+    this.applySkyPalette(0x62b6ff, 0xfff1d6, 0xbce6ff, 38, 98);
     this.buildPodiumStage(snapshot);
     this.vfx.setConfettiActive(true, new THREE.Vector3(0, 6.4, 0));
     this.snapPodiumCamera();
@@ -488,13 +509,14 @@ export class SceneManager {
     if (this.mode !== 'match') return;
 
     this.latestHazard = snapshot.hazard;
-    if (snapshot !== this.lastSnapshotRef) {
+    const isNewSnapshot = snapshot !== this.lastSnapshotRef;
+    if (isNewSnapshot) {
       this.lastSnapshotRef = snapshot;
       this.snapshotAge = 0;
     } else {
       this.snapshotAge = Math.min(0.12, this.snapshotAge + dt);
     }
-    const lead = Math.min(this.snapshotAge, 0.085);
+    const lead = Math.min(this.snapshotAge, 0.055);
 
     const frozenByHitstop = this.hitstopTimer > 0;
     if (!frozenByHitstop) {
@@ -586,41 +608,134 @@ export class SceneManager {
         this.fighterInterp.set(f.id, interp);
       } else if (!frozenByHitstop) {
         if (canPredictLocal && localInput) {
-          const moveMag = Math.hypot(localInput.moveX, localInput.moveZ);
-          let mx = 0;
-          let mz = 0;
-          if (moveMag > 0.1) {
-            const norm = moveMag > 1 ? moveMag : 1;
-            mx = localInput.moveX / norm;
-            mz = localInput.moveZ / norm;
+          let mx = localInput.moveX;
+          let mz = localInput.moveZ;
+          const moveMag = Math.hypot(mx, mz);
+          if (moveMag < 0.08) {
+            mx = 0;
+            mz = 0;
+          } else if (moveMag > 1) {
+            mx /= moveMag;
+            mz /= moveMag;
           }
+          const hasMove = moveMag >= 0.08;
 
           // Instant facing steering
-          if (moveMag > 0.1 && f.action !== 'dropkick' && f.action !== 'headbutt') {
+          if (hasMove && f.action !== 'dropkick' && f.action !== 'headbutt') {
             const targetFacing = Math.atan2(mx, mz);
             interp.facing += shortestAngleDiff(interp.facing, targetFacing) * (1 - Math.exp(-26 * dt));
           } else {
             interp.facing += shortestAngleDiff(interp.facing, f.facing) * (1 - Math.exp(-18 * dt));
           }
 
-          // Instant movement prediction + soft server reconciliation
-          const predSpeed =
-            localInput.sprint && f.stamina > 2 && f.action !== 'carrying' ? 8.8 : 6.4;
-          interp.pos.x += mx * predSpeed * dt;
-          interp.pos.z += mz * predSpeed * dt;
-
-          const errX = predX - interp.pos.x;
-          const errZ = predZ - interp.pos.z;
-          const errDist = Math.hypot(errX, errZ);
-          if (errDist > 5.0 || Math.abs(predY - interp.pos.y) > 4.0) {
-            interp.pos.set(predX, predY, predZ);
-          } else {
-            const recRate = errDist > 2.2 || moveMag <= 0.1 ? 18 : 7;
-            const recAlpha = 1 - Math.exp(-recRate * dt);
-            interp.pos.x += errX * recAlpha;
-            interp.pos.z += errZ * recAlpha;
-            interp.pos.y += (predY - interp.pos.y) * (1 - Math.exp(-22 * dt));
+          // Sequence-based local client prediction & zero-rubberband reconciliation
+          if (typeof localInput.seq === 'number' && Number.isFinite(localInput.seq)) {
+            if (
+              this.pendingPredInputs.length > 0 &&
+              localInput.seq < this.pendingPredInputs[this.pendingPredInputs.length - 1].seq
+            ) {
+              this.pendingPredInputs.length = 0;
+            }
+            this.pendingPredInputs.push({
+              seq: localInput.seq,
+              mx,
+              mz,
+              sprint: Boolean(localInput.sprint),
+              dt,
+            });
+            if (this.pendingPredInputs.length > 36) {
+              this.pendingPredInputs.splice(0, this.pendingPredInputs.length - 36);
+            }
           }
+
+          const ackSeq = f.lastInputSeq ?? 0;
+          let pruneCount = 0;
+          while (
+            pruneCount < this.pendingPredInputs.length &&
+            this.pendingPredInputs[pruneCount].seq <= ackSeq
+          ) {
+            pruneCount += 1;
+          }
+          if (pruneCount > 0) {
+            this.pendingPredInputs.splice(0, pruneCount);
+          }
+
+          const isCarrying = f.action === 'carrying' && f.grabTargetId !== null;
+          const isGrabbing = f.action === 'grabbing' && f.grabTargetId !== null;
+          const carryMult = isCarrying ? 0.82 : isGrabbing ? 0.72 : 1.0;
+          const powerMult = f.powerTimer > 0 ? 1.18 : 1.0;
+          const isIceberg = snapshot.map === 'iceberg';
+          const accel = 38 * (f.grounded ? (isIceberg ? 0.55 : 1.0) : 0.44);
+
+          let recX = predX;
+          let recY = predY;
+          let recZ = predZ;
+          let recVx = f.vx;
+          let recVz = f.vz;
+
+          if (this.pendingPredInputs.length > 0) {
+            recX = f.x;
+            recY = f.y + f.vy * lead;
+            recZ = f.z;
+            if (!f.grounded) {
+              recY = Math.max(f.y - 0.8, recY - 13 * lead * lead);
+            }
+
+            for (let i = 0; i < this.pendingPredInputs.length; i++) {
+              const entry = this.pendingPredInputs[i];
+              const stepDt = entry.dt;
+              const entryHasMove = Math.hypot(entry.mx, entry.mz) >= 0.08;
+              const isSprinting =
+                entry.sprint && entryHasMove && f.stamina > 1 && !isCarrying && !isGrabbing;
+              const sprintMult = isSprinting ? 1.38 : 1.0;
+              const maxMoveSpeed = 7.4 * sprintMult * powerMult * carryMult;
+
+              if (f.action !== 'dropkick' && f.action !== 'headbutt') {
+                if (entryHasMove) {
+                  const desiredVx = entry.mx * maxMoveSpeed;
+                  const desiredVz = entry.mz * maxMoveSpeed;
+                  const dvx = desiredVx - recVx;
+                  const dvz = desiredVz - recVz;
+                  const dMag = Math.hypot(dvx, dvz);
+                  const maxStep = accel * stepDt;
+                  if (dMag > 1e-4) {
+                    const scale = Math.min(1, maxStep / dMag);
+                    recVx += dvx * scale;
+                    recVz += dvz * scale;
+                  }
+                } else if (f.grounded && !isIceberg) {
+                  const damp = Math.exp(-9 * stepDt);
+                  recVx *= damp;
+                  recVz *= damp;
+                }
+              }
+
+              recX += recVx * stepDt;
+              recZ += recVz * stepDt;
+            }
+          }
+
+          if (this.pendingPredInputs.length > 0 || (isNewSnapshot ? false : this.snapshotAge <= 0.055)) {
+            interp.pos.x += recVx * dt;
+            interp.pos.z += recVz * dt;
+          }
+
+          const errX = recX - interp.pos.x;
+          const errY = recY - interp.pos.y;
+          const errZ = recZ - interp.pos.z;
+          const errDist = Math.hypot(errX, errY, errZ);
+          if (errDist > 4.5) {
+            interp.pos.set(recX, recY, recZ);
+          } else {
+            const recAlpha = 1 - Math.exp(-18 * dt);
+            interp.pos.x += errX * recAlpha;
+            interp.pos.y += errY * recAlpha;
+            interp.pos.z += errZ * recAlpha;
+          }
+
+          const animSprint =
+            localInput.sprint && f.stamina > 2 && f.action !== 'carrying' ? 1.38 : 1.0;
+          const animSpeed = 7.4 * animSprint * powerMult * carryMult;
 
           // Instant action pose prediction on rising edges
           const punchRising = Boolean(localInput.punch && !this.prevPredInput?.punch);
@@ -683,12 +798,12 @@ export class SceneManager {
               actionTimer: this.localPredTimer,
               punchHand: this.localPredHand,
             };
-          } else if (moveMag > 0.1 && f.grounded && f.action === 'idle') {
+          } else if (hasMove && f.grounded && f.action === 'idle') {
             rigSnapshot = {
               ...f,
               action: 'run',
-              vx: mx * predSpeed,
-              vz: mz * predSpeed,
+              vx: mx * animSpeed,
+              vz: mz * animSpeed,
             };
           }
 
@@ -696,6 +811,7 @@ export class SceneManager {
         } else {
           if (isLocal && !localInput) {
             this.prevPredInput = null;
+            this.pendingPredInputs.length = 0;
           }
           const dx = predX - interp.pos.x;
           const dy = predY - interp.pos.y;
@@ -705,7 +821,7 @@ export class SceneManager {
             interp.pos.set(predX, predY, predZ);
             interp.facing = f.facing;
           } else {
-            const blendRate = isLocal ? 22 : 16;
+            const blendRate = isLocal ? 22 : 18;
             const alpha = 1 - Math.exp(-blendRate * dt);
             interp.pos.x += dx * alpha;
             interp.pos.y += dy * alpha;
@@ -1044,7 +1160,7 @@ export class SceneManager {
   ): void {
     if (alivePoints.length === 0) {
       this.camTargetLook.set(0, 0.5, 0);
-      this.camTargetPos.set(0, 11.2, 17.8);
+      this.camTargetPos.set(0, 15.0, 23.0);
       return;
     }
 
@@ -1067,7 +1183,7 @@ export class SceneManager {
       maxSpan = Math.max(maxSpan, dx * 1.15, dz * 1.35, dy * 1.2);
     }
 
-    const dist = THREE.MathUtils.clamp(11.2 + maxSpan * 1.15, 13.5, 25.0);
+    const dist = THREE.MathUtils.clamp(13.5 + maxSpan * 1.18, 16.0, 32.0);
     this.camTargetLook.set(centroid.x, Math.max(-0.5, centroid.y + 0.35), centroid.z);
     this.camTargetPos.set(
       this.camTargetLook.x,
@@ -1416,20 +1532,46 @@ export class SceneManager {
       this.hemiLight.intensity = 1.02;
       this.rimLight.intensity = 1.18;
       this.fillLight.intensity = 0.46;
+      this.sunLight.position.set(12, 22, 14);
+      this.sunLight.shadow.camera.left = -16;
+      this.sunLight.shadow.camera.right = 16;
+      this.sunLight.shadow.camera.top = 16;
+      this.sunLight.shadow.camera.bottom = -16;
+      this.sunLight.shadow.camera.far = 65;
+      this.sunLight.shadow.camera.updateProjectionMatrix();
+      if (this.scene.fog instanceof THREE.Fog) {
+        this.scene.fog.near = 38;
+        this.scene.fog.far = 98;
+      }
     } else {
       this.sunLight.intensity = 2.05;
       this.hemiLight.intensity = 0.96;
       this.rimLight.intensity = 0.68;
       this.fillLight.intensity = 0.34;
+      this.sunLight.position.set(18, 28, 18);
+      this.sunLight.shadow.camera.left = -22;
+      this.sunLight.shadow.camera.right = 22;
+      this.sunLight.shadow.camera.top = 22;
+      this.sunLight.shadow.camera.bottom = -22;
+      this.sunLight.shadow.camera.far = 78;
+      this.sunLight.shadow.camera.updateProjectionMatrix();
     }
   }
 
-  private applySkyPalette(topHex: number, bottomHex: number, fogHex: number): void {
+  private applySkyPalette(
+    topHex: number,
+    bottomHex: number,
+    fogHex: number,
+    fogNear?: number,
+    fogFar?: number
+  ): void {
     this.skyUniforms.topColor.value.setHex(topHex);
     this.skyUniforms.bottomColor.value.setHex(bottomHex);
     this.scene.background = new THREE.Color(fogHex);
     if (this.scene.fog instanceof THREE.Fog) {
       this.scene.fog.color.setHex(fogHex);
+      if (fogNear !== undefined) this.scene.fog.near = fogNear;
+      if (fogFar !== undefined) this.scene.fog.far = fogFar;
     }
   }
 
@@ -1468,6 +1610,7 @@ export class SceneManager {
     this.lastSnapshotRef = null;
     this.snapshotAge = 0;
     this.prevPredInput = null;
+    this.pendingPredInputs = [];
     this.localPredAction = null;
     this.localPredTimer = 0;
     this.localPredHand = 'left';

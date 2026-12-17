@@ -24,8 +24,10 @@ import type {
   MapId,
   RosterEntry,
   SoloMode,
+  TransportMode,
   WeaponType,
 } from '../../shared/types';
+import { GameSimulation } from '../../shared/simulation/GameSimulation';
 import { SoundManager } from '../audio/SoundManager';
 import { LocalGameClient, type IGameSession } from '../net/LocalGameClient';
 import { NetworkClient } from '../net/NetworkClient';
@@ -65,6 +67,14 @@ export class GameController {
   private localPlayerId: string | null = null;
   private currentLobby: LobbyState | null = null;
   private lanInfo: LanInfo | null = null;
+  private transportMode: TransportMode = 'solo';
+
+  private p2pHostSim: GameSimulation | null = null;
+  private p2pHostTimer: number | null = null;
+  private lastHostStepMs = 0;
+  private hostBroadcastAccum = 0;
+  private hostPrevPhase: GameSnapshot['phase'] | null = null;
+  private p2pBroadcastTick = 0;
 
   private activeMap: MapId | null = null;
   private lastPhase: GameSnapshot['phase'] | null = null;
@@ -257,7 +267,7 @@ export class GameController {
       this.fpsAccumSec = 0;
       this.fpsFrameCount = 0;
       if (this.screen === 'match') {
-        this.ui.updatePerfBadge(this.currentFps, this.currentPingMs);
+        this.ui.updatePerfBadge(this.currentFps, this.currentPingMs, this.transportMode);
       }
     }
 
@@ -265,19 +275,25 @@ export class GameController {
 
     if (this.screen === 'match' && !isPaused) {
       const playerInput = this.input.getInput();
-      if (this.session) {
-        this.session.sendInput(playerInput);
-      }
-      if (this.localClient) {
-        this.localClient.tick(dt);
+      if (this.transportMode === 'p2p-host' && this.p2pHostSim) {
+        if (this.localPlayerId) {
+          this.p2pHostSim.setInput(this.localPlayerId, playerInput);
+        }
+        this.stepP2PHost(dt, now);
+      } else {
+        if (this.session) {
+          this.session.sendInput(playerInput);
+        }
+        if (this.localClient) {
+          this.localClient.tick(dt);
+        }
       }
       if (this.latestSnapshot && this.latestSnapshot.phase !== 'match_end') {
-        this.scene.updateMatch(
-          this.latestSnapshot,
-          dt,
-          this.localPlayerId,
-          this.netClient ? playerInput : null
-        );
+        const predInput =
+          this.transportMode === 'p2p-guest' || this.transportMode === 'server'
+            ? playerInput
+            : null;
+        this.scene.updateMatch(this.latestSnapshot, dt, this.localPlayerId, predInput);
       }
     }
 
@@ -414,6 +430,7 @@ export class GameController {
     this.lastAttackerByTarget.clear();
 
     this.screen = 'match';
+    this.transportMode = 'solo';
     this.currentPingMs = null;
     this.input.setInMatch(true);
     this.ui.showMatch({
@@ -424,7 +441,7 @@ export class GameController {
       isMultiplayer: false,
       botDifficulty: this.botDifficulty,
     });
-    this.ui.updatePerfBadge(this.currentFps, this.currentPingMs);
+    this.ui.updatePerfBadge(this.currentFps, this.currentPingMs, this.transportMode);
 
     client.emitInitialSnapshot();
   }
@@ -540,6 +557,8 @@ export class GameController {
           }
         }
         if (this.screen === 'match' && lobby.phase === 'lobby') {
+          this.disposeP2PHostSim();
+          this.transportMode = 'server';
           this.screen = 'lobby';
           this.input.setInMatch(false);
           this.activeMap = null;
@@ -555,8 +574,29 @@ export class GameController {
           this.ui.updateLobby(lobby, this.localPlayerId, this.lanInfo);
         }
       },
+      onP2PStart: ({ roster, settings }) => {
+        this.startP2PMatch(roster, settings);
+      },
+      onPeerInput: (peerId, input) => {
+        this.p2pHostSim?.setInput(peerId, input);
+      },
+      onPeerPlayAgain: () => {
+        if (this.transportMode === 'p2p-host') {
+          this.resetP2PHostMatch();
+        }
+      },
+      onHostBye: () => {
+        if (this.transportMode === 'p2p-guest') {
+          this.cleanupSession();
+          this.returnToMenuScreen();
+          this.ui.showErrorToast('Chủ phòng P2P đã kết thúc trận đấu!');
+        }
+      },
       onSnapshot: (snapshot) => {
         if (this.screen !== 'match') {
+          if (this.transportMode !== 'p2p-guest') {
+            this.transportMode = 'server';
+          }
           this.screen = 'match';
           this.activeMap = null;
           this.lastPhase = null;
@@ -569,14 +609,14 @@ export class GameController {
             quality: this.graphicsQuality,
             isMultiplayer: true,
           });
-          this.ui.updatePerfBadge(this.currentFps, this.currentPingMs);
+          this.ui.updatePerfBadge(this.currentFps, this.currentPingMs, this.transportMode);
         }
         this.handleSnapshot(snapshot);
       },
       onPing: (pingMs) => {
         this.currentPingMs = pingMs;
         if (this.screen === 'match') {
-          this.ui.updatePerfBadge(this.currentFps, this.currentPingMs);
+          this.ui.updatePerfBadge(this.currentFps, this.currentPingMs, this.transportMode);
         }
       },
       onError: (message) => {
@@ -797,6 +837,10 @@ export class GameController {
     this.sound.playUiClick();
     this.soloOutcomeRecorded = false;
     this.ui.showSoloPause(false, this.botDifficulty);
+    if (this.transportMode === 'p2p-host' && this.p2pHostSim) {
+      this.resetP2PHostMatch();
+      return;
+    }
     if (this.localClient) {
       this.input.setInMatch(true);
     }
@@ -812,6 +856,7 @@ export class GameController {
 
   private returnToMenuScreen(): void {
     this.screen = 'menu';
+    this.transportMode = 'solo';
     this.input.setInMatch(false);
     this.activeMap = null;
     this.lastPhase = null;
@@ -833,6 +878,11 @@ export class GameController {
   }
 
   private cleanupSession(): void {
+    if (this.transportMode === 'p2p-host' && this.netClient) {
+      this.netClient.broadcastP2PHostBye();
+      this.netClient.notifyP2PMatchEnded();
+    }
+    this.disposeP2PHostSim();
     if (this.session) {
       this.session.leave();
       this.session.dispose();
@@ -843,6 +893,188 @@ export class GameController {
     this.localPlayerId = null;
     this.currentLobby = null;
     this.currentPingMs = null;
+    this.transportMode = 'solo';
+  }
+
+  private startP2PMatch(roster: RosterEntry[], settings: LobbySettings): void {
+    this.disposeP2PHostSim();
+    const isHost = Boolean(this.localPlayerId && this.localPlayerId === this.currentLobby?.hostId);
+
+    this.screen = 'match';
+    this.activeMap = null;
+    this.lastPhase = null;
+    this.latestSnapshot = null;
+    this.lastAttackerByTarget.clear();
+    this.input.setInMatch(true);
+
+    if (isHost) {
+      this.transportMode = 'p2p-host';
+      this.currentPingMs = 0;
+      this.p2pBroadcastTick = 0;
+      this.hostBroadcastAccum = 0;
+      this.p2pHostSim = new GameSimulation({
+        map: settings.map,
+        targetScore: settings.targetScore,
+        roster,
+        botDifficulty: settings.botDifficulty ?? 'normal',
+      });
+
+      this.ui.showMatch({
+        localPlayerId: this.localPlayerId,
+        muted: this.sound.isMuted(),
+        bgmEnabled: this.sound.isBgmEnabled(),
+        quality: this.graphicsQuality,
+        isMultiplayer: true,
+      });
+      this.ui.updatePerfBadge(this.currentFps, 0, 'p2p-host');
+
+      const initialSnap = this.p2pHostSim.flushSnapshot();
+      this.hostPrevPhase = initialSnap.phase;
+      this.handleSnapshot(initialSnap);
+      if (initialSnap.events.length > 0) {
+        this.netClient?.broadcastP2PEvents(initialSnap.events);
+      }
+      this.netClient?.broadcastP2PSnapshot(this.compactP2PSnapshot(initialSnap));
+
+      this.lastHostStepMs = performance.now();
+      this.p2pHostTimer = window.setInterval(() => {
+        this.stepP2PHostFromBackup();
+      }, 33);
+      return;
+    }
+
+    this.transportMode = 'p2p-guest';
+    this.currentPingMs = null;
+    this.ui.showMatch({
+      localPlayerId: this.localPlayerId,
+      muted: this.sound.isMuted(),
+      bgmEnabled: this.sound.isBgmEnabled(),
+      quality: this.graphicsQuality,
+      isMultiplayer: true,
+    });
+    this.ui.updatePerfBadge(this.currentFps, this.currentPingMs, 'p2p-guest');
+  }
+
+  private stepP2PHostFromBackup(): void {
+    if (!this.p2pHostSim || this.transportMode !== 'p2p-host') return;
+    const now = performance.now();
+    if (now - this.lastHostStepMs < 24) return;
+    const dt = Math.min(Math.max((now - this.lastHostStepMs) / 1000, 0.001), 0.1);
+    this.stepP2PHost(dt, now);
+  }
+
+  private stepP2PHost(dt: number, nowMs: number): void {
+    if (!this.p2pHostSim) return;
+    this.lastHostStepMs = nowMs;
+    this.p2pHostSim.step(dt);
+
+    const snap = this.p2pHostSim.flushSnapshot();
+    this.handleSnapshot(snap);
+
+    if (snap.events.length > 0) {
+      this.netClient?.broadcastP2PEvents(snap.events);
+    }
+
+    this.hostBroadcastAccum += dt;
+    if (snap.phase !== this.hostPrevPhase || this.hostBroadcastAccum >= 1 / 45) {
+      this.hostPrevPhase = snap.phase;
+      this.hostBroadcastAccum = 0;
+      this.netClient?.broadcastP2PSnapshot(this.compactP2PSnapshot(snap));
+    }
+  }
+
+  private resetP2PHostMatch(): void {
+    if (!this.p2pHostSim) return;
+    this.p2pHostSim.resetMatch();
+    this.hostBroadcastAccum = 0;
+    const snap = this.p2pHostSim.flushSnapshot();
+    this.hostPrevPhase = snap.phase;
+    this.handleSnapshot(snap);
+    if (snap.events.length > 0) {
+      this.netClient?.broadcastP2PEvents(snap.events);
+    }
+    this.netClient?.broadcastP2PSnapshot(this.compactP2PSnapshot(snap));
+  }
+
+  private disposeP2PHostSim(): void {
+    if (this.p2pHostTimer !== null) {
+      window.clearInterval(this.p2pHostTimer);
+      this.p2pHostTimer = null;
+    }
+    if (this.p2pHostSim) {
+      this.p2pHostSim.dispose();
+      this.p2pHostSim = null;
+    }
+    this.hostPrevPhase = null;
+    this.hostBroadcastAccum = 0;
+  }
+
+  private compactP2PSnapshot(snap: GameSnapshot): GameSnapshot {
+    const r2 = (n: number): number => Math.round(n * 100) / 100;
+    const hazard =
+      snap.hazard.map === 'submarine'
+        ? {
+            ...snap.hazard,
+            waterLevel: r2(snap.hazard.waterLevel),
+          }
+        : snap.hazard.map === 'iceberg'
+          ? {
+              ...snap.hazard,
+              tiles: snap.hazard.tiles.map((t) => ({
+                ...t,
+                x: r2(t.x),
+                z: r2(t.z),
+                sinkY: r2(t.sinkY),
+              })),
+            }
+          : {
+              ...snap.hazard,
+              windX: r2(snap.hazard.windX),
+              windZ: r2(snap.hazard.windZ),
+              windStrength: r2(snap.hazard.windStrength),
+              planeTiltZ: r2(snap.hazard.planeTiltZ),
+            };
+
+    return {
+      ...snap,
+      roundTimer: r2(snap.roundTimer),
+      phaseTimer: r2(snap.phaseTimer),
+      tick: ++this.p2pBroadcastTick,
+      events: [],
+      hazard,
+      fighters: snap.fighters.map((f) => ({
+        ...f,
+        x: r2(f.x),
+        y: r2(f.y),
+        z: r2(f.z),
+        vx: r2(f.vx),
+        vy: r2(f.vy),
+        vz: r2(f.vz),
+        facing: r2(f.facing),
+        tiltX: r2(f.tiltX),
+        tiltZ: r2(f.tiltZ),
+        spinY: r2(f.spinY),
+        stamina: r2(f.stamina),
+        hp: r2(f.hp),
+        koTimer: r2(f.koTimer),
+        actionTimer: r2(f.actionTimer),
+        powerTimer: r2(f.powerTimer),
+        emoteTimer: r2(f.emoteTimer),
+        invulnTimer: r2(f.invulnTimer),
+      })),
+      weapons: snap.weapons.map((w) => ({
+        ...w,
+        x: r2(w.x),
+        y: r2(w.y),
+        z: r2(w.z),
+        vx: r2(w.vx),
+        vy: r2(w.vy),
+        vz: r2(w.vz),
+        rotY: r2(w.rotY),
+        fuseTimer: r2(w.fuseTimer),
+        dropTargetY: r2(w.dropTargetY),
+      })),
+    };
   }
 
   private loadGraphicsQuality(): GraphicsQuality {

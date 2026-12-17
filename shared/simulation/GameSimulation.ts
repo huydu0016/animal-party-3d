@@ -79,6 +79,7 @@ interface FighterState {
   sprintPunchBoost: boolean;
   throwFollowThrough: boolean;
   malletAoeDone: boolean;
+  lastInputSeq: number;
 }
 
 interface WeaponState {
@@ -130,6 +131,7 @@ export class GameSimulation {
   private weaponSpawnTimer = 2.4;
   private eventSeq = 0;
   private weaponSeq = 0;
+  private tickSeq = 0;
   private startMapOffset = 0;
   private disposed = false;
 
@@ -211,6 +213,7 @@ export class GameSimulation {
       this.winnerId = null;
       this.winnerName = null;
       this.pendingEvents = [];
+      this.tickSeq = 0;
       this.fighterAccessories.clear();
       this.fighterPersonalities.clear();
     }
@@ -327,6 +330,7 @@ export class GameSimulation {
         sprintPunchBoost: false,
         throwFollowThrough: false,
         malletAoeDone: false,
+        lastInputSeq: 0,
       };
       this.fighters.push(fighter);
       this.fighterMap.set(fighter.id, fighter);
@@ -354,6 +358,9 @@ export class GameSimulation {
       emote: input.emote ?? null,
       seq: input.seq,
     };
+    if (typeof input.seq === 'number' && Number.isFinite(input.seq) && input.seq > f.lastInputSeq) {
+      f.lastInputSeq = input.seq;
+    }
   }
 
   step(dt: number): void {
@@ -370,6 +377,8 @@ export class GameSimulation {
   }
 
   private fixedStep(dt: number): void {
+    this.tickSeq += 1;
+
     if (this.phase === 'round_end') {
       this.phaseTimer -= dt;
       this.world.step(dt);
@@ -393,13 +402,15 @@ export class GameSimulation {
     // Update arena hazard
     this.arena.updateHazard(dt, this.roundTimer, suddenDeath);
 
-    // Update bot AI inputs
-    const snapshotBefore = this.buildSnapshot([]);
-    for (const f of this.fighters) {
-      if (f.isBot && f.alive) {
-        const snap = snapshotBefore.fighters.find((s) => s.id === f.id);
-        if (snap) {
-          f.input = this.botAI.computeInput(snap, snapshotBefore, this.arena, dt, this.botDifficulty);
+    // Update bot AI inputs (skip full snapshot build when zero bots are alive)
+    if (this.fighters.some((f) => f.isBot && f.alive)) {
+      const snapshotBefore = this.buildSnapshot([]);
+      for (const f of this.fighters) {
+        if (f.isBot && f.alive) {
+          const snap = snapshotBefore.fighters.find((s) => s.id === f.id);
+          if (snap) {
+            f.input = this.botAI.computeInput(snap, snapshotBefore, this.arena, dt, this.botDifficulty);
+          }
         }
       }
     }
@@ -1841,6 +1852,7 @@ export class GameSimulation {
       invulnTimer: f.invulnTimer,
       accessory: f.accessory,
       personality: f.personality,
+      lastInputSeq: f.lastInputSeq,
     }));
 
     const weapons: WeaponSnapshot[] = this.weapons.map((w) => ({
@@ -1873,11 +1885,16 @@ export class GameSimulation {
       weapons,
       hazard: this.arena.getHazardSnapshot(),
       events,
+      tick: this.tickSeq,
     };
   }
 
   getPhase(): GameSnapshot['phase'] {
     return this.phase;
+  }
+
+  hasPendingEvents(): boolean {
+    return this.pendingEvents.length > 0;
   }
 
   getSnapshot(): GameSnapshot {

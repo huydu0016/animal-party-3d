@@ -31,6 +31,20 @@ export type SoloMode = 'classic' | 'weapons' | 'duel';
 
 export type GraphicsQuality = 'high' | 'smooth';
 
+export type TransportMode = 'solo' | 'p2p-host' | 'p2p-guest' | 'server';
+
+export type RtcSignalPayload =
+  | { kind: 'offer' | 'answer'; sdp: string }
+  | {
+      kind: 'ice';
+      candidate: {
+        candidate?: string;
+        sdpMid?: string | null;
+        sdpMLineIndex?: number | null;
+        usernameFragment?: string | null;
+      };
+    };
+
 export interface AccessoryMetadata {
   id: AccessoryId;
   name: string;
@@ -79,6 +93,7 @@ export interface RosterEntry {
   color: string;
   accessory?: AccessoryId;
   personality?: BotPersonality;
+  lastInputSeq?: number;
 }
 
 export interface MatchConfig {
@@ -127,6 +142,7 @@ export interface FighterSnapshot {
   invulnTimer: number;
   accessory?: AccessoryId;
   personality?: BotPersonality;
+  lastInputSeq?: number;
 }
 
 export interface WeaponSnapshot {
@@ -212,6 +228,7 @@ export interface GameSnapshot {
   weapons: WeaponSnapshot[];
   hazard: HazardSnapshot;
   events: GameEvent[];
+  tick?: number;
 }
 
 export interface LobbyPlayer {
@@ -222,6 +239,7 @@ export interface LobbyPlayer {
   isHost: boolean;
   ready: boolean;
   accessory?: AccessoryId;
+  p2pReady?: boolean;
 }
 
 export interface LobbySettings {
@@ -253,17 +271,22 @@ export type ClientMessage =
   | { type: 'select_accessory'; accessory: AccessoryId }
   | { type: 'update_settings'; settings: Partial<LobbySettings> }
   | { type: 'toggle_ready' }
-  | { type: 'start_game' }
+  | { type: 'start_game'; mode?: 'p2p' | 'server' }
   | { type: 'input'; input: PlayerInput }
   | { type: 'play_again' }
   | { type: 'leave_room' }
-  | { type: 'ping'; t: number };
+  | { type: 'ping'; t: number }
+  | { type: 'rtc_signal'; targetId: string; signal: RtcSignalPayload }
+  | { type: 'rtc_ready'; ready: boolean }
+  | { type: 'p2p_match_ended' };
 
 export type ServerMessage =
   | { type: 'room_joined'; roomCode: string; playerId: string; lobby: LobbyState }
   | { type: 'lobby_state'; lobby: LobbyState }
   | { type: 'game_snapshot'; snapshot: GameSnapshot }
   | { type: 'pong'; t: number }
+  | { type: 'rtc_signal'; fromId: string; signal: RtcSignalPayload }
+  | { type: 'p2p_start'; roster: RosterEntry[]; settings: LobbySettings }
   | { type: 'error'; message: string };
 
 export interface AnimalMetadata {

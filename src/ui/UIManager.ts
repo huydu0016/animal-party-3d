@@ -25,6 +25,7 @@ import type {
   LobbyState,
   MapChoice,
   SoloMode,
+  TransportMode,
   WeaponType,
 } from '../../shared/types';
 import type { SoloStats } from '../net/LocalGameClient';
@@ -983,23 +984,47 @@ export class UIManager {
     }
   }
 
-  updatePerfBadge(fps: number, pingMs: number | null): void {
+  updatePerfBadge(
+    fps: number,
+    pingMs: number | null,
+    transportMode: TransportMode = 'solo'
+  ): void {
     if (this.screenMode !== 'match' || !this.perfBadgeEl) return;
     const safeFps = Math.max(1, Math.round(fps));
     const safePing = pingMs !== null ? Math.max(0, Math.round(pingMs)) : null;
-    const key = `${safeFps}|${safePing ?? ''}`;
+    const key = `${transportMode}|${safeFps}|${safePing ?? ''}`;
     if (key === this.lastPerfBadgeKey) return;
     this.lastPerfBadgeKey = key;
 
-    if (safePing !== null) {
-      const dot = safePing < 70 ? '🟢' : safePing < 150 ? '🟡' : '🔴';
-      this.perfBadgeEl.textContent = `${dot} ${safePing}ms · ${safeFps} FPS`;
-      this.perfBadgeEl.classList.toggle('is-good', safePing < 70);
-      this.perfBadgeEl.classList.toggle('is-warn', safePing >= 70 && safePing < 150);
-      this.perfBadgeEl.classList.toggle('is-bad', safePing >= 150);
+    this.perfBadgeEl.classList.remove('is-p2p', 'is-good', 'is-warn', 'is-bad');
+
+    if (transportMode === 'p2p-host') {
+      this.perfBadgeEl.textContent = `⚡ 0 ms · ${safeFps} FPS`;
+      this.perfBadgeEl.classList.add('is-p2p');
+    } else if (transportMode === 'p2p-guest') {
+      const p = safePing ?? 0;
+      this.perfBadgeEl.textContent = `⚡ ${p} ms · ${safeFps} FPS`;
+      if (p < 70) {
+        this.perfBadgeEl.classList.add('is-p2p');
+      } else if (p < 150) {
+        this.perfBadgeEl.classList.add('is-warn');
+      } else {
+        this.perfBadgeEl.classList.add('is-bad');
+      }
+    } else if (transportMode === 'server') {
+      const pingText = safePing !== null ? `${safePing} ms` : '-- ms';
+      this.perfBadgeEl.textContent = `📶 ${pingText} · ${safeFps} FPS`;
+      if (safePing !== null) {
+        if (safePing < 70) {
+          this.perfBadgeEl.classList.add('is-good');
+        } else if (safePing < 150) {
+          this.perfBadgeEl.classList.add('is-warn');
+        } else {
+          this.perfBadgeEl.classList.add('is-bad');
+        }
+      }
     } else {
       this.perfBadgeEl.textContent = `⚡ ${safeFps} FPS`;
-      this.perfBadgeEl.classList.remove('is-good', 'is-warn', 'is-bad');
     }
   }
 
@@ -1074,7 +1099,7 @@ export class UIManager {
     top.append(codeBox, leaveBtn);
     panel.appendChild(top);
 
-    // Invite / LAN IP strip
+    // Invite / LAN IP strip + P2P connection summary
     const lanBanner = document.createElement('div');
     lanBanner.className = 'ap-lan-banner';
     const lanTitle = document.createElement('span');
@@ -1084,7 +1109,17 @@ export class UIManager {
     const lanCodeEl = document.createElement('span');
     lanCodeEl.className = 'ap-lan-url';
     lanCodeEl.textContent = isPublicHttps ? inviteUrl : lanIpsText;
-    lanBanner.append(lanTitle, lanCodeEl);
+
+    const nonHostPlayers = lobby.players.filter((p) => p.id !== lobby.hostId);
+    const allP2PReady =
+      nonHostPlayers.length > 0 && nonHostPlayers.every((p) => Boolean(p.p2pReady));
+    const p2pSummary = document.createElement('span');
+    p2pSummary.className = `ap-p2p-summary${allP2PReady ? ' is-ready' : ''}`;
+    p2pSummary.textContent = allP2PReady
+      ? '⚡ Kết nối P2P Trực tiếp (Siêu mượt 2–15ms)'
+      : '🌐 Đang kết nối P2P / Dự phòng Singapore';
+
+    lanBanner.append(lanTitle, lanCodeEl, p2pSummary);
     panel.appendChild(lanBanner);
 
     // Body: Roster + Controls
@@ -1122,14 +1157,20 @@ export class UIManager {
       metaEl.className = 'ap-slot-meta';
       if (p.isHost) {
         const hostChip = document.createElement('span');
-        hostChip.className = 'ap-chip ap-chip-host';
-        hostChip.textContent = '👑 Chủ phòng';
+        hostChip.className = 'ap-chip ap-chip-p2p';
+        hostChip.textContent = '⚡ Chủ phòng P2P';
         metaEl.appendChild(hostChip);
       } else {
         const readyChip = document.createElement('span');
         readyChip.className = `ap-chip ${p.ready ? 'ap-chip-ready' : 'ap-chip-wait'}`;
         readyChip.textContent = p.ready ? '✅ Sẵn sàng' : '⏳ Chờ...';
         metaEl.appendChild(readyChip);
+        if (p.p2pReady) {
+          const p2pChip = document.createElement('span');
+          p2pChip.className = 'ap-chip ap-chip-p2p';
+          p2pChip.textContent = '⚡ P2P';
+          metaEl.appendChild(p2pChip);
+        }
       }
       const animalTag = document.createElement('span');
       const accBadge =

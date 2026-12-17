@@ -363,26 +363,26 @@ export class BotAI {
         let tz = 0;
 
         if (bot.y < 0.72) {
-          if (Math.abs(bot.z) > 1.05 && Math.abs(bot.x) < 2.8) {
-            tx = side * 4.4;
+          if (Math.abs(bot.z) > 1.25 && Math.abs(bot.x) < 3.1) {
+            tx = side * 4.7;
             tz = 0;
           } else {
-            tx = side * 3.15;
+            tx = side * 3.35;
             tz = 0;
-            if (Math.abs(bot.x - side * 3.2) < 1.25 && Math.abs(bot.z) < 1.25) {
+            if (Math.abs(bot.x - side * 3.4) < 1.25 && Math.abs(bot.z) < 1.45) {
               jump = true;
             }
           }
         } else if (bot.y < 1.72) {
-          tx = side * 2.25;
+          tx = side * 2.5;
           tz = 0;
-          if (Math.abs(bot.x - side * 2.3) < 1.2 && Math.abs(bot.z) < 1.2) {
+          if (Math.abs(bot.x - side * 2.55) < 1.2 && Math.abs(bot.z) < 1.4) {
             jump = true;
           }
         } else {
           tx = 0;
           tz = 0;
-          if (Math.abs(bot.x) < 2.55 && Math.abs(bot.z) < 1.35) {
+          if (Math.abs(bot.x) < 2.8 && Math.abs(bot.z) < 1.55) {
             jump = true;
           }
         }
@@ -405,7 +405,7 @@ export class BotAI {
         moveZ = dz / len;
         sprint = bot.stamina > 20;
         const r = Math.hypot(bot.x, bot.z);
-        if (r > 3.7 && r < 5.3) {
+        if (r > 4.8 && r < 6.9) {
           jump = true;
         }
       }
@@ -443,7 +443,7 @@ export class BotAI {
     // 6. Normal Goals: KO toss / weapon pickup / combat
     if (!hazardUrgent && !bombDanger) {
       const weaponScanRadius =
-        personality === 'trickster' ? 12.0 : difficulty === 'chaos' ? 9.5 : 8.0;
+        personality === 'trickster' ? 14.5 : difficulty === 'chaos' ? 11.5 : 10.0;
       const weaponTarget = !bot.weaponId
         ? this.findBestWeapon(bot, snapshot, arena, weaponScanRadius)
         : null;
@@ -741,7 +741,7 @@ export class BotAI {
       const a = (i * Math.PI * 2) / dirs;
       const dx = Math.cos(a);
       const dz = Math.sin(a);
-      for (let d = 1.0; d <= 10.0; d += 0.8) {
+      for (let d = 1.0; d <= 15.0; d += 0.85) {
         if (!arena.isOverSafeGround(bot.x + dx * d, bot.z + dz * d, 0)) {
           if (d < minDropDist) {
             minDropDist = d;
