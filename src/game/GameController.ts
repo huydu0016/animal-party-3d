@@ -1,10 +1,12 @@
 import {
   ACCESSORY_IDS,
+  ACHIEVEMENTS,
   ANIMAL_IDS,
   ANIMALS,
   BOT_DIFFICULTIES,
   BOT_NAMES,
   BOT_PERSONALITY_IDS,
+  DEFAULT_CUSTOM_RULES,
   DEFAULT_LOADOUT,
   loadoutPrimaryAccessory,
   MAPS,
@@ -12,6 +14,8 @@ import {
   PLAYER_COLORS,
   SKIN_IDS,
   SKINS,
+  TITLES,
+  TRAILS,
   WEAPONS,
 } from '../../shared/constants';
 import type {
@@ -19,6 +23,7 @@ import type {
   AccessoryLoadout,
   AnimalId,
   BotDifficulty,
+  CustomMatchRules,
   EmoteType,
   FighterSnapshot,
   GameEvent,
@@ -36,6 +41,8 @@ import type {
   SoloMode,
   SpectatorItemType,
   TeamId,
+  TitleId,
+  TrailId,
   TransportMode,
   WeaponType,
 } from '../../shared/types';
@@ -49,6 +56,23 @@ import {
   sanitizeUnlockedLoadout,
   UIManager,
 } from '../ui/UIManager';
+import {
+  savePolaroidToAlbum,
+} from '../utils/photoAlbum';
+import {
+  CAPSULE_COST,
+  equipTitle,
+  equipTrail,
+  loadKeybinds,
+  loadProgression,
+  recordMatchProgression,
+  resetKeybinds,
+  rollPrizeCapsule,
+  saveKeybinds,
+  type CapsuleRollResult,
+  type KeybindConfig,
+  type ProgressionState,
+} from '../utils/progression';
 import { InputManager, type ActionKey } from './InputManager';
 import { SceneManager } from './SceneManager';
 
@@ -93,6 +117,10 @@ export class GameController {
   private selectedSkin: SkinId = 'classic';
   private soloMode: SoloMode = 'classic';
   private botDifficulty: BotDifficulty = 'normal';
+  private localCoop = false;
+  private customRules: CustomMatchRules = { ...DEFAULT_CUSTOM_RULES };
+  private progression: ProgressionState;
+  private keybinds: KeybindConfig;
   private soloWinStreak = 0;
   private profileWins = 0;
   private profileKos = 0;
@@ -135,6 +163,16 @@ export class GameController {
   private readonly feedRateLimitMs = new Map<string, number>();
   private mapVoteWinnerHandled: MapId | null = null;
   private mapVoteTransitionTimer: number | null = null;
+
+  private replayBuffer: GameSnapshot[] = [];
+  private replayFrames: GameSnapshot[] = [];
+  private replayActive = false;
+  private replayIndex = 0;
+  private replayAccumSec = 0;
+  private replayFocusId: string | null = null;
+  private lastHighlightFighterId: string | null = null;
+  private replayPlayedForMatch = false;
+  private replayPendingEndSnapshot: GameSnapshot | null = null;
 
   private rafId = 0;
   private lastFrameMs = 0;
@@ -206,11 +244,13 @@ export class GameController {
     mount.innerHTML = '';
 
     const stored = this.loadProfile();
+    this.progression = loadProgression(this.unlockAllCosmetics);
+    this.keybinds = loadKeybinds();
     this.playerName = stored.name;
     this.selectedAnimal = stored.animal;
-    this.profileWins = stored.wins;
-    this.profileKos = stored.kos;
-    this.soloWinStreak = stored.winStreak;
+    this.profileWins = Math.max(stored.wins, this.progression.totals.wins);
+    this.profileKos = Math.max(stored.kos, this.progression.totals.kos);
+    this.soloWinStreak = Math.max(stored.winStreak, this.progression.totals.winStreak);
     this.selectedLoadout = sanitizeUnlockedLoadout(
       stored.loadout,
       this.profileWins,
@@ -237,6 +277,7 @@ export class GameController {
     this.scene.setGraphicsQuality(this.graphicsQuality);
     this.sound = new SoundManager();
     this.input = new InputManager(this.scene.getCanvas());
+    this.input.setKeybinds(this.keybinds);
     this.input.setOnSpectatorItemChange((item) => {
       this.ui.syncSpectatorItem(item);
     });
@@ -282,6 +323,15 @@ export class GameController {
       onSelectSpectatorItem: (item) => this.handleSelectSpectatorItem(item),
       onVoteMap: (map) => this.handleVoteMap(map),
       onLaunchVotedMap: (map) => this.launchNextMapMatch(map),
+      onDojoSpawnWeapon: (weapon) => this.handleDojoSpawnWeapon(weapon),
+      onSkipReplay: () => this.finishReplayAndEnterPodium(),
+      onRollCapsule: () => this.handleRollCapsule(),
+      onEquipTrail: (trail) => this.handleEquipTrail(trail),
+      onEquipTitle: (title) => this.handleEquipTitle(title),
+      onSaveKeybinds: (cfg) => this.handleSaveKeybinds(cfg),
+      onResetKeybinds: () => this.handleResetKeybinds(),
+      onChangeCustomRules: (rules) => this.handleChangeCustomRules(rules),
+      onFetchPublicRooms: () => NetworkClient.fetchPublicRooms(),
       onTouchMove: (x, z, sprint) => this.input.setTouchMove(x, z, sprint),
       onTouchAction: (action: ActionKey, pressed: boolean) =>
         this.input.setTouchAction(action, pressed),
@@ -311,6 +361,10 @@ export class GameController {
       },
       soloMode: this.soloMode,
       botDifficulty: this.botDifficulty,
+      localCoop: this.localCoop,
+      customRules: this.customRules,
+      progression: this.progression,
+      keybinds: this.keybinds,
       hasCustomModel: this.scene.hasCustomAnimalGlb(this.selectedAnimal),
       prefilledRoomCode: prefilledRoom,
       muted: this.sound.isMuted(),
@@ -372,11 +426,16 @@ export class GameController {
 
     const isPaused = Boolean(this.localClient?.isPaused());
 
-    if (this.screen === 'match' && !isPaused) {
+    if (this.screen === 'match' && this.replayActive) {
+      this.advanceReplay(dt);
+    } else if (this.screen === 'match' && !isPaused) {
       const playerInput = this.input.getInput();
       if (this.transportMode === 'p2p-host' && this.p2pHostSim) {
         if (this.localPlayerId) {
           this.p2pHostSim.setInput(this.localPlayerId, playerInput);
+        }
+        if (this.localCoop) {
+          this.p2pHostSim.setInput('local-2', this.input.getP2Input());
         }
         this.stepP2PHost(dt, now);
       } else {
@@ -384,6 +443,9 @@ export class GameController {
           this.session.sendInput(playerInput);
         }
         if (this.localClient) {
+          if (this.localCoop) {
+            this.localClient.sendP2Input(this.input.getP2Input());
+          }
           this.localClient.tick(dt);
         }
       }
@@ -574,6 +636,7 @@ export class GameController {
     if (mode === 'party_cup') return 'party_cup';
     if (mode === 'candy_heist') return 'candy_heist';
     if (mode === 'hockey') return 'hockey';
+    if (mode === 'dojo') return 'dojo';
     return 'brawl';
   }
 
@@ -595,6 +658,8 @@ export class GameController {
     map: MapChoice;
     botCount: number;
     targetScore: number;
+    localCoop?: boolean;
+    customRules?: CustomMatchRules;
   }): void {
     this.sound.unlock();
     this.sound.playUiClick();
@@ -617,30 +682,38 @@ export class GameController {
     }
     this.soloMode = opts.soloMode;
     this.botDifficulty = opts.botDifficulty;
+    this.localCoop = Boolean(opts.localCoop);
+    if (opts.customRules) {
+      this.customRules = { ...opts.customRules };
+    }
     this.matchOutcomeRecorded = false;
     this.matchLocalKos = 0;
     this.polaroidDataUrl = null;
+    this.resetReplayState();
     this.saveProfile();
 
     const gameMode = this.soloModeToGameMode(opts.soloMode);
     const resolvedMap: MapChoice = this.resolveSignatureMap(gameMode, opts.map);
+    const localId = this.localCoop ? 'local-1' : 'local-player';
     const roster = this.buildSoloRoster(
       opts.name,
       opts.animal,
       this.selectedLoadout,
       this.selectedSkin,
       opts.soloMode,
-      opts.botCount
+      opts.botCount,
+      this.localCoop
     );
-    const localId = 'local-player';
     const client = new LocalGameClient(
       {
         map: resolvedMap,
-        targetScore: opts.targetScore,
+        targetScore: gameMode === 'dojo' ? 99 : opts.targetScore,
         roster,
         botDifficulty: opts.botDifficulty,
         soloMode: opts.soloMode,
         gameMode,
+        customRules: { ...this.customRules },
+        localCoop: this.localCoop,
       },
       localId,
       (snapshot) => this.handleSnapshot(snapshot)
@@ -660,6 +733,7 @@ export class GameController {
     this.screen = 'match';
     this.transportMode = 'solo';
     this.currentPingMs = null;
+    this.input.setLocalCoop(this.localCoop);
     this.input.setInMatch(true);
     this.input.setSpectatorMode(false);
     this.ui.showMatch({
@@ -682,68 +756,92 @@ export class GameController {
     playerLoadout: AccessoryLoadout,
     playerSkin: SkinId,
     soloMode: SoloMode,
-    botCount: number
+    botCount: number,
+    localCoop: boolean
   ): RosterEntry[] {
     const isTeamMode =
       soloMode === 'teams' ||
       soloMode === 'soccer' ||
       soloMode === 'candy_heist' ||
       soloMode === 'hockey';
+    const otherAnimals = this.shuffled(ANIMAL_IDS.filter((id) => id !== playerAnimal));
+    const localId = localCoop ? 'local-1' : 'local-player';
     const roster: RosterEntry[] = [
       {
-        id: 'local-player',
-        name: playerName,
+        id: localId,
+        name: localCoop ? `${playerName} (P1)` : playerName,
         animal: playerAnimal,
         isBot: false,
         color: PLAYER_COLORS[0],
         accessory: loadoutPrimaryAccessory(playerLoadout),
         loadout: playerLoadout,
         skin: playerSkin,
+        trail: this.progression.equippedTrail,
+        title: this.progression.equippedTitle,
         team: isTeamMode ? 'red' : undefined,
       },
     ];
 
-    const otherAnimals = this.shuffled(ANIMAL_IDS.filter((id) => id !== playerAnimal));
+    if (localCoop) {
+      const p2Animal = otherAnimals.shift() ?? 'cat';
+      roster.push({
+        id: 'local-2',
+        name: 'Người Chơi 2',
+        animal: p2Animal,
+        isBot: false,
+        color: PLAYER_COLORS[1],
+        skin: 'classic',
+        team: isTeamMode ? 'red' : undefined,
+      });
+    }
+
     const botNames = this.shuffled([...BOT_NAMES]);
     const personalities = this.shuffled([...BOT_PERSONALITY_IDS]);
 
     if (soloMode === 'duel') {
-      const bossAnimal = otherAnimals[0] ?? 'croc';
-      const funAccessories = ACCESSORY_IDS.filter((a) => a !== 'none');
-      const bossAccessory =
-        funAccessories[Math.floor(Math.random() * funAccessories.length)] ?? 'cape';
-      const bossSkin = SKIN_IDS[1 + Math.floor(Math.random() * (SKIN_IDS.length - 1))] ?? 'golden';
-      roster.push({
-        id: 'bot-boss',
-        name: `Boss ${ANIMALS[bossAnimal].name}`,
-        animal: bossAnimal,
-        isBot: true,
-        color: PLAYER_COLORS[1],
-        accessory: bossAccessory,
-        loadout: normalizeLoadout(undefined, bossAccessory),
-        skin: bossSkin,
-        personality: Math.random() < 0.5 ? 'brawler' : 'grappler',
-      });
+      if (!localCoop) {
+        const bossAnimal = otherAnimals[0] ?? 'croc';
+        const funAccessories = ACCESSORY_IDS.filter((a) => a !== 'none');
+        const bossAccessory =
+          funAccessories[Math.floor(Math.random() * funAccessories.length)] ?? 'cape';
+        const bossSkin = SKIN_IDS[1 + Math.floor(Math.random() * (SKIN_IDS.length - 1))] ?? 'golden';
+        roster.push({
+          id: 'bot-boss',
+          name: `Boss ${ANIMALS[bossAnimal].name}`,
+          animal: bossAnimal,
+          isBot: true,
+          color: PLAYER_COLORS[1],
+          accessory: bossAccessory,
+          loadout: normalizeLoadout(undefined, bossAccessory),
+          skin: bossSkin,
+          personality: Math.random() < 0.5 ? 'brawler' : 'grappler',
+        });
+      }
       return roster;
     }
 
-    for (let i = 0; i < botCount; i += 1) {
+    const effectiveBots = soloMode === 'dojo' ? 2 : localCoop ? Math.max(2, botCount - 1) : botCount;
+    for (let i = 0; i < effectiveBots; i += 1) {
       const animal =
         i < otherAnimals.length
           ? otherAnimals[i]
           : ANIMAL_IDS[(i + 1) % ANIMAL_IDS.length];
-      const name = botNames[i % botNames.length] ?? `Bot ${i + 1}`;
+      const name = soloMode === 'dojo' ? `Bù Nhìn #${i + 1}` : botNames[i % botNames.length] ?? `Bot ${i + 1}`;
       const botSkin =
         i % 3 === 1 ? SKIN_IDS[1 + (i % (SKIN_IDS.length - 1))] ?? 'classic' : 'classic';
+      let team: TeamId | undefined;
+      if (isTeamMode) {
+        team = localCoop ? (i % 3 === 2 ? 'red' : 'blue') : i % 2 === 0 ? 'blue' : 'red';
+      }
       roster.push({
         id: `bot-${i + 1}`,
         name,
         animal,
         isBot: true,
-        color: PLAYER_COLORS[(i + 1) % PLAYER_COLORS.length],
+        color: PLAYER_COLORS[(i + (localCoop ? 2 : 1)) % PLAYER_COLORS.length],
         skin: botSkin,
         personality: personalities[i % personalities.length],
-        team: isTeamMode ? (i % 2 === 0 ? 'blue' : 'red') : undefined,
+        team,
       });
     }
 
@@ -782,7 +880,9 @@ export class GameController {
       opts.animal,
       this.selectedAccessory,
       this.selectedLoadout,
-      this.selectedSkin
+      this.selectedSkin,
+      this.progression.equippedTrail,
+      this.progression.equippedTitle
     );
   }
 
@@ -820,7 +920,9 @@ export class GameController {
       opts.animal,
       this.selectedAccessory,
       this.selectedLoadout,
-      this.selectedSkin
+      this.selectedSkin,
+      this.progression.equippedTrail,
+      this.progression.equippedTitle
     );
   }
 
@@ -962,26 +1064,38 @@ export class GameController {
     const mapChanged = this.activeMap !== snapshot.map;
     const exitedPodium = this.lastPhase === 'match_end' && snapshot.phase !== 'match_end';
 
-    if (mapChanged || exitedPodium) {
-      this.scene.setModeMatch(snapshot.map);
-      this.sound.setAmbientMap(snapshot.map);
-      this.activeMap = snapshot.map;
-    }
-
     if (exitedPodium) {
       this.matchOutcomeRecorded = false;
       this.matchLocalKos = 0;
       this.polaroidDataUrl = null;
       this.clearMapVoteTimer();
       this.mapVoteWinnerHandled = null;
+      this.resetReplayState();
       this.input.setInMatch(true);
+    }
+
+    if (this.replayActive && snapshot.phase === 'match_end') {
+      this.replayPendingEndSnapshot = snapshot;
+      this.latestSnapshot = snapshot;
+      this.lastPhase = snapshot.phase;
+      return;
+    }
+
+    if (mapChanged || exitedPodium) {
+      this.scene.setModeMatch(snapshot.map);
+      this.sound.setAmbientMap(snapshot.map);
+      this.activeMap = snapshot.map;
     }
 
     const localFighterSnap = this.localPlayerId
       ? snapshot.fighters.find((f) => f.id === this.localPlayerId)
       : undefined;
+    const isQueueSpectator = Boolean(
+      !localFighterSnap && this.screen === 'match' && this.currentLobby
+    );
     const isSpectator = Boolean(
-      localFighterSnap && !localFighterSnap.alive && snapshot.phase === 'playing'
+      ((localFighterSnap && !localFighterSnap.alive) || isQueueSpectator) &&
+        snapshot.phase === 'playing'
     );
     this.input.setSpectatorMode(isSpectator);
 
@@ -992,50 +1106,37 @@ export class GameController {
       this.scene.handleEvents(snapshot.events);
       this.sound.handleEvents(snapshot.events, snapshot.fighters);
       this.emitKillFeedEvents(snapshot);
+      if (snapshot.phase === 'playing') {
+        for (const ev of snapshot.events) {
+          if (
+            ev.type === 'ko' ||
+            ev.type === 'chargeHit' ||
+            ev.type === 'parry' ||
+            ev.type === 'goal' ||
+            ev.type === 'candyScore' ||
+            ev.type === 'explosion'
+          ) {
+            this.lastHighlightFighterId = ev.actorId ?? ev.targetId ?? this.lastHighlightFighterId;
+          }
+        }
+      }
+    }
+
+    if (snapshot.phase === 'playing' && !snapshot.isReplay && snapshot.gameMode !== 'dojo') {
+      this.recordReplayFrame(snapshot);
     }
 
     if (snapshot.phase === 'match_end' && this.lastPhase !== 'match_end') {
-      this.scene.setModePodium(snapshot);
-      this.sound.setAmbientMap(null);
-      this.sound.setUrgentBgm(false);
-      this.input.setInMatch(false);
-      if (this.localClient) {
-        this.ui.showSoloPause(false, this.botDifficulty);
+      this.recordProgressionOnMatchEnd(snapshot);
+      if (
+        !this.replayPlayedForMatch &&
+        snapshot.gameMode !== 'dojo' &&
+        this.replayBuffer.length > 20
+      ) {
+        this.startInstantReplay(snapshot);
+        return;
       }
-      if (!this.matchOutcomeRecorded) {
-        this.matchOutcomeRecorded = true;
-        const prevWins = this.profileWins;
-        const prevKos = this.profileKos;
-        const localFighter = this.localPlayerId
-          ? snapshot.fighters.find((f) => f.id === this.localPlayerId)
-          : undefined;
-        const isTeamMode =
-          snapshot.gameMode === 'teams' ||
-          snapshot.gameMode === 'soccer' ||
-          snapshot.gameMode === 'candy_heist' ||
-          snapshot.gameMode === 'hockey';
-        const wonMatch = Boolean(
-          localFighter &&
-            (snapshot.winnerId === localFighter.id ||
-              (isTeamMode &&
-                localFighter.team &&
-                snapshot.teamScores &&
-                snapshot.teamScores[localFighter.team] >
-                  snapshot.teamScores[localFighter.team === 'red' ? 'blue' : 'red']))
-        );
-        if (wonMatch) {
-          this.profileWins += 1;
-          this.soloWinStreak += 1;
-        } else if (localFighter) {
-          this.soloWinStreak = 0;
-        }
-        const earnedKos = this.localClient
-          ? this.localClient.getSoloStats().kos
-          : this.matchLocalKos;
-        this.profileKos += Math.max(0, earnedKos);
-        this.saveProfile();
-        this.notifyNewlyUnlockedCosmetics(prevWins, prevKos);
-      }
+      this.enterPodiumPhase(snapshot);
     } else if (snapshot.phase !== 'match_end') {
       this.matchOutcomeRecorded = false;
     }
@@ -1043,6 +1144,81 @@ export class GameController {
     this.lastPhase = snapshot.phase;
     this.latestSnapshot = snapshot;
 
+    this.publishMatchSnapshotToUI(snapshot);
+  }
+
+  private recordProgressionOnMatchEnd(snapshot: GameSnapshot): void {
+    if (this.matchOutcomeRecorded) return;
+    this.matchOutcomeRecorded = true;
+    const prevWins = this.profileWins;
+    const prevKos = this.profileKos;
+    const localFighter = this.localPlayerId
+      ? snapshot.fighters.find((f) => f.id === this.localPlayerId)
+      : undefined;
+    const isTeamMode =
+      snapshot.gameMode === 'teams' ||
+      snapshot.gameMode === 'soccer' ||
+      snapshot.gameMode === 'candy_heist' ||
+      snapshot.gameMode === 'hockey';
+    const wonMatch = Boolean(
+      localFighter &&
+        (snapshot.winnerId === localFighter.id ||
+          (isTeamMode &&
+            localFighter.team &&
+            snapshot.teamScores &&
+            snapshot.teamScores[localFighter.team] >
+              snapshot.teamScores[localFighter.team === 'red' ? 'blue' : 'red']))
+    );
+    const isDojo = snapshot.gameMode === 'dojo';
+    if (!isDojo) {
+      if (wonMatch) {
+        this.profileWins += 1;
+        this.soloWinStreak += 1;
+      } else if (localFighter) {
+        this.soloWinStreak = 0;
+      }
+      const earnedKos = this.localClient
+        ? this.localClient.getSoloStats().kos
+        : this.matchLocalKos;
+      this.profileKos += Math.max(0, earnedKos);
+    }
+
+    if (localFighter && !localFighter.isDummy) {
+      const playerStats = this.localPlayerId ? snapshot.matchStats?.[this.localPlayerId] : undefined;
+      const result = recordMatchProgression({
+        won: wonMatch,
+        stats: playerStats,
+        winStreak: this.soloWinStreak,
+        isDojo,
+      });
+      this.progression = result.state;
+      this.ui.syncProgression(this.progression);
+      if (result.newlyUnlocked.length > 0) {
+        this.sound.playAchievement();
+        for (const achId of result.newlyUnlocked) {
+          const meta = ACHIEVEMENTS[achId];
+          this.ui.showInfoToast(
+            `🏆 Thành tựu mới: ${meta.emoji} ${meta.name} (+${meta.rewardCoins} ⭐)!`
+          );
+        }
+      }
+    }
+
+    this.saveProfile();
+    this.notifyNewlyUnlockedCosmetics(prevWins, prevKos);
+  }
+
+  private enterPodiumPhase(snapshot: GameSnapshot): void {
+    this.scene.setModePodium(snapshot);
+    this.sound.setAmbientMap(null);
+    this.sound.setUrgentBgm(false);
+    this.input.setInMatch(false);
+    if (this.localClient) {
+      this.ui.showSoloPause(false, this.botDifficulty);
+    }
+  }
+
+  private publishMatchSnapshotToUI(snapshot: GameSnapshot): void {
     const soloSummary =
       snapshot.phase === 'match_end' && this.localClient
         ? { ...this.localClient.getSoloStats(), winStreak: this.soloWinStreak }
@@ -1071,6 +1247,90 @@ export class GameController {
     }
   }
 
+  private recordReplayFrame(snapshot: GameSnapshot): void {
+    this.replayBuffer.push({
+      ...snapshot,
+      events: [],
+      fighters: snapshot.fighters.map((f) => ({ ...f })),
+    });
+    if (this.replayBuffer.length > 105) {
+      this.replayBuffer.shift();
+    }
+  }
+
+  private startInstantReplay(endSnapshot: GameSnapshot): void {
+    this.replayPlayedForMatch = true;
+    this.replayFrames = [...this.replayBuffer];
+    this.replayActive = true;
+    this.replayIndex = 0;
+    this.replayAccumSec = 0;
+    this.replayFocusId =
+      this.lastHighlightFighterId ?? endSnapshot.winnerId ?? endSnapshot.fighters[0]?.id ?? null;
+    this.replayPendingEndSnapshot = endSnapshot;
+    this.lastPhase = endSnapshot.phase;
+    this.latestSnapshot = endSnapshot;
+    this.input.setInMatch(false);
+    if (this.localClient) {
+      this.ui.showSoloPause(false, this.botDifficulty);
+    }
+    this.sound.playReplayWhoosh();
+    this.ui.showReplayBanner(true, 0.45);
+  }
+
+  private advanceReplay(dt: number): void {
+    if (!this.replayActive) return;
+    if (this.replayFrames.length === 0) {
+      this.finishReplayAndEnterPodium();
+      return;
+    }
+    const frameStep = Math.min(0.055, 3.5 / Math.max(1, this.replayFrames.length));
+    this.replayAccumSec += dt;
+    while (this.replayAccumSec >= frameStep) {
+      this.replayAccumSec -= frameStep;
+      this.replayIndex += 1;
+    }
+    if (this.replayIndex >= this.replayFrames.length) {
+      this.finishReplayAndEnterPodium();
+      return;
+    }
+    const baseFrame = this.replayFrames[this.replayIndex];
+    const replaySnap: GameSnapshot = {
+      ...baseFrame,
+      events: [],
+      isReplay: true,
+      replaySpeed: 0.45,
+      replayFocusId: this.replayFocusId,
+    };
+    this.scene.updateMatch(replaySnap, dt * 0.45, this.localPlayerId, null);
+  }
+
+  private finishReplayAndEnterPodium(): void {
+    if (!this.replayActive) return;
+    this.replayActive = false;
+    this.replayFrames = [];
+    this.ui.showReplayBanner(false);
+    const endSnap = this.replayPendingEndSnapshot;
+    this.replayPendingEndSnapshot = null;
+    if (!endSnap || this.screen !== 'match') return;
+    this.enterPodiumPhase(endSnap);
+    this.lastPhase = endSnap.phase;
+    this.latestSnapshot = endSnap;
+    this.publishMatchSnapshotToUI(endSnap);
+  }
+
+  private resetReplayState(): void {
+    this.replayBuffer = [];
+    this.replayFrames = [];
+    this.replayActive = false;
+    this.replayIndex = 0;
+    this.replayAccumSec = 0;
+    this.replayFocusId = null;
+    this.lastHighlightFighterId = null;
+    this.replayPlayedForMatch = false;
+    this.replayPendingEndSnapshot = null;
+    this.ui.showReplayBanner(false);
+  }
+
   private captureAndPublishPolaroid(snapshot: GameSnapshot): void {
     const sceneWithPolaroid = this.scene as SceneManager & {
       capturePolaroidDataUrl?: (winnerName: string, subtitle: string) => string | null;
@@ -1082,6 +1342,12 @@ export class GameController {
     if (dataUrl) {
       this.polaroidDataUrl = dataUrl;
       this.ui.setMatchPolaroid(dataUrl);
+      void savePolaroidToAlbum({
+        dataUrl,
+        winnerName: winnerLabel,
+        mapName: MAPS[snapshot.map].name,
+        subtitle,
+      });
     }
   }
 
@@ -1456,6 +1722,7 @@ export class GameController {
     this.matchOutcomeRecorded = false;
     this.matchLocalKos = 0;
     this.polaroidDataUrl = null;
+    this.resetReplayState();
     this.clearMapVoteTimer();
     this.mapVoteWinnerHandled = null;
     this.ui.showSoloPause(false, this.botDifficulty);
@@ -1470,6 +1737,7 @@ export class GameController {
     this.matchOutcomeRecorded = false;
     this.matchLocalKos = 0;
     this.polaroidDataUrl = null;
+    this.resetReplayState();
     this.clearMapVoteTimer();
     this.mapVoteWinnerHandled = null;
     this.ui.showSoloPause(false, this.botDifficulty);
@@ -1482,6 +1750,86 @@ export class GameController {
       this.input.setSpectatorMode(false);
     }
     this.session?.requestPlayAgain();
+  }
+
+  private handleDojoSpawnWeapon(weapon: WeaponType): void {
+    this.sound.unlock();
+    this.sound.playDojoSpawn();
+    if (this.localClient) {
+      this.localClient.spawnDojoWeapon(weapon);
+      return;
+    }
+    if (this.transportMode === 'p2p-host' && this.p2pHostSim) {
+      const simWithDojo = this.p2pHostSim as GameSimulation & {
+        spawnDojoWeapon?: (w: WeaponType, nearId?: string) => void;
+      };
+      simWithDojo.spawnDojoWeapon?.(weapon, this.localPlayerId ?? undefined);
+      return;
+    }
+    this.netClient?.spawnDojoWeapon(weapon);
+  }
+
+  private handleRollCapsule(): CapsuleRollResult {
+    this.sound.unlock();
+    const res = rollPrizeCapsule();
+    this.progression = res.state;
+    this.ui.syncProgression(this.progression);
+    if (res.ok) {
+      this.sound.playCapsuleOpen();
+    } else {
+      this.sound.playUiClick();
+      this.ui.showErrorToast(`Cần ${CAPSULE_COST} ⭐ Xu Sao để quay quà!`);
+    }
+    return res;
+  }
+
+  private handleEquipTrail(trail: TrailId): void {
+    this.sound.unlock();
+    this.sound.playUiClick();
+    this.progression = equipTrail(trail, this.unlockAllCosmetics);
+    this.ui.syncProgression(this.progression);
+    this.netClient?.selectCosmetics(this.progression.equippedTrail, this.progression.equippedTitle);
+    this.ui.showInfoToast(
+      `✨ Vệt chạy: ${TRAILS[this.progression.equippedTrail].emoji} ${TRAILS[this.progression.equippedTrail].name}`
+    );
+  }
+
+  private handleEquipTitle(title: TitleId): void {
+    this.sound.unlock();
+    this.sound.playUiClick();
+    this.progression = equipTitle(title, this.unlockAllCosmetics);
+    this.ui.syncProgression(this.progression);
+    this.netClient?.selectCosmetics(this.progression.equippedTrail, this.progression.equippedTitle);
+    this.ui.showInfoToast(
+      `🏷️ Danh hiệu: ${TITLES[this.progression.equippedTitle].emoji} ${TITLES[this.progression.equippedTitle].name}`
+    );
+  }
+
+  private handleSaveKeybinds(cfg: KeybindConfig): void {
+    this.sound.unlock();
+    this.sound.playUiClick();
+    this.keybinds = { ...cfg };
+    saveKeybinds(this.keybinds);
+    this.input.setKeybinds(this.keybinds);
+    this.ui.showInfoToast('⌨️ Đã lưu cài đặt phím mới!');
+  }
+
+  private handleResetKeybinds(): KeybindConfig {
+    this.sound.unlock();
+    this.sound.playUiClick();
+    this.keybinds = resetKeybinds();
+    this.input.setKeybinds(this.keybinds);
+    this.ui.showInfoToast('⌨️ Đã khôi phục phím mặc định!');
+    return this.keybinds;
+  }
+
+  private handleChangeCustomRules(rules: CustomMatchRules): void {
+    this.sound.unlock();
+    this.sound.playUiClick();
+    this.customRules = { ...rules };
+    if (this.screen === 'lobby' && this.currentLobby && this.currentLobby.hostId === this.localPlayerId) {
+      this.netClient?.updateSettings({ customRules: { ...rules } });
+    }
   }
 
   private handleSelectSpectatorItem(item: SpectatorItemType): void {
@@ -1564,6 +1912,7 @@ export class GameController {
     this.scene.setModeMenu(this.selectedAnimal, this.selectedAccessory);
     this.scene.setMenuLoadout(this.selectedLoadout);
     this.setMenuSkinIfAvailable(this.selectedSkin);
+    this.progression = loadProgression(this.unlockAllCosmetics);
     this.ui.showMenu({
       name: this.playerName,
       animal: this.selectedAnimal,
@@ -1578,6 +1927,10 @@ export class GameController {
       },
       soloMode: this.soloMode,
       botDifficulty: this.botDifficulty,
+      localCoop: this.localCoop,
+      customRules: this.customRules,
+      progression: this.progression,
+      keybinds: this.keybinds,
       hasCustomModel: this.scene.hasCustomAnimalGlb(this.selectedAnimal),
       muted: this.sound.isMuted(),
       bgmEnabled: this.sound.isBgmEnabled(),
@@ -1591,6 +1944,11 @@ export class GameController {
     this.clearMapVoteTimer();
     this.mapVoteWinnerHandled = null;
     this.feedRateLimitMs.clear();
+    this.replayBuffer = [];
+    this.replayFrames = [];
+    this.replayActive = false;
+    this.replayPendingEndSnapshot = null;
+    this.input.setLocalCoop(false);
     if (this.transportMode === 'p2p-host' && this.netClient) {
       this.netClient.broadcastP2PHostBye();
       this.netClient.notifyP2PMatchEnded();
@@ -1625,6 +1983,7 @@ export class GameController {
     this.feedRateLimitMs.clear();
     this.clearMapVoteTimer();
     this.mapVoteWinnerHandled = null;
+    this.resetReplayState();
     this.input.setInMatch(true);
     this.input.setSpectatorMode(false);
 
@@ -1640,6 +1999,7 @@ export class GameController {
         roster,
         botDifficulty: settings.botDifficulty ?? 'normal',
         gameMode,
+        customRules: settings.customRules ? { ...settings.customRules } : { ...this.customRules },
       });
 
       this.ui.showMatch({
@@ -1681,7 +2041,7 @@ export class GameController {
   }
 
   private stepP2PHostFromBackup(): void {
-    if (!this.p2pHostSim || this.transportMode !== 'p2p-host') return;
+    if (!this.p2pHostSim || this.transportMode !== 'p2p-host' || this.replayActive) return;
     const now = performance.now();
     if (now - this.lastHostStepMs < 24) return;
     const dt = Math.min(Math.max((now - this.lastHostStepMs) / 1000, 0.001), 0.1);
@@ -2008,7 +2368,9 @@ export class GameController {
   private loadGraphicsQuality(): GraphicsQuality {
     try {
       const saved = window.localStorage?.getItem('ap_quality');
-      return saved === 'smooth' ? 'smooth' : 'high';
+      if (saved === 'smooth') return 'smooth';
+      if (saved === 'ultra') return 'ultra';
+      return 'high';
     } catch {
       return 'high';
     }
@@ -2017,7 +2379,12 @@ export class GameController {
   private toggleQuality(): void {
     this.sound.unlock();
     this.sound.playUiClick();
-    this.graphicsQuality = this.graphicsQuality === 'high' ? 'smooth' : 'high';
+    this.graphicsQuality =
+      this.graphicsQuality === 'smooth'
+        ? 'high'
+        : this.graphicsQuality === 'high'
+          ? 'ultra'
+          : 'smooth';
     try {
       window.localStorage?.setItem('ap_quality', this.graphicsQuality);
     } catch {
@@ -2028,7 +2395,9 @@ export class GameController {
     this.ui.showInfoToast(
       this.graphicsQuality === 'smooth'
         ? '⚡ Chế độ Mượt: tối ưu FPS tối đa'
-        : '✨ Chế độ Cao: bật bóng đổ & ánh sáng'
+        : this.graphicsQuality === 'ultra'
+          ? '🔥 Chế độ Siêu Nét (Ultra): Hào quang Studio & Điện ảnh'
+          : '✨ Chế độ Cao: bật bóng đổ & ánh sáng'
     );
   }
 

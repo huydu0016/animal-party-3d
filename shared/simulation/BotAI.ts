@@ -134,7 +134,7 @@ export class BotAI {
     dt: number,
     difficulty: BotDifficulty = 'normal',
   ): PlayerInput {
-    if (!bot.alive || snapshot.phase !== 'playing') {
+    if (!bot.alive || snapshot.phase !== 'playing' || bot.isDummy) {
       return { ...DEFAULT_INPUT };
     }
 

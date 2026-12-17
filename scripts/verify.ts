@@ -14,6 +14,7 @@ import type {
   LobbyState,
   MapId,
   PlayerInput,
+  PublicRoomInfo,
   RosterEntry,
   ServerMessage,
 } from '../shared/types';
@@ -1703,6 +1704,320 @@ function verifyWave2BFidelity(): void {
   );
 }
 
+function verifyWave3BFeatures(): void {
+  console.log('2f. Verifying Wave 3B (customRules, dojo + 2 dummies + spawnDojoWeapon, localCoop, telemetry & cosmetics)...');
+
+  // A. Custom Rules: weaponRate: 'off', enableChaos: false, enablePoisonFog: false, gravityPreset: 'low', oneHitKo, knockbackMult: 2
+  const crRoster = makeRoster(2, 0);
+  const crSim = new GameSimulation({
+    map: 'submarine',
+    targetScore: 3,
+    roster: crRoster,
+    gameMode: 'brawl',
+    customRules: {
+      oneHitKo: true,
+      knockbackMult: 2,
+      gravityPreset: 'low',
+      weaponRate: 'off',
+      enablePoisonFog: false,
+      enableChaos: false,
+      enableColdSwim: false,
+    },
+  });
+
+  const crInit = crSim.getSnapshot();
+  assert.ok(crInit.customRules, 'GameSnapshot must emit customRules');
+  assert.equal(crInit.customRules?.oneHitKo, true);
+  assert.equal(crInit.customRules?.knockbackMult, 2);
+  assert.equal(crInit.customRules?.gravityPreset, 'low');
+  assert.equal(crInit.customRules?.weaponRate, 'off');
+  assert.equal(crInit.customRules?.enablePoisonFog, false);
+  assert.equal(crInit.customRules?.enableChaos, false);
+  assert.equal(crInit.customRules?.enableColdSwim, false);
+
+  // Settle both fighters on deck, then jump in low gravity vs normal gravity
+  for (let i = 0; i < 60; i++) crSim.step(PHYSICS.FIXED_DT);
+  const p1BeforeJump = crSim.getSnapshot().fighters[0].y;
+  let lowGravApex = p1BeforeJump;
+  for (let i = 0; i < 70; i++) {
+    crSim.setInput('p1', makeInput({ jump: i < 4 }));
+    crSim.step(PHYSICS.FIXED_DT);
+    const yNow = crSim.getSnapshot().fighters[0].y;
+    if (yNow > lowGravApex) lowGravApex = yNow;
+  }
+
+  const normSim = new GameSimulation({
+    map: 'submarine',
+    targetScore: 3,
+    roster: makeRoster(2, 0),
+    gameMode: 'brawl',
+    customRules: {
+      oneHitKo: false,
+      knockbackMult: 1,
+      gravityPreset: 'normal',
+      weaponRate: 'rain',
+      enablePoisonFog: true,
+      enableChaos: true,
+      enableColdSwim: true,
+    },
+  });
+  for (let i = 0; i < 60; i++) normSim.step(PHYSICS.FIXED_DT);
+  const normBaseY = normSim.getSnapshot().fighters[0].y;
+  let normApex = normBaseY;
+  for (let i = 0; i < 70; i++) {
+    normSim.setInput('p1', makeInput({ jump: i < 4 }));
+    normSim.step(PHYSICS.FIXED_DT);
+    const yNow = normSim.getSnapshot().fighters[0].y;
+    if (yNow > normApex) normApex = yNow;
+  }
+  assert.ok(
+    lowGravApex - p1BeforeJump > (normApex - normBaseY) * 1.35,
+    `Expected low gravity jump apex (${(lowGravApex - p1BeforeJump).toFixed(2)}) > 1.35x normal (${(normApex - normBaseY).toFixed(2)})`,
+  );
+  normSim.dispose();
+
+  // Check weaponRate: 'off', enableChaos: false, enablePoisonFog: false across 70s of match time
+  let sawChaos = false;
+  for (let i = 0; i < 70 * 60; i++) {
+    crSim.step(PHYSICS.FIXED_DT);
+    const s = crSim.flushSnapshot();
+    assert.equal(s.weapons.length, 0, 'weaponRate: off must prevent automatic weapon spawns');
+    assert.equal(s.activeMutator, null, 'enableChaos: false must prevent chaos mutators');
+    assert.equal(s.fogRadius, null, 'enablePoisonFog: false must keep fogRadius null');
+    if (s.events.some((e) => e.type === 'chaosEvent')) sawChaos = true;
+  }
+  assert.ok(!sawChaos, 'enableChaos: false must emit zero chaosEvent');
+  crSim.dispose();
+
+  // Verify oneHitKo + immediate splash when enableColdSwim: false
+  const koSim = new GameSimulation({
+    map: 'submarine',
+    targetScore: 2,
+    roster: [
+      { id: 'h1', name: 'Striker', animal: 'corgi', isBot: false, color: '#ff595e' },
+      { id: 'h2', name: 'Target', animal: 'cat', isBot: false, color: '#1982c4' },
+    ],
+    gameMode: 'brawl',
+    customRules: {
+      oneHitKo: true,
+      knockbackMult: 2,
+      gravityPreset: 'normal',
+      weaponRate: 'off',
+      enablePoisonFog: false,
+      enableChaos: false,
+      enableColdSwim: false,
+    },
+  });
+  for (let i = 0; i < 50; i++) koSim.step(PHYSICS.FIXED_DT);
+  for (let i = 0; i < 180; i++) {
+    const s = koSim.getSnapshot();
+    const a = s.fighters[0];
+    const b = s.fighters[1];
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const dist = Math.hypot(dx, dz) || 1;
+    koSim.setInput('h1', makeInput({
+      moveX: dist > 1.25 ? dx / dist : 0,
+      moveZ: dist > 1.25 ? dz / dist : 0,
+      punch: dist <= 1.5 && i % 8 === 0,
+    }));
+    koSim.step(PHYSICS.FIXED_DT);
+    const after = koSim.getSnapshot();
+    if (after.fighters[1].action === 'ko') {
+      assert.equal(after.fighters[1].hp, 0, 'oneHitKo must set target hp = 0 immediately on single hit');
+      assert.ok((after.matchStats?.['h1']?.kos ?? 0) >= 1, 'matchStats kos must increment on oneHitKo');
+      break;
+    }
+  }
+  assert.equal(koSim.getSnapshot().fighters[1].action, 'ko', 'Expected oneHitKo to KO target cleanly');
+
+  // Walk h1 off submarine deck with enableColdSwim: false -> immediate splash without swimming
+  koSim.resetMatch();
+  for (let i = 0; i < 40; i++) koSim.step(PHYSICS.FIXED_DT);
+  let sawSplashDirect = false;
+  let everSwam = false;
+  for (let i = 0; i < 240; i++) {
+    koSim.setInput('h1', makeInput({ moveX: 0, moveZ: 1, sprint: true }));
+    koSim.step(PHYSICS.FIXED_DT);
+    const s = koSim.flushSnapshot();
+    const f1 = s.fighters[0];
+    if (f1.swimming) everSwam = true;
+    if (s.events.some((e) => e.type === 'splash' && e.actorId === 'h1') && !f1.alive) {
+      sawSplashDirect = true;
+      break;
+    }
+  }
+  assert.ok(!everSwam && sawSplashDirect, 'enableColdSwim: false must eliminate via splash without swimming');
+  koSim.dispose();
+
+  // B. Practice Dojo + 2 idle dummies + 999s timer + spawnDojoWeapon + respawn + matchStats + cosmetics
+  const dojoSim = new GameSimulation({
+    map: 'stadium',
+    targetScore: 3,
+    gameMode: 'dojo',
+    roster: [
+      {
+        id: 'local-1',
+        name: 'Sensei',
+        animal: 'panda',
+        isBot: false,
+        color: '#ff595e',
+        trail: 'rainbow',
+        title: 'parry_master',
+      },
+    ],
+  });
+  const dojoInit = dojoSim.getSnapshot();
+  assert.ok(dojoInit.roundTimer > 950, `Expected Dojo 999s timer, got ${dojoInit.roundTimer}`);
+  assert.equal(dojoInit.fighters.length, 3, 'Dojo must spawn 1 player + 2 punching dummies');
+  assert.equal(dojoInit.fighters[0].trail, 'rainbow', 'Trail must propagate to FighterSnapshot');
+  assert.equal(dojoInit.fighters[0].title, 'parry_master', 'Title must propagate to FighterSnapshot');
+  const dummies = dojoInit.fighters.filter((f) => f.isDummy);
+  assert.equal(dummies.length, 2, 'Expected exactly 2 dummies with isDummy: true');
+
+  // Verify idle dummies stay standing without punching, and spawnDojoWeapon spawns all 13 weapons
+  for (let i = 0; i < 60; i++) dojoSim.step(PHYSICS.FIXED_DT);
+  for (const d of dojoSim.getSnapshot().fighters.filter((f) => f.isDummy)) {
+    assert.ok(d.alive && d.action !== 'punch' && d.action !== 'dropkick', 'Dojo dummies must stay idle');
+  }
+  for (const wType of WEAPON_TYPES) {
+    dojoSim.spawnDojoWeapon(wType, 'local-1');
+  }
+  const dojoAfterSpawn = dojoSim.getSnapshot();
+  assert.ok(
+    dojoAfterSpawn.weapons.some((w) => w.type === 'leaf_blower'),
+    'spawnDojoWeapon must spawn requested weapons near player',
+  );
+
+  // Pick up weapon -> check usedWeapon telemetry
+  let pickedDojoWpn = false;
+  for (let i = 0; i < 90; i++) {
+    const s = dojoSim.getSnapshot();
+    const me = s.fighters[0];
+    const nearestW = s.weapons[0];
+    if (me.weaponType) {
+      pickedDojoWpn = true;
+      break;
+    }
+    if (nearestW) {
+      const dx = nearestW.x - me.x;
+      const dz = nearestW.z - me.z;
+      const d = Math.hypot(dx, dz) || 1;
+      dojoSim.setInput('local-1', makeInput({
+        moveX: dx / d,
+        moveZ: dz / d,
+        grab: d < 1.75 && i % 4 === 0,
+      }));
+    }
+    dojoSim.step(PHYSICS.FIXED_DT);
+  }
+  assert.ok(pickedDojoWpn, 'Player should pick up weapon spawned via spawnDojoWeapon');
+  assert.equal(
+    dojoSim.getSnapshot().matchStats?.['local-1']?.usedWeapon,
+    true,
+    'matchStats.usedWeapon must flip to true upon weapon pickup',
+  );
+
+  // Verify dummy fast KO wake (~1.1s) + rapid respawn (~1.0s) without ending Dojo phase
+  let sawDummyKO = false;
+  let sawDummyWake = false;
+  for (let i = 0; i < 420; i++) {
+    const s = dojoSim.getSnapshot();
+    const me = s.fighters[0];
+    const dum = s.fighters.find((f) => f.isDummy && f.alive);
+    if (!dum) break;
+    if (dum.action === 'ko') {
+      sawDummyKO = true;
+    } else if (sawDummyKO && dum.action !== 'ko') {
+      sawDummyWake = true;
+      break;
+    }
+    const dx = dum.x - me.x;
+    const dz = dum.z - me.z;
+    const d = Math.hypot(dx, dz) || 1;
+    if (!sawDummyKO) {
+      dojoSim.setInput('local-1', makeInput({
+        moveX: d > 1.3 ? dx / d : 0,
+        moveZ: d > 1.3 ? dz / d : 0,
+        sprint: d > 2.2,
+        headbutt: d <= 1.65 && i % 10 === 0,
+        punch: d <= 1.65 && i % 6 === 3,
+      }));
+    } else {
+      dojoSim.setInput('local-1', makeInput());
+    }
+    dojoSim.step(PHYSICS.FIXED_DT);
+    assert.equal(dojoSim.getSnapshot().phase, 'playing', 'Dojo phase must stay playing continuously');
+  }
+  assert.ok(sawDummyKO && sawDummyWake, `Expected dummy KO & rapid wake in Dojo (ko=${sawDummyKO}, wake=${sawDummyWake})`);
+  dojoSim.dispose();
+
+  // Verify selfBonk telemetry cleanly on nunchucks
+  const bonkSim = new GameSimulation({
+    map: 'stadium',
+    targetScore: 3,
+    gameMode: 'dojo',
+    roster: [{ id: 'local-1', name: 'Bonk', animal: 'duck', isBot: false, color: '#ffca3a' }],
+  });
+  for (let i = 0; i < 40; i++) bonkSim.step(PHYSICS.FIXED_DT);
+  bonkSim.spawnDojoWeapon('nunchucks', 'local-1');
+  let sawSelfBonkStat = false;
+  for (let i = 0; i < 450; i++) {
+    const s = bonkSim.getSnapshot();
+    const me = s.fighters[0];
+    if (!me.weaponType && s.weapons.length > 0) {
+      const w = s.weapons[0];
+      const dx = w.x - me.x;
+      const dz = w.z - me.z;
+      const d = Math.hypot(dx, dz) || 1;
+      bonkSim.setInput('local-1', makeInput({ moveX: dx / d, moveZ: dz / d, grab: d < 1.8 && i % 4 === 0 }));
+    } else if (me.weaponType === 'nunchucks') {
+      bonkSim.setInput('local-1', makeInput({ punch: i % 10 === 0 }));
+    }
+    bonkSim.step(PHYSICS.FIXED_DT);
+    if ((bonkSim.getSnapshot().matchStats?.['local-1']?.selfBonks ?? 0) >= 1) {
+      sawSelfBonkStat = true;
+      break;
+    }
+  }
+  assert.ok(sawSelfBonkStat, 'Expected matchStats.selfBonks >= 1 after rapid nunchucks swings');
+  bonkSim.dispose();
+
+  // C. Local 2-Player Co-op (`localCoop: true`, balanced team assignment & independent inputs)
+  const coopSim = new GameSimulation({
+    map: 'stadium',
+    targetScore: 3,
+    localCoop: true,
+    gameMode: 'teams',
+    roster: [
+      { id: 'local-1', name: 'P1', animal: 'corgi', isBot: false, team: 'red', color: '#ff595e' },
+      { id: 'local-2', name: 'P2', animal: 'cat', isBot: false, team: 'red', color: '#ffca3a' },
+      { id: 'bot_1', name: 'Bot1', animal: 'duck', isBot: true, color: '#8ac926' },
+      { id: 'bot_2', name: 'Bot2', animal: 'panda', isBot: true, color: '#1982c4' },
+    ],
+  });
+  const coopInit = coopSim.getSnapshot();
+  assert.equal(coopInit.fighters.find((f) => f.id === 'bot_1')?.team, 'blue', 'Unassigned bot must balance onto blue against 2 red co-op players');
+  assert.equal(coopInit.fighters.find((f) => f.id === 'bot_2')?.team, 'blue', 'Second unassigned bot must also balance onto blue');
+  const p1Start = coopInit.fighters.find((f) => f.id === 'local-1')!;
+  const p2Start = coopInit.fighters.find((f) => f.id === 'local-2')!;
+  for (let i = 0; i < 45; i++) {
+    coopSim.setInput('local-1', makeInput({ moveX: 0, moveZ: 1, sprint: true }));
+    coopSim.setInput('local-2', makeInput({ moveX: 0, moveZ: -1, sprint: true }));
+    coopSim.step(PHYSICS.FIXED_DT);
+  }
+  const coopEnd = coopSim.getSnapshot();
+  const p1End = coopEnd.fighters.find((f) => f.id === 'local-1')!;
+  const p2End = coopEnd.fighters.find((f) => f.id === 'local-2')!;
+  assert.ok(p1End.z > p1Start.z + 1.0, 'local-1 must steer independently in localCoop');
+  assert.ok(p2End.z < p2Start.z - 1.0, 'local-2 must steer independently in localCoop');
+  coopSim.dispose();
+
+  console.log(
+    '   ✓ Wave 3B (customRules, dojo + dummies + spawnDojoWeapon, localCoop, telemetry & cosmetics) verified.',
+  );
+}
+
 class WsTestClient {
   readonly ws: WebSocket;
   readonly messages: ServerMessage[] = [];
@@ -1884,10 +2199,12 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
       loadout: { head: 'crown', eyes: 'sunglasses', back: 'angel_wings' },
     });
     client1.send({ type: 'select_skin', skin: 'golden' });
+    client1.send({ type: 'select_cosmetics', trail: 'flame', title: 'hotpot_god' });
     client1.send({ type: 'select_team', team: 'red' });
     client2.send({ type: 'select_animal', animal: 'duck' });
     client2.send({ type: 'select_accessory', accessory: 'cape' });
     client2.send({ type: 'select_skin', skin: 'sakura' });
+    client2.send({ type: 'select_cosmetics', trail: 'snow', title: 'ice_storm' });
     client2.send({ type: 'select_team', team: 'blue' });
     client2.send({ type: 'toggle_ready' });
     client1.send({ type: 'lobby_chat', stickerId: 'soccer' });
@@ -1949,10 +2266,31 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
       'Player 1 skin should carry into match snapshot'
     );
     assert.equal(
+      firstSnapMsg1.snapshot.fighters.find((f) => f.id === client1.playerId)?.trail,
+      'flame',
+      'Player 1 trail should carry into match snapshot via select_cosmetics'
+    );
+    assert.equal(
+      firstSnapMsg1.snapshot.fighters.find((f) => f.id === client1.playerId)?.title,
+      'hotpot_god',
+      'Player 1 title should carry into match snapshot via select_cosmetics'
+    );
+    assert.equal(
       firstSnapMsg1.snapshot.fighters.find((f) => f.id === client2.playerId)?.accessory,
       'cape',
       'Player 2 accessory should carry into match snapshot'
     );
+
+    // Check GET /api/rooms exposes live room metadata
+    const roomsRes = await fetch('http://127.0.0.1:3456/api/rooms');
+    assert.equal(roomsRes.status, 200, 'Expected GET /api/rooms HTTP 200');
+    const roomsBody = (await roomsRes.json()) as { rooms: PublicRoomInfo[] };
+    const listed = roomsBody.rooms.find((r) => r.roomCode === roomCode);
+    assert.ok(listed, `Expected GET /api/rooms to list active room ${roomCode}`);
+    assert.equal(listed.playerCount, 2);
+    assert.equal(listed.maxFighters, 6);
+    assert.equal(listed.spectatorCount, 0);
+    assert.equal(listed.phase, 'playing');
     assert.equal(
       firstSnapMsg1.snapshot.fighters.find((f) => f.id === client2.playerId)?.skin,
       'sakura',
@@ -2153,6 +2491,230 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
       p2pHost.close();
       p2pGuest.close();
     }
+
+    // 6) Verify 7-player Spectator Queue (>6 cap), fair rotation on play_again, sessionLeaderboard, onFireStreak & WS dojo_spawn_weapon
+    const qClients: WsTestClient[] = [];
+    for (let i = 0; i < 7; i++) {
+      const qc = new WsTestClient('ws://127.0.0.1:3456/ws');
+      await qc.open();
+      qClients.push(qc);
+    }
+    try {
+      const qHost = qClients[0];
+      qHost.send({
+        type: 'create_room',
+        name: 'QHost',
+        animal: 'corgi',
+        trail: 'starlight',
+        title: 'blackhole_king',
+      });
+      const qJoined0 = await qHost.waitFor((m) => m.type === 'room_joined');
+      assert.equal(qJoined0.type, 'room_joined');
+      const qCode = qJoined0.roomCode;
+
+      for (let i = 1; i < 7; i++) {
+        qClients[i].send({
+          type: 'join_room',
+          roomCode: qCode,
+          name: `QPlayer${i + 1}`,
+          animal: ANIMAL_IDS[i % ANIMAL_IDS.length],
+        });
+        await qClients[i].waitFor((m) => m.type === 'room_joined');
+      }
+
+      const fullLobbyMsg = await qHost.waitFor(
+        (m) => m.type === 'lobby_state' && m.lobby.players.length === 7,
+      );
+      assert.equal(fullLobbyMsg.type, 'lobby_state');
+      assert.equal(fullLobbyMsg.lobby.maxRoomPlayers, 10, 'LobbyState must report maxRoomPlayers = 10');
+      assert.equal(fullLobbyMsg.lobby.maxFighters, 6, 'LobbyState must report maxFighters = 6');
+      assert.equal(
+        fullLobbyMsg.lobby.players.filter((p) => !p.isSpectatorQueue).length,
+        6,
+        'First 6 players must be active fighters',
+      );
+      const q7Id = qClients[6].playerId!;
+      assert.equal(
+        fullLobbyMsg.lobby.players.find((p) => p.id === q7Id)?.isSpectatorQueue,
+        true,
+        '7th player must enter with isSpectatorQueue: true',
+      );
+
+      const rooms7Res = await fetch('http://127.0.0.1:3456/api/rooms');
+      assert.equal(rooms7Res.status, 200);
+      const rooms7Json = (await rooms7Res.json()) as { rooms: PublicRoomInfo[] };
+      const listedQ = rooms7Json.rooms.find((r) => r.roomCode === qCode);
+      assert.ok(listedQ, 'GET /api/rooms must include 7-player room');
+      assert.equal(listedQ.playerCount, 7);
+      assert.equal(listedQ.spectatorCount, 1);
+
+      qHost.send({
+        type: 'update_settings',
+        settings: {
+          map: 'iceberg',
+          botCount: 0,
+          targetScore: 1,
+          gameMode: 'brawl',
+          customRules: {
+            oneHitKo: true,
+            knockbackMult: 2,
+            gravityPreset: 'normal',
+            weaponRate: 'off',
+            enablePoisonFog: false,
+            enableChaos: false,
+            enableColdSwim: false,
+          },
+        },
+      });
+      await qHost.waitFor(
+        (m) =>
+          m.type === 'lobby_state' &&
+          m.lobby.settings.map === 'iceberg' &&
+          m.lobby.settings.customRules?.oneHitKo === true &&
+          m.lobby.settings.customRules?.enableColdSwim === false,
+      );
+
+      qHost.send({ type: 'start_game', mode: 'server' });
+      const m1Start = await qHost.waitFor((m) => m.type === 'game_snapshot' && m.snapshot.map === 'iceberg');
+      assert.equal(m1Start.type, 'game_snapshot');
+      assert.equal(m1Start.snapshot.fighters.length, 6, 'Match fighters must remain capped at 6');
+      assert.ok(
+        !m1Start.snapshot.fighters.some((f) => f.id === q7Id),
+        'Queued spectator q7 must not spawn in fighters',
+      );
+
+      // Queued spectator q7 throws a mini_bomb live during Match 1
+      qClients[6].send({
+        type: 'input',
+        input: makeInput({ punch: true, spectatorItem: 'mini_bomb', seq: 1 }),
+      });
+      const specThrowSnap = await qHost.waitFor(
+        (m) =>
+          m.type === 'game_snapshot' &&
+          Boolean(m.snapshot.projectiles?.some((p) => p.kind === 'mini_bomb' && p.ownerId === q7Id)),
+      );
+      assert.equal(specThrowSnap.type, 'game_snapshot');
+
+      // Eliminate players 2..6 quickly by walking radially outward off iceberg with enableColdSwim: false
+      const m1OutVecs = new Map<string, { mx: number; mz: number }>();
+      for (const f of m1Start.snapshot.fighters) {
+        const d = Math.hypot(f.x, f.z) || 1;
+        m1OutVecs.set(f.id, { mx: f.x / d, mz: f.z / d });
+      }
+      for (let tick = 0; tick < 180; tick++) {
+        for (let idx = 1; idx < 6; idx++) {
+          const qc = qClients[idx];
+          const vec = (qc.playerId ? m1OutVecs.get(qc.playerId) : null) ?? { mx: 0, mz: 1 };
+          qc.send({
+            type: 'input',
+            input: makeInput({ moveX: vec.mx, moveZ: vec.mz, sprint: true, seq: tick + 1 }),
+          });
+        }
+        const m1End = qHost.messages.find(
+          (m) => m.type === 'game_snapshot' && m.snapshot.phase === 'match_end',
+        );
+        if (m1End) break;
+        await delay(50);
+      }
+      const m1EndMsg = await qHost.waitFor(
+        (m) => m.type === 'game_snapshot' && m.snapshot.phase === 'match_end',
+        10000,
+      );
+      assert.equal(m1EndMsg.type, 'game_snapshot');
+      assert.equal(m1EndMsg.snapshot.winnerId, qHost.playerId, 'Host should win Match 1');
+      const lb1 = m1EndMsg.snapshot.sessionLeaderboard?.find((e) => e.playerId === qHost.playerId);
+      assert.ok(lb1 && lb1.wins === 1 && lb1.winStreak === 1, 'sessionLeaderboard must record Match 1 win');
+
+      // play_again -> queued q7 rotates FAIRLY into active fighters, while Match 2 runs for Host winStreak = 2
+      const prePlayAgainIdx = qHost.messages.length;
+      qHost.send({ type: 'play_again' });
+      await qHost.waitFor(
+        (m) =>
+          m.type === 'lobby_state' &&
+          m.lobby.players.find((p) => p.id === q7Id)?.isSpectatorQueue === false,
+      );
+      const m2Start = await qHost.waitFor(
+        (m) =>
+          qHost.messages.indexOf(m) >= prePlayAgainIdx &&
+          m.type === 'game_snapshot' &&
+          m.snapshot.phase === 'playing' &&
+          m.snapshot.fighters.some((f) => f.id === q7Id),
+      );
+      assert.equal(m2Start.type, 'game_snapshot');
+      assert.equal(m2Start.snapshot.fighters.length, 6);
+
+      // Eliminate all active non-host fighters in Match 2 so Host hits winStreak === 2 -> onFireStreak === true
+      const activeNonHostIds = new Set(
+        m2Start.snapshot.fighters.filter((f) => f.id !== qHost.playerId).map((f) => f.id),
+      );
+      const m2OutVecs = new Map<string, { mx: number; mz: number }>();
+      for (const f of m2Start.snapshot.fighters) {
+        const d = Math.hypot(f.x, f.z) || 1;
+        m2OutVecs.set(f.id, { mx: f.x / d, mz: f.z / d });
+      }
+      const m2StartIdx = qHost.messages.length;
+      for (let tick = 0; tick < 180; tick++) {
+        for (const qc of qClients.slice(1)) {
+          if (qc.playerId && activeNonHostIds.has(qc.playerId)) {
+            const vec = m2OutVecs.get(qc.playerId) ?? { mx: 0, mz: 1 };
+            qc.send({
+              type: 'input',
+              input: makeInput({ moveX: vec.mx, moveZ: vec.mz, sprint: true, seq: 300 + tick }),
+            });
+          }
+        }
+        const m2End = qHost.messages.slice(m2StartIdx).find(
+          (m) => m.type === 'game_snapshot' && m.snapshot.phase === 'match_end',
+        );
+        if (m2End) break;
+        await delay(50);
+      }
+      const m2EndMsg = await qHost.waitFor(
+        (m) =>
+          qHost.messages.indexOf(m) >= m2StartIdx &&
+          m.type === 'game_snapshot' &&
+          m.snapshot.phase === 'match_end',
+        10000,
+      );
+      assert.equal(m2EndMsg.type, 'game_snapshot');
+      const lb2 = m2EndMsg.snapshot.sessionLeaderboard?.find((e) => e.playerId === qHost.playerId);
+      assert.ok(lb2 && lb2.wins === 2 && lb2.winStreak === 2, 'sessionLeaderboard must track winStreak === 2');
+      assert.equal(
+        m2EndMsg.snapshot.fighters.find((f) => f.id === qHost.playerId)?.onFireStreak,
+        true,
+        'Fighter with winStreak >= 2 must have onFireStreak: true',
+      );
+
+      // Standalone solo Dojo WS check -> start_game with 1 human + dojo_spawn_weapon
+      const dojoClient = new WsTestClient('ws://127.0.0.1:3456/ws');
+      await dojoClient.open();
+      try {
+        dojoClient.send({ type: 'create_room', name: 'DojoWS', animal: 'panda' });
+        await dojoClient.waitFor((m) => m.type === 'room_joined');
+        dojoClient.send({
+          type: 'update_settings',
+          settings: { map: 'stadium', gameMode: 'dojo', botCount: 0 },
+        });
+        await dojoClient.waitFor((m) => m.type === 'lobby_state' && m.lobby.settings.gameMode === 'dojo');
+        dojoClient.send({ type: 'start_game', mode: 'server' });
+        const dojoStart = await dojoClient.waitFor((m) => m.type === 'game_snapshot' && m.snapshot.gameMode === 'dojo');
+        assert.equal(dojoStart.type, 'game_snapshot');
+        assert.equal(dojoStart.snapshot.fighters.filter((f) => f.isDummy).length, 2);
+        dojoClient.send({ type: 'dojo_spawn_weapon', weapon: 'shovel' });
+        const dojoWpnSnap = await dojoClient.waitFor(
+          (m) => m.type === 'game_snapshot' && m.snapshot.weapons.some((w) => w.type === 'shovel'),
+        );
+        assert.equal(dojoWpnSnap.type, 'game_snapshot');
+      } finally {
+        dojoClient.close();
+      }
+
+      console.log(
+        '   ✓ WS 7-player Spectator Queue, fair rotation, spectator bomb, sessionLeaderboard, onFireStreak, GET /api/rooms & dojo_spawn_weapon verified.',
+      );
+    } finally {
+      for (const qc of qClients) qc.close();
+    }
   } catch (err) {
     console.error('Server stdout:', stdout);
     console.error('Server stderr:', stderr);
@@ -2176,6 +2738,7 @@ async function main(): Promise<void> {
   verifyNewModesAndMechanics();
   verifyWave1BProCombatPropsCratesCup();
   verifyWave2BFidelity();
+  verifyWave3BFeatures();
   await verifyMultiplayerServerE2E();
   console.log('\nALL AUTOMATED VERIFICATION CHECKS PASSED!');
 }

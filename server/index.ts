@@ -18,6 +18,7 @@ const MIME_TYPES: Record<string, string> = {
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json',
   '.ico': 'image/x-icon',
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
@@ -145,6 +146,16 @@ const server = http.createServer((req, res) => {
       'Cache-Control': 'no-store',
     });
     res.end(JSON.stringify(info));
+    return;
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/rooms') {
+    const rooms = roomManager.getPublicRooms();
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+    });
+    res.end(JSON.stringify({ rooms }));
     return;
   }
 

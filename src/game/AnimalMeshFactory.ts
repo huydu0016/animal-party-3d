@@ -5,6 +5,7 @@ import {
   DEFAULT_LOADOUT,
   loadoutPrimaryAccessory,
   normalizeLoadout,
+  TITLES,
 } from '../../shared/constants';
 import type {
   AccessoryId,
@@ -13,6 +14,7 @@ import type {
   FighterSnapshot,
   SkinId,
   TeamId,
+  TitleId,
   WeaponType,
 } from '../../shared/types';
 import type { CustomModelLoader } from './CustomModelLoader';
@@ -39,6 +41,7 @@ export interface SkinMaterialBackup {
   sheenRoughness: number;
   clearcoat: number;
   clearcoatRoughness: number;
+  normalScaleVal: number;
   origLum: number;
 }
 
@@ -68,12 +71,17 @@ export interface AnimalRig {
   activeWeapon: WeaponType | null;
   awakeEyes: THREE.Group;
   koEyes: THREE.Group;
+  happyEyes: THREE.Group;
+  shockMouth: THREE.Group;
+  blushDecalMat: THREE.MeshBasicMaterial;
+  baseBlushOpacity: number;
   leftEyelid: THREE.Mesh;
   rightEyelid: THREE.Mesh;
   leftBrow: THREE.Object3D;
   rightBrow: THREE.Object3D;
   dizzyRing: THREE.Group;
   powerAura: THREE.Group;
+  streakFlameGroup: THREE.Group;
   crownMesh: THREE.Group;
   frozenCube: THREE.Group;
   shockRing: THREE.Group;
@@ -201,6 +209,7 @@ interface PlushTextureSet {
   albedoMap: THREE.CanvasTexture;
   bumpMap: THREE.CanvasTexture;
   roughnessMap: THREE.CanvasTexture;
+  microFurNormalMap: THREE.CanvasTexture;
 }
 
 interface KnitTextureSet {
@@ -393,7 +402,79 @@ function getPlushTextures(): PlushTextureSet {
   roughnessMap.wrapT = THREE.RepeatWrapping;
   roughnessMap.repeat.set(3.4, 3.4);
 
-  cachedPlushTextures = { albedoMap, bumpMap, roughnessMap };
+  // Procedural 512x512 tangent-space micro-fur normal map (fine woven plush tuft fibers, cached once!)
+  const normalCanvas = document.createElement('canvas');
+  normalCanvas.width = size;
+  normalCanvas.height = size;
+  const nCtx = normalCanvas.getContext('2d')!;
+  const mask = size - 1;
+  const heightField = new Float32Array(size * size);
+
+  // 1. Soft woven fabric under-weave pores
+  for (let i = 0; i < 2200; i++) {
+    const cx = Math.floor(rand() * size);
+    const cy = Math.floor(rand() * size);
+    const amp = (rand() - 0.35) * 0.42;
+    for (let dy = -1; dy <= 1; dy++) {
+      const yy = ((cy + dy) & mask) * size;
+      for (let dx = -1; dx <= 1; dx++) {
+        const w = dx === 0 && dy === 0 ? 1.0 : 0.45;
+        heightField[yy + ((cx + dx) & mask)] += amp * w;
+      }
+    }
+  }
+
+  // 2. Fine directional plush micro-fur tuft fibers
+  for (let i = 0; i < 12000; i++) {
+    const x0 = rand() * size;
+    const y0 = rand() * size;
+    const steps = 4 + Math.floor(rand() * 4);
+    const swirl = Math.sin((x0 / size) * Math.PI * 2) * 0.24;
+    const angle = Math.PI * 0.5 + swirl + (rand() - 0.5) * 0.65;
+    const ux = Math.cos(angle);
+    const uy = Math.sin(angle);
+    const ridge = 0.28 + rand() * 0.36;
+    for (let s = 0; s < steps; s++) {
+      const taper = Math.sin(((s + 0.5) / steps) * Math.PI);
+      const px = Math.floor(x0 + ux * s) & mask;
+      const py = Math.floor(y0 + uy * s) & mask;
+      heightField[py * size + px] += ridge * taper;
+      // Soft side falloff so tangent normals stay velvety & smooth
+      heightField[py * size + ((px + 1) & mask)] += ridge * taper * 0.35;
+    }
+  }
+
+  const normalImg = nCtx.createImageData(size, size);
+  const nData = normalImg.data;
+  const strength = 1.65;
+  for (let y = 0; y < size; y++) {
+    const yRow = y * size;
+    const yUp = ((y - 1) & mask) * size;
+    const yDn = ((y + 1) & mask) * size;
+    for (let x = 0; x < size; x++) {
+      const hL = heightField[yRow + ((x - 1) & mask)];
+      const hR = heightField[yRow + ((x + 1) & mask)];
+      const hU = heightField[yUp + x];
+      const hD = heightField[yDn + x];
+      const nx = (hL - hR) * strength;
+      const ny = (hD - hU) * strength;
+      const invLen = 1 / Math.hypot(nx, ny, 1);
+      const idx = (yRow + x) * 4;
+      nData[idx] = Math.round((nx * invLen * 0.5 + 0.5) * 255);
+      nData[idx + 1] = Math.round((ny * invLen * 0.5 + 0.5) * 255);
+      nData[idx + 2] = Math.round((invLen * 0.5 + 0.5) * 255);
+      nData[idx + 3] = 255;
+    }
+  }
+  nCtx.putImageData(normalImg, 0, 0);
+
+  const microFurNormalMap = new THREE.CanvasTexture(normalCanvas);
+  microFurNormalMap.colorSpace = THREE.NoColorSpace;
+  microFurNormalMap.wrapS = THREE.RepeatWrapping;
+  microFurNormalMap.wrapT = THREE.RepeatWrapping;
+  microFurNormalMap.repeat.set(3.6, 3.6);
+
+  cachedPlushTextures = { albedoMap, bumpMap, roughnessMap, microFurNormalMap };
   return cachedPlushTextures;
 }
 
@@ -469,20 +550,20 @@ function plushMat(
   roughness = 0.89,
   vertexColors = false
 ): THREE.MeshPhysicalMaterial {
-  const { albedoMap, bumpMap, roughnessMap } = getPlushTextures();
+  const { albedoMap, roughnessMap, microFurNormalMap } = getPlushTextures();
   const base = new THREE.Color(color);
   const sheenColor = base.clone().lerp(new THREE.Color(0xfff4e2), 0.68);
 
   return new THREE.MeshPhysicalMaterial({
     color: base,
     map: albedoMap,
+    normalMap: microFurNormalMap,
+    normalScale: new THREE.Vector2(0.18, 0.18),
     roughness,
     metalness: 0,
-    sheen: 1.0,
+    sheen: 0.9,
     sheenRoughness: 0.42,
     sheenColor,
-    bumpMap,
-    bumpScale: 0.022,
     roughnessMap,
     vertexColors,
   });
@@ -1342,10 +1423,11 @@ export class AnimalMeshFactory {
     headPivot.add(head);
 
     // Soft airbrushed radial-gradient rosy cheek blush decals hugging the sculpted cheeks
+    const baseBlushOpacity = animal === 'bunny' || animal === 'penguin' ? 0.94 : 0.88;
     const blushDecalMat = new THREE.MeshBasicMaterial({
       map: getBlushTexture(),
       transparent: true,
-      opacity: animal === 'bunny' || animal === 'penguin' ? 0.94 : 0.88,
+      opacity: baseBlushOpacity,
       depthWrite: false,
     });
     for (const side of [-1, 1]) {
@@ -1397,12 +1479,19 @@ export class AnimalMeshFactory {
         : animal === 'cat'
         ? '#c86d3b'
         : shadedPrimaryBrow;
-    const { awakeEyes, koEyes, leftEyelid, rightEyelid, leftBrow, rightBrow } = this.addPlushEyes(
-      headPivot,
-      animal,
-      headMat,
-      plushMat(browColor)
-    );
+    const {
+      awakeEyes,
+      koEyes,
+      happyEyes,
+      leftEyelid,
+      rightEyelid,
+      leftBrow,
+      rightBrow,
+    } = this.addPlushEyes(headPivot, animal, headMat, plushMat(browColor));
+
+    const shockMouth = this.buildShockMouth(animal);
+    shockMouth.visible = false;
+    headPivot.add(shockMouth);
 
     // Plush arms, chubby paws & weapon mount
     const armMat = animal === 'panda' ? secondary : primary;
@@ -1482,6 +1571,11 @@ export class AnimalMeshFactory {
     powerAura.visible = false;
     root.add(powerAura);
 
+    const streakFlameGroup = this.buildStreakFlameAura();
+    streakFlameGroup.position.set(0, 0.05, 0);
+    streakFlameGroup.visible = false;
+    root.add(streakFlameGroup);
+
     const frozenCube = this.buildFrozenCube();
     frozenCube.visible = false;
     bodyPivot.add(frozenCube);
@@ -1553,8 +1647,8 @@ export class AnimalMeshFactory {
     bodyPivot.add(customModelContainer);
 
     const nameCanvas = document.createElement('canvas');
-    nameCanvas.width = 256;
-    nameCanvas.height = 84;
+    nameCanvas.width = 288;
+    nameCanvas.height = 112;
     const nameCtx = nameCanvas.getContext('2d')!;
     const nameTexture = new THREE.CanvasTexture(nameCanvas);
     nameTexture.colorSpace = THREE.SRGBColorSpace;
@@ -1565,8 +1659,8 @@ export class AnimalMeshFactory {
       depthWrite: false,
     });
     const nameSprite = new THREE.Sprite(spriteMat);
-    nameSprite.scale.set(1.85, 0.61, 1);
-    nameSprite.position.set(0, 1.28, 0);
+    nameSprite.scale.set(2.06, 0.8, 1);
+    nameSprite.position.set(0, 1.34, 0);
     nameSprite.renderOrder = 20;
     nameSprite.visible = showHud;
     root.add(nameSprite);
@@ -1616,12 +1710,17 @@ export class AnimalMeshFactory {
       activeWeapon: null,
       awakeEyes,
       koEyes,
+      happyEyes,
+      shockMouth,
+      blushDecalMat,
+      baseBlushOpacity,
       leftEyelid,
       rightEyelid,
       leftBrow,
       rightBrow,
       dizzyRing,
       powerAura,
+      streakFlameGroup,
       crownMesh,
       frozenCube,
       shockRing,
@@ -1962,6 +2061,7 @@ export class AnimalMeshFactory {
         }
       }
 
+      let furNormScale = nextSkin === 'golden' ? 0.15 : b.normalScaleVal;
       // Progressive cold-water hypothermia frosty cyan chill tint (0..1)
       if (chillT > 0) {
         mat.color.lerp(frostBodyColor, chillT * 0.68);
@@ -1969,6 +2069,10 @@ export class AnimalMeshFactory {
         mat.emissive.lerp(frostEmissiveColor, chillT * 0.75);
         mat.emissiveIntensity = Math.min(0.46, mat.emissiveIntensity + chillT * 0.22);
         mat.roughness = THREE.MathUtils.lerp(mat.roughness, 0.34, chillT * 0.55);
+        furNormScale = THREE.MathUtils.lerp(furNormScale, 0.12, chillT * 0.4);
+      }
+      if (mat.normalMap) {
+        mat.normalScale.set(furNormScale, furNormScale);
       }
     }
   }
@@ -1976,8 +2080,11 @@ export class AnimalMeshFactory {
   private collectSkinBackups(rig: AnimalRig): SkinMaterialBackup[] {
     const skipRoots = new Set<THREE.Object3D>([
       rig.koEyes,
+      rig.happyEyes,
+      rig.shockMouth,
       rig.weaponMount,
       rig.crownMesh,
+      rig.streakFlameGroup,
       rig.frozenCube,
       rig.shockRing,
       rig.guardBubbleMesh,
@@ -2015,6 +2122,7 @@ export class AnimalMeshFactory {
             sheenRoughness: m.sheenRoughness,
             clearcoat: m.clearcoat,
             clearcoatRoughness: m.clearcoatRoughness,
+            normalScaleVal: m.normalScale ? m.normalScale.x : 0.18,
             origLum,
           });
         }
@@ -2440,24 +2548,43 @@ export class AnimalMeshFactory {
     const stumbleVal = snapshot.stumbleTimer ?? 0;
 
     const shockEyeFlash = isShocked && Math.sin(time * 54) > 0.15;
-    rig.awakeEyes.visible = !isKo && !shockEyeFlash;
-    rig.koEyes.visible = isKo || shockEyeFlash;
+    const isFallingFast =
+      !snapshot.grounded &&
+      !isClimbing &&
+      (snapshot.vy < -7.5 || Math.hypot(snapshot.vx, snapshot.vy, snapshot.vz) > 12.5);
+    const isColdShiver = isSwimming && (snapshot.chillProgress ?? 0) > 0.2;
+    const isOShock =
+      !isColdShiver &&
+      (stumbleVal > 0 ||
+        isAnchored ||
+        isFallingFast ||
+        isLedgeGrab ||
+        isShocked ||
+        (snapshot.weaponType === 'bomb' && (options?.heldBombUrgency ?? 0) > 0.55));
+    const hasActiveEmote = Boolean(snapshot.emote && snapshot.emoteTimer > 0);
 
-    if (!isFrozen) {
+    if (isKo || shockEyeFlash) {
+      rig.koEyes.visible = true;
+      rig.awakeEyes.visible = false;
+      rig.happyEyes.visible = false;
+      rig.shockMouth.visible = false;
+      rig.blushDecalMat.opacity = rig.baseBlushOpacity;
+    } else if (!isFrozen) {
       this.updateFacialExpressions(
         rig,
         time,
         snapshot.action,
-        snapshot.emote,
-        snapshot.weaponType === 'bomb' ||
-          isShocked ||
-          isLedgeGrab ||
-          isSwimming ||
-          isAnchored ||
-          stumbleVal > 0,
+        hasActiveEmote ? snapshot.emote : null,
+        isOShock,
         rig.candyChompTimer > 0,
-        isExhausted
+        isExhausted,
+        isColdShiver
       );
+    } else {
+      rig.koEyes.visible = false;
+      rig.awakeEyes.visible = true;
+      rig.happyEyes.visible = false;
+      rig.shockMouth.visible = false;
     }
 
     // Bobbing 3D cyan sweat droplets around head when exhausted
@@ -3962,16 +4089,45 @@ export class AnimalMeshFactory {
       : Math.sin(time * 3.4) * 0.13;
     this.applyWingFlutter(rig, wingTarget, dt);
 
+    // Subtle golden-amber orbiting ember/flame halo when fighter.onFireStreak === true
+    const showStreakAura = Boolean(snapshot.onFireStreak) && snapshot.alive && !isFrozen;
+    rig.streakFlameGroup.visible = showStreakAura;
+    if (showStreakAura) {
+      rig.streakFlameGroup.rotation.y = time * 2.8;
+      const baseHalo = rig.streakFlameGroup.children[0] as THREE.Mesh | undefined;
+      if (baseHalo) {
+        const pulse = 0.96 + Math.sin(time * 8.5) * 0.06;
+        baseHalo.scale.set(pulse, pulse, 1);
+      }
+      for (let i = 1; i < rig.streakFlameGroup.children.length; i++) {
+        const ember = rig.streakFlameGroup.children[i];
+        const idx = i - 1;
+        const baseA = (idx / 6) * Math.PI * 2;
+        const rise = (time * 1.9 + idx * 0.17) % 1;
+        const rad = 0.5 - rise * 0.12 + Math.sin(time * 9 + idx) * 0.03;
+        ember.position.set(
+          Math.cos(baseA) * rad,
+          -0.24 + rise * 0.82,
+          Math.sin(baseA) * rad
+        );
+        const s = Math.sin(rise * Math.PI);
+        ember.scale.set(0.85 * s + 0.15, 1.2 * s + 0.2, 0.85 * s + 0.15);
+        ember.rotation.z = Math.sin(time * 12 + idx * 1.3) * 0.22;
+      }
+    }
+
     const showHud = options?.showHud ?? true;
     const invSqrtScale = 1 / Math.sqrt(Math.max(0.6, rig.curSizeScale));
+    const titleId: TitleId = snapshot.title ?? 'none';
+    const hasTitleBadge = Boolean(titleId !== 'none' && TITLES[titleId]?.badge);
     rig.nameSprite.visible = showHud && snapshot.alive;
     if (rig.nameSprite.visible) {
-      rig.nameSprite.scale.set(1.85 * invSqrtScale, 0.61 * invSqrtScale, 1);
+      rig.nameSprite.scale.set(2.06 * invSqrtScale, 0.8 * invSqrtScale, 1);
       const barRatio = isKo
         ? 1 - Math.max(0, Math.min(1, snapshot.koTimer / Math.max(0.1, snapshot.maxKoTimer)))
         : Math.max(0, Math.min(1, snapshot.stamina / Math.max(1, snapshot.maxStamina)));
       const quantized = Math.round(barRatio * 24);
-      const hudKey = `${snapshot.name}|${snapshot.color}|${rig.activeTeam ?? ''}|${isKo ? 1 : 0}|${isFrozen ? 1 : 0}|${quantized}`;
+      const hudKey = `${snapshot.name}|${snapshot.color}|${rig.activeTeam ?? ''}|${titleId}|${snapshot.onFireStreak ? 1 : 0}|${isKo ? 1 : 0}|${isFrozen ? 1 : 0}|${quantized}`;
       if (hudKey !== rig.lastHudKey) {
         rig.lastHudKey = hudKey;
         this.redrawHudSprite(
@@ -3982,7 +4138,9 @@ export class AnimalMeshFactory {
           snapshot.hp,
           isKo,
           rig.activeTeam,
-          isFrozen
+          isFrozen,
+          titleId,
+          Boolean(snapshot.onFireStreak)
         );
       }
     }
@@ -4003,7 +4161,8 @@ export class AnimalMeshFactory {
       rig.speechPop = dampVal(rig.speechPop, 1, 18, dt);
       const bob = Math.sin(time * 5.5) * 0.032;
       rig.speechSprite.visible = true;
-      rig.speechSprite.position.y = (rig.nameSprite.visible ? 1.72 : 1.36) + bob;
+      const baseSpeechY = rig.nameSprite.visible ? (hasTitleBadge ? 1.84 : 1.72) : 1.36;
+      rig.speechSprite.position.y = baseSpeechY + bob;
       rig.speechSprite.scale.set(
         2.22 * rig.speechPop * invSqrtScale,
         0.666 * rig.speechPop * invSqrtScale,
@@ -4019,6 +4178,7 @@ export class AnimalMeshFactory {
   public updateMenuPose(rig: AnimalRig, dt: number, time: number, celebrate: boolean): void {
     rig.dizzyRing.visible = false;
     rig.powerAura.visible = false;
+    rig.streakFlameGroup.visible = false;
     rig.crownMesh.visible = false;
     rig.frozenCube.visible = false;
     rig.shockRing.visible = false;
@@ -4031,7 +4191,6 @@ export class AnimalMeshFactory {
     rig.activeTeam = null;
     rig.nameSprite.visible = false;
     rig.speechSprite.visible = false;
-    rig.awakeEyes.visible = true;
     rig.koEyes.visible = false;
     rig.bodyPivot.visible = true;
     if (rig.appliedChillQuant !== 0) {
@@ -4162,6 +4321,7 @@ export class AnimalMeshFactory {
   public updatePodiumPose(rig: AnimalRig, dt: number, time: number, rank: number): void {
     rig.dizzyRing.visible = false;
     rig.powerAura.visible = false;
+    rig.streakFlameGroup.visible = false;
     rig.frozenCube.visible = false;
     rig.shockRing.visible = false;
     rig.guardBubbleMesh.visible = false;
@@ -4173,7 +4333,6 @@ export class AnimalMeshFactory {
     rig.activeTeam = null;
     rig.nameSprite.visible = false;
     rig.speechSprite.visible = false;
-    rig.awakeEyes.visible = true;
     rig.koEyes.visible = false;
     rig.bodyPivot.visible = true;
     rig.curSizeScale = 1;
@@ -4360,22 +4519,76 @@ export class AnimalMeshFactory {
     time: number,
     action: FighterSnapshot['action'],
     emote: FighterSnapshot['emote'],
-    panicking = false,
+    oShock = false,
     chompHappy = false,
-    exhausted = false
+    exhausted = false,
+    coldShiver = false
   ): void {
     const cycle = (time + rig.blinkOffset) % 3.1;
     let blinkClose = 0;
     if (cycle < 0.16) {
       blinkClose = Math.sin((cycle / 0.16) * Math.PI);
     }
-    const wearyHood = exhausted || action === 'exhausted' ? 0.38 : 0;
-    const effectiveBlink = Math.max(blinkClose, wearyHood);
+
+    const isHappySmile =
+      !oShock &&
+      !coldShiver &&
+      (chompHappy || action === 'celebrate' || emote === 'wave' || emote === 'dance');
+    const isSosShock = oShock || emote === 'help';
+    const isWeary = !isSosShock && !coldShiver && (exhausted || action === 'exhausted');
+    const isFierce =
+      !isSosShock &&
+      !coldShiver &&
+      !isWeary &&
+      !isHappySmile &&
+      (action === 'punch' ||
+        action === 'charge' ||
+        action === 'guard' ||
+        action === 'parry' ||
+        action === 'dragging' ||
+        action === 'headbutt' ||
+        action === 'dropkick' ||
+        action === 'grabbing' ||
+        emote === 'angry');
+
+    // Toggle between Happy Crescent Smile arcs vs Awake Pixar Acrylic Eyes
+    rig.koEyes.visible = false;
+    rig.happyEyes.visible = isHappySmile;
+    rig.awakeEyes.visible = !isHappySmile;
+
+    // Eye socket scale: wide-eyed pop on O-Shock, tense chatter squint on Freeze Shiver
+    for (const sock of rig.awakeEyes.children) {
+      if (isSosShock) {
+        sock.scale.set(1.15, 1.18, 1.06);
+      } else if (coldShiver) {
+        const sq = Math.sin(time * 48) * 0.04;
+        sock.scale.set(1.04, 0.88 + sq, 1.0);
+      } else {
+        sock.scale.set(1, 1, 1);
+      }
+    }
+
+    // Eyelid aperture across all 5 expressions
     const openRot = (rig.leftEyelid.userData.openRotX as number | undefined) ?? -1.18;
-    const lidRot = THREE.MathUtils.lerp(openRot, 0.66, effectiveBlink);
+    let lidRot = THREE.MathUtils.lerp(openRot, 0.66, blinkClose);
+    let effectiveClose = blinkClose;
+    if (isSosShock) {
+      effectiveClose = 0;
+      lidRot = openRot - 0.16;
+    } else if (coldShiver) {
+      effectiveClose = Math.max(blinkClose, 0.34 + Math.sin(time * 48) * 0.08);
+      lidRot = THREE.MathUtils.lerp(openRot, 0.66, effectiveClose);
+    } else if (isWeary) {
+      effectiveClose = Math.max(blinkClose, 0.46);
+      lidRot = THREE.MathUtils.lerp(openRot, 0.66, effectiveClose);
+    } else if (isFierce) {
+      effectiveClose = Math.max(blinkClose, 0.22);
+      lidRot = THREE.MathUtils.lerp(openRot, 0.66, effectiveClose);
+    }
     rig.leftEyelid.rotation.x = lidRot;
     rig.rightEyelid.rotation.x = lidRot;
-    const showGlints = effectiveBlink < 0.62;
+
+    const showGlints = effectiveClose < 0.62;
     for (const lid of [rig.leftEyelid, rig.rightEyelid]) {
       const glints = lid.userData.glints as THREE.Object3D[] | undefined;
       if (glints) {
@@ -4383,40 +4596,56 @@ export class AnimalMeshFactory {
       }
     }
 
-    // Brow CapsuleGeometry base rotation is Math.PI / 2 (horizontal)
-    const isSos = panicking || emote === 'help';
-    const isWeary = exhausted || action === 'exhausted';
-    const fierce =
-      action === 'punch' ||
-      action === 'charge' ||
-      action === 'guard' ||
-      action === 'parry' ||
-      action === 'dragging' ||
-      action === 'headbutt' ||
-      action === 'dropkick' ||
-      action === 'grabbing' ||
-      emote === 'angry';
-    const happy = chompHappy || action === 'celebrate' || emote === 'wave' || emote === 'dance';
-    if (isSos) {
-      rig.leftBrow.rotation.z = Math.PI / 2 + 0.34;
-      rig.rightBrow.rotation.z = Math.PI / 2 - 0.34;
-      rig.leftBrow.position.y = rig.leftBrow.userData.baseY + 0.024;
-      rig.rightBrow.position.y = rig.rightBrow.userData.baseY + 0.024;
+    // Sculpted 3D O-mouth / chattering grimace / panting mouth
+    if (isSosShock) {
+      rig.shockMouth.visible = true;
+      const gasp = 0.96 + Math.sin(time * 22) * 0.1;
+      rig.shockMouth.scale.set(gasp, gasp * 1.1, 1);
+    } else if (coldShiver) {
+      rig.shockMouth.visible = true;
+      const chatter = Math.abs(Math.sin(time * 46));
+      rig.shockMouth.scale.set(1.24, 0.4 + chatter * 0.28, 1);
     } else if (isWeary) {
-      rig.leftBrow.rotation.z = Math.PI / 2 + 0.28;
-      rig.rightBrow.rotation.z = Math.PI / 2 - 0.28;
-      rig.leftBrow.position.y = rig.leftBrow.userData.baseY - 0.008;
-      rig.rightBrow.position.y = rig.rightBrow.userData.baseY - 0.008;
-    } else if (fierce) {
-      rig.leftBrow.rotation.z = Math.PI / 2 - 0.36;
-      rig.rightBrow.rotation.z = Math.PI / 2 + 0.36;
-      rig.leftBrow.position.y = rig.leftBrow.userData.baseY - 0.014;
-      rig.rightBrow.position.y = rig.rightBrow.userData.baseY - 0.014;
-    } else if (happy) {
-      rig.leftBrow.rotation.z = Math.PI / 2 + 0.18;
-      rig.rightBrow.rotation.z = Math.PI / 2 - 0.18;
-      rig.leftBrow.position.y = rig.leftBrow.userData.baseY + 0.018;
-      rig.rightBrow.position.y = rig.rightBrow.userData.baseY + 0.018;
+      rig.shockMouth.visible = true;
+      const pant = 0.62 + Math.max(0, Math.sin(time * 11)) * 0.24;
+      rig.shockMouth.scale.set(0.84, pant, 1);
+    } else {
+      rig.shockMouth.visible = false;
+      rig.shockMouth.scale.set(1, 1, 1);
+    }
+
+    // Rosy cheek blush boost during Happy Crescent Smile ('celebrate' / Podium!)
+    rig.blushDecalMat.opacity = isHappySmile
+      ? Math.min(1.0, rig.baseBlushOpacity + 0.12)
+      : rig.baseBlushOpacity;
+
+    // Brow CapsuleGeometry base rotation is Math.PI / 2 (horizontal)
+    if (isSosShock) {
+      rig.leftBrow.rotation.z = Math.PI / 2 + 0.36;
+      rig.rightBrow.rotation.z = Math.PI / 2 - 0.36;
+      rig.leftBrow.position.y = rig.leftBrow.userData.baseY + 0.026;
+      rig.rightBrow.position.y = rig.rightBrow.userData.baseY + 0.026;
+    } else if (coldShiver) {
+      const jitter = Math.sin(time * 48) * 0.05;
+      rig.leftBrow.rotation.z = Math.PI / 2 + 0.24 + jitter;
+      rig.rightBrow.rotation.z = Math.PI / 2 - 0.24 - jitter;
+      rig.leftBrow.position.y = rig.leftBrow.userData.baseY + 0.006;
+      rig.rightBrow.position.y = rig.rightBrow.userData.baseY + 0.006;
+    } else if (isWeary) {
+      rig.leftBrow.rotation.z = Math.PI / 2 + 0.3;
+      rig.rightBrow.rotation.z = Math.PI / 2 - 0.3;
+      rig.leftBrow.position.y = rig.leftBrow.userData.baseY - 0.01;
+      rig.rightBrow.position.y = rig.rightBrow.userData.baseY - 0.01;
+    } else if (isFierce) {
+      rig.leftBrow.rotation.z = Math.PI / 2 - 0.38;
+      rig.rightBrow.rotation.z = Math.PI / 2 + 0.38;
+      rig.leftBrow.position.y = rig.leftBrow.userData.baseY - 0.016;
+      rig.rightBrow.position.y = rig.rightBrow.userData.baseY - 0.016;
+    } else if (isHappySmile) {
+      rig.leftBrow.rotation.z = Math.PI / 2 + 0.2;
+      rig.rightBrow.rotation.z = Math.PI / 2 - 0.2;
+      rig.leftBrow.position.y = rig.leftBrow.userData.baseY + 0.02;
+      rig.rightBrow.position.y = rig.rightBrow.userData.baseY + 0.02;
     } else {
       rig.leftBrow.rotation.z = Math.PI / 2 + 0.08;
       rig.rightBrow.rotation.z = Math.PI / 2 - 0.08;
@@ -4478,6 +4707,7 @@ export class AnimalMeshFactory {
   ): {
     awakeEyes: THREE.Group;
     koEyes: THREE.Group;
+    happyEyes: THREE.Group;
     leftEyelid: THREE.Mesh;
     rightEyelid: THREE.Mesh;
     leftBrow: THREE.Object3D;
@@ -4485,9 +4715,12 @@ export class AnimalMeshFactory {
   } {
     const awakeEyes = new THREE.Group();
     const koEyes = new THREE.Group();
+    const happyEyes = new THREE.Group();
     koEyes.visible = false;
+    happyEyes.visible = false;
     headPivot.add(awakeEyes);
     headPivot.add(koEyes);
+    headPivot.add(happyEyes);
 
     const isReptile = animal === 'croc' || animal === 'dino';
     const irisHex = getSpeciesIrisColor(animal);
@@ -4671,16 +4904,139 @@ export class AnimalMeshFactory {
         xGroup.add(bar);
       }
       koEyes.add(xGroup);
+
+      // Smiling upward crescent arc (^ ^) for Happy Crescent Smile ('celebrate' / Podium)
+      const smileEyeGroup = new THREE.Group();
+      smileEyeGroup.position.copy(eyeCenter).addScaledVector(surfNorm, 0.044);
+      smileEyeGroup.rotation.y = eyeYaw;
+      const arcSpan = Math.PI * 0.86;
+      const smileArc = new THREE.Mesh(
+        new THREE.TorusGeometry(0.052, 0.012, 8, 18, arcSpan),
+        lashMat
+      );
+      smileArc.rotation.z = (Math.PI - arcSpan) * 0.5;
+      smileEyeGroup.add(smileArc);
+      for (const endA of [(Math.PI - arcSpan) * 0.5, (Math.PI + arcSpan) * 0.5]) {
+        const cap = new THREE.Mesh(new THREE.SphereGeometry(0.012, 8, 6), lashMat);
+        cap.position.set(Math.cos(endA) * 0.052, Math.sin(endA) * 0.052, 0);
+        smileEyeGroup.add(cap);
+      }
+      happyEyes.add(smileEyeGroup);
     }
 
     return {
       awakeEyes,
       koEyes,
+      happyEyes,
       leftEyelid: eyelids[0],
       rightEyelid: eyelids[1],
       leftBrow: brows[0],
       rightBrow: brows[1],
     };
+  }
+
+  /**
+   * Builds a cute species-positioned 3D O-mouth for Wide-Eyed O-Shock, Shivering Freeze & Exhausted Panting.
+   */
+  private buildShockMouth(animal: AnimalId): THREE.Group {
+    const group = new THREE.Group();
+    let my = -0.126;
+    let mz = 0.422;
+    if (animal === 'fox') {
+      my = -0.122;
+      mz = 0.432;
+    } else if (animal === 'pig') {
+      my = -0.152;
+      mz = 0.388;
+    } else if (animal === 'duck') {
+      my = -0.092;
+      mz = 0.472;
+    } else if (animal === 'penguin') {
+      my = -0.104;
+      mz = 0.444;
+    } else if (animal === 'croc' || animal === 'dino') {
+      my = -0.106;
+      mz = 0.532;
+    }
+    group.position.set(0, my, mz);
+
+    const cavityMat = new THREE.MeshBasicMaterial({ color: 0x261520 });
+    const cavity = new THREE.Mesh(new THREE.SphereGeometry(0.033, 12, 10), cavityMat);
+    cavity.scale.set(0.88, 1.15, 0.36);
+    group.add(cavity);
+
+    const innerTongueMat = new THREE.MeshBasicMaterial({ color: 0xff6b95 });
+    const innerTongue = new THREE.Mesh(new THREE.SphereGeometry(0.018, 8, 8), innerTongueMat);
+    innerTongue.scale.set(0.86, 0.62, 0.34);
+    innerTongue.position.set(0, -0.013, 0.007);
+    group.add(innerTongue);
+
+    const lipMat = plushMat(0x322429, 0.86);
+    lipMat.userData.noSkin = true;
+    const lipRim = new THREE.Mesh(new THREE.TorusGeometry(0.033, 0.0068, 6, 16), lipMat);
+    lipRim.scale.set(0.88, 1.15, 0.55);
+    group.add(lipRim);
+
+    return group;
+  }
+
+  /**
+   * Builds a bloom-safe golden-amber orbiting flame/ember halo for 2+ Win Streak champions (onFireStreak).
+   */
+  private buildStreakFlameAura(): THREE.Group {
+    const group = new THREE.Group();
+
+    const baseRingMat = new THREE.MeshBasicMaterial({
+      color: 0xff9f1c,
+      transparent: true,
+      opacity: 0.52,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const baseRing = new THREE.Mesh(new THREE.RingGeometry(0.45, 0.57, 28), baseRingMat);
+    baseRing.rotation.x = -Math.PI / 2;
+    baseRing.position.y = -0.42;
+    baseRing.renderOrder = 4;
+    group.add(baseRing);
+
+    const flameGeo = new THREE.SphereGeometry(0.062, 10, 8);
+    const fPos = flameGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < fPos.count; i++) {
+      const vx = fPos.getX(i);
+      const vy = fPos.getY(i);
+      const vz = fPos.getZ(i);
+      const u = (vy / 0.062 + 1) * 0.5;
+      const taper = 1 - 0.72 * Math.pow(u, 1.3);
+      const curl = Math.pow(u, 2) * 0.016;
+      fPos.setXYZ(i, vx * taper + curl, vy * (u > 0.5 ? 1.55 : 1.0), vz * taper);
+    }
+    flameGeo.computeVertexNormals();
+
+    const orangeEmberMat = new THREE.MeshStandardMaterial({
+      color: 0xff7b1c,
+      emissive: 0xd9480f,
+      emissiveIntensity: 0.48,
+      roughness: 0.35,
+      transparent: true,
+      opacity: 0.84,
+      depthWrite: false,
+    });
+    const goldEmberMat = new THREE.MeshStandardMaterial({
+      color: 0xffd166,
+      emissive: 0xf48c06,
+      emissiveIntensity: 0.44,
+      roughness: 0.32,
+      transparent: true,
+      opacity: 0.86,
+      depthWrite: false,
+    });
+
+    for (let i = 0; i < 6; i++) {
+      const wisp = new THREE.Mesh(flameGeo, i % 2 === 0 ? orangeEmberMat : goldEmberMat);
+      wisp.renderOrder = 15;
+      group.add(wisp);
+    }
+    return group;
   }
 
   /**
@@ -7073,15 +7429,47 @@ export class AnimalMeshFactory {
     _hp: number,
     isKo: boolean,
     team?: TeamId | null,
-    isFrozen = false
+    isFrozen = false,
+    titleId: TitleId = 'none',
+    onFireStreak = false
   ): void {
     const ctx = rig.nameCtx;
     const w = rig.nameCanvas.width;
     const h = rig.nameCanvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    ctx.fillStyle = 'rgba(18, 22, 34, 0.74)';
-    this.roundRect(ctx, 18, 8, w - 36, 54, 22);
+    // Optional Prestige Title Badge pill floating cleanly above the player's nameplate
+    const titleMeta = titleId !== 'none' ? TITLES[titleId] : undefined;
+    if (titleMeta && titleMeta.badge) {
+      ctx.font = '800 15px Nunito, system-ui, sans-serif';
+      const badgeText = titleMeta.badge;
+      const badgeW = THREE.MathUtils.clamp(ctx.measureText(badgeText).width + 26, 120, w - 16);
+      const badgeX = (w - badgeW) * 0.5;
+      const badgeY = 4;
+      const badgeH = 25;
+
+      ctx.fillStyle = 'rgba(14, 18, 30, 0.86)';
+      this.roundRect(ctx, badgeX, badgeY, badgeW, badgeH, 12);
+      ctx.fill();
+
+      ctx.strokeStyle = titleMeta.color;
+      ctx.lineWidth = 2.2;
+      this.roundRect(ctx, badgeX, badgeY, badgeW, badgeH, 12);
+      ctx.stroke();
+
+      ctx.fillStyle = titleMeta.color;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(badgeText, w * 0.5, badgeY + badgeH * 0.5 + 0.5, badgeW - 14);
+    }
+
+    const pillX = 20;
+    const pillY = 36;
+    const pillW = w - 40;
+    const pillH = 56;
+
+    ctx.fillStyle = 'rgba(18, 22, 34, 0.76)';
+    this.roundRect(ctx, pillX, pillY, pillW, pillH, 22);
     ctx.fill();
 
     const teamHex = team === 'red' ? '#ff4757' : team === 'blue' ? '#2e86ff' : null;
@@ -7089,14 +7477,16 @@ export class AnimalMeshFactory {
       ? '#ffca3a'
       : isFrozen
       ? '#72efdd'
+      : onFireStreak
+      ? '#ff9f1c'
       : teamHex ?? 'rgba(255, 255, 255, 0.25)';
-    ctx.lineWidth = teamHex || isKo || isFrozen ? 3.5 : 3;
-    this.roundRect(ctx, 18, 8, w - 36, 54, 22);
+    ctx.lineWidth = teamHex || isKo || isFrozen || onFireStreak ? 3.5 : 3;
+    this.roundRect(ctx, pillX, pillY, pillW, pillH, 22);
     ctx.stroke();
 
     ctx.fillStyle = teamHex ?? color;
     ctx.beginPath();
-    ctx.arc(42, 29, 9, 0, Math.PI * 2);
+    ctx.arc(pillX + 24, pillY + 21, 9, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 2;
@@ -7106,12 +7496,13 @@ export class AnimalMeshFactory {
     ctx.fillStyle = isKo ? '#ffd166' : isFrozen ? '#aef7ff' : '#ffffff';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    const label = isKo ? `💫 ${name}` : isFrozen ? `❄️ ${name}` : name;
-    ctx.fillText(label, 59, 30, w - 88);
+    const prefix = isKo ? '💫 ' : isFrozen ? '❄️ ' : onFireStreak ? '🔥 ' : '';
+    const label = `${prefix}${name}`;
+    ctx.fillText(label, pillX + 41, pillY + 22, pillW - 64);
 
-    const barX = 34;
-    const barY = 47;
-    const barW = w - 68;
+    const barX = pillX + 16;
+    const barY = pillY + 39;
+    const barW = pillW - 32;
     const barH = 8;
     ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
     this.roundRect(ctx, barX, barY, barW, barH, 4);

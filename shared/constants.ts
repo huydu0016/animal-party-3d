@@ -2,6 +2,8 @@ import type {
   AccessoryId,
   AccessoryLoadout,
   AccessoryMetadata,
+  AchievementDef,
+  AchievementId,
   AnimalId,
   AnimalMetadata,
   BotDifficulty,
@@ -11,6 +13,7 @@ import type {
   CalloutBubble,
   ChaosMutatorId,
   ChaosMutatorMetadata,
+  CustomMatchRules,
   EmoteType,
   GameMode,
   GameModeMetadata,
@@ -23,6 +26,10 @@ import type {
   SoloMode,
   SoloModeMetadata,
   SpectatorItemMetadata,
+  TitleId,
+  TitleMetadata,
+  TrailId,
+  TrailMetadata,
   WeaponMetadata,
   WeaponType,
 } from './types';
@@ -267,6 +274,204 @@ export const SKINS: Record<SkinId, SkinMetadata> = {
     unlockRule: 'Thắng 10 trận',
     minWins: 10,
   },
+};
+
+export const TRAIL_IDS: TrailId[] = ['none', 'rainbow', 'flame', 'starlight', 'snow'];
+
+export const TRAILS: Record<TrailId, TrailMetadata> = {
+  none: {
+    id: 'none',
+    name: 'Mặc định',
+    emoji: '✨',
+    colors: ['#ffffff'],
+    description: 'Không hiệu ứng vệt chạy.',
+  },
+  rainbow: {
+    id: 'rainbow',
+    name: 'Cầu Vồng',
+    emoji: '🌈',
+    colors: ['#ff595e', '#ffca3a', '#8ac926', '#1982c4', '#9b5de5'],
+    description: 'Vệt sáng 7 sắc cầu vồng rực rỡ khi tăng tốc!',
+  },
+  flame: {
+    id: 'flame',
+    name: 'Lửa Rực',
+    emoji: '🔥',
+    colors: ['#ff4800', '#ff8800', '#ffd000'],
+    description: 'Tia lửa bùng cháy phía sau từng bước chân!',
+  },
+  starlight: {
+    id: 'starlight',
+    name: 'Ánh Sao',
+    emoji: '🌟',
+    colors: ['#ffe66d', '#70d6ff', '#ffffff'],
+    description: 'Bụi sao lấp lánh lung linh như dải ngân hà!',
+  },
+  snow: {
+    id: 'snow',
+    name: 'Tuyết Rơi',
+    emoji: '❄️',
+    colors: ['#caf0f8', '#90e0ef', '#ffffff'],
+    description: 'Bông tuyết băng giá bay lả tả sau lưng!',
+  },
+};
+
+export const TITLE_IDS: TitleId[] = [
+  'none',
+  'hotpot_god',
+  'blackhole_king',
+  'parry_master',
+  'nunchuck_clown',
+  'ice_storm',
+  'candy_boss',
+];
+
+export const TITLES: Record<TitleId, TitleMetadata> = {
+  none: {
+    id: 'none',
+    name: 'Không danh hiệu',
+    badge: '',
+    emoji: '🏷️',
+    color: '#cbd5e1',
+  },
+  hotpot_god: {
+    id: 'hotpot_god',
+    name: 'Chiến Thần Nồi Lẩu',
+    badge: '[Chiến Thần Nồi Lẩu]',
+    emoji: '🍲',
+    color: '#ff6b4a',
+  },
+  blackhole_king: {
+    id: 'blackhole_king',
+    name: 'Ông Hoàng Hố Đen',
+    badge: '[Ông Hoàng Hố Đen]',
+    emoji: '🕳️',
+    color: '#a855f7',
+  },
+  parry_master: {
+    id: 'parry_master',
+    name: 'Thánh Phản Đòn',
+    badge: '[Thánh Phản Đòn]',
+    emoji: '🛡️',
+    color: '#38bdf8',
+  },
+  nunchuck_clown: {
+    id: 'nunchuck_clown',
+    name: 'Vua Tự Hủy Côn',
+    badge: '[Vua Tự Hủy Côn]',
+    emoji: '🤪',
+    color: '#facc15',
+  },
+  ice_storm: {
+    id: 'ice_storm',
+    name: 'Cơn Lốc Băng Giá',
+    badge: '[Cơn Lốc Băng Giá]',
+    emoji: '❄️',
+    color: '#67e8f9',
+  },
+  candy_boss: {
+    id: 'candy_boss',
+    name: 'Trùm Kẹo Ngọt',
+    badge: '[Trùm Kẹo Ngọt]',
+    emoji: '🍬',
+    color: '#f472b6',
+  },
+};
+
+export const ACHIEVEMENT_IDS: AchievementId[] = [
+  'first_win',
+  'ko_10',
+  'no_weapon_win',
+  'shovel_3',
+  'blackhole_3',
+  'nunchuck_3',
+  'parry_5',
+  'candy_5',
+  'streak_3',
+  'play_10',
+];
+
+export const ACHIEVEMENTS: Record<AchievementId, AchievementDef> = {
+  first_win: {
+    id: 'first_win',
+    name: 'Chiến Thắng Đầu Tay',
+    emoji: '🏆',
+    description: 'Giành hạng nhất một trận đấu bất kỳ.',
+    rewardCoins: 25,
+  },
+  ko_10: {
+    id: 'ko_10',
+    name: 'Tay Đấm Thép',
+    emoji: '💥',
+    description: 'Hạ đo ván tổng cộng 10 đối thủ.',
+    rewardCoins: 40,
+  },
+  no_weapon_win: {
+    id: 'no_weapon_win',
+    name: 'Quyền Cước Thuần Túy',
+    emoji: '🥊',
+    description: 'Thắng một trận đấu mà không nhặt vũ khí nào.',
+    rewardCoins: 50,
+  },
+  shovel_3: {
+    id: 'shovel_3',
+    name: 'Thợ Xúc Chuyên Nghiệp',
+    emoji: '🪏',
+    description: 'Hất văng 3 đối thủ bằng Xẻng Sắt.',
+    rewardCoins: 40,
+  },
+  blackhole_3: {
+    id: 'blackhole_3',
+    name: 'Kẻ Sống Sót Hố Đen',
+    emoji: '🕳️',
+    description: 'Sống sót qua 3 đợt hút của Hố Đen.',
+    rewardCoins: 45,
+  },
+  nunchuck_3: {
+    id: 'nunchuck_3',
+    name: 'Nghệ Sĩ Tự Bonk',
+    emoji: '🤪',
+    description: 'Tự vả đầu bằng Côn Nhị Khúc 3 lần.',
+    rewardCoins: 45,
+  },
+  parry_5: {
+    id: 'parry_5',
+    name: 'Bậc Thầy Phản Đòn',
+    emoji: '🛡️',
+    description: 'Thực hiện Phản Đòn Hoàn Hảo 5 lần.',
+    rewardCoins: 50,
+  },
+  candy_5: {
+    id: 'candy_5',
+    name: 'Vua Vận Chuyển Kẹo',
+    emoji: '🍬',
+    description: 'Ghi 5 điểm khiêng kẹo trong Khiêng Kẹo Về Đội.',
+    rewardCoins: 40,
+  },
+  streak_3: {
+    id: 'streak_3',
+    name: 'Chuỗi Thắng Hủy Diệt',
+    emoji: '🔥',
+    description: 'Đạt chuỗi thắng 3 trận liên tiếp.',
+    rewardCoins: 60,
+  },
+  play_10: {
+    id: 'play_10',
+    name: 'Fan Cứng Đấu Trường',
+    emoji: '🎮',
+    description: 'Hoàn thành tổng cộng 10 trận đấu.',
+    rewardCoins: 35,
+  },
+};
+
+export const DEFAULT_CUSTOM_RULES: CustomMatchRules = {
+  oneHitKo: false,
+  knockbackMult: 1,
+  gravityPreset: 'normal',
+  weaponRate: 'normal',
+  enablePoisonFog: true,
+  enableChaos: true,
+  enableColdSwim: true,
 };
 
 export const DEFAULT_LOADOUT: AccessoryLoadout = {
@@ -742,6 +947,7 @@ export const GAME_MODE_IDS: GameMode[] = [
   'party_cup',
   'candy_heist',
   'hockey',
+  'dojo',
 ];
 
 export const GAME_MODES: Record<GameMode, GameModeMetadata> = {
@@ -787,6 +993,12 @@ export const GAME_MODES: Record<GameMode, GameModeMetadata> = {
     emoji: '🏒',
     description: 'Trượt băng cực gắt, vả đĩa puck xuyên cầu môn đối phương!',
   },
+  dojo: {
+    id: 'dojo',
+    name: 'Phòng Tập Chiêu',
+    emoji: '🥋',
+    description: 'Thử mọi vũ khí, luyện Phản Đòn & Tụ Lực với bù nhìn tự hồi sinh!',
+  },
 };
 
 export const SOLO_MODE_IDS: SoloMode[] = [
@@ -799,6 +1011,7 @@ export const SOLO_MODE_IDS: SoloMode[] = [
   'party_cup',
   'candy_heist',
   'hockey',
+  'dojo',
 ];
 
 export const SOLO_MODES: Record<SoloMode, SoloModeMetadata> = {
@@ -855,6 +1068,12 @@ export const SOLO_MODES: Record<SoloMode, SoloModeMetadata> = {
     name: 'Khúc Côn Cầu',
     emoji: '🏒',
     description: 'Đẩy đĩa puck siêu trượt trên sân băng đối kháng!',
+  },
+  dojo: {
+    id: 'dojo',
+    name: 'Phòng Tập Chiêu',
+    emoji: '🥋',
+    description: 'Tập luyện tự do cùng bù nhìn & triệu hồi mọi vũ khí!',
   },
 };
 

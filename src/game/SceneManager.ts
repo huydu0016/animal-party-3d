@@ -3,7 +3,9 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { FXAAShader } from 'three/examples/jsm/shaders/FXAAShader.js';
 import { DEFAULT_LOADOUT, loadoutPrimaryAccessory, normalizeLoadout } from '../../shared/constants';
 import type {
   AccessoryId,
@@ -38,11 +40,93 @@ interface FighterInterp {
   pos: THREE.Vector3;
   facing: number;
   lastDustAt: number;
+  lastSkateAt: number;
+  lastRippleAt: number;
+  lastTrailAt: number;
 }
 
 interface PodiumEntry {
   rig: AnimalRig;
   rank: number;
+}
+
+function createCinemaShader() {
+  return {
+    uniforms: {
+      tDiffuse: { value: null },
+      uGradeTint: { value: new THREE.Vector3(1.0, 1.0, 1.0) },
+      uContrast: { value: 1.04 },
+      uSaturation: { value: 1.06 },
+      uVignette: { value: 0.2 },
+      uDofBlur: { value: 0.36 },
+      uSpeedLines: { value: 0.0 },
+      uTime: { value: 0.0 },
+      uResolution: { value: new THREE.Vector2(1280, 720) },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D tDiffuse;
+      uniform vec3 uGradeTint;
+      uniform float uContrast;
+      uniform float uSaturation;
+      uniform float uVignette;
+      uniform float uDofBlur;
+      uniform float uSpeedLines;
+      uniform float uTime;
+      uniform vec2 uResolution;
+      varying vec2 vUv;
+
+      void main() {
+        vec4 baseTex = texture2D(tDiffuse, vUv);
+        vec3 color = baseTex.rgb;
+
+        if (uDofBlur > 0.001) {
+          float edgeY = abs(vUv.y - 0.52);
+          float blurAmt = smoothstep(0.24, 0.5, edgeY) * uDofBlur;
+          if (blurAmt > 0.001) {
+            vec2 px = (vec2(1.6, 1.6) / max(uResolution, vec2(1.0))) * (1.0 + blurAmt * 1.8);
+            vec3 b = (
+              texture2D(tDiffuse, clamp(vUv + vec2(px.x, px.y), 0.0, 1.0)).rgb +
+              texture2D(tDiffuse, clamp(vUv + vec2(-px.x, px.y), 0.0, 1.0)).rgb +
+              texture2D(tDiffuse, clamp(vUv + vec2(px.x, -px.y), 0.0, 1.0)).rgb +
+              texture2D(tDiffuse, clamp(vUv + vec2(-px.x, -px.y), 0.0, 1.0)).rgb
+            ) * 0.25;
+            color = mix(color, b, blurAmt * 0.52);
+          }
+        }
+
+        color *= uGradeTint;
+        color = (color - 0.5) * uContrast + 0.5;
+        float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+        color = mix(vec3(luma), color, uSaturation);
+
+        vec2 d = vUv - vec2(0.5);
+        float rad = length(d);
+
+        if (uSpeedLines > 0.01) {
+          float ang = atan(d.y, d.x);
+          float tStep = floor(uTime * 18.0) * 1.73;
+          float rayA = abs(sin(ang * 28.0 + tStep));
+          float rayB = abs(sin(ang * 17.0 - uTime * 8.5));
+          float rayProd = max(0.0, rayA * rayB);
+          float raySq = rayProd * rayProd;
+          float rays = raySq * raySq * rayProd;
+          float edgeMask = smoothstep(0.32, 0.66, rad);
+          color = mix(color, vec3(0.96, 0.99, 1.0), clamp(rays * edgeMask * uSpeedLines * 0.42, 0.0, 0.42));
+        }
+
+        float vig = 1.0 - smoothstep(0.38, 0.86, rad) * uVignette;
+        color = clamp(color * vig, 0.0, 1.0);
+        gl_FragColor = vec4(color, baseTex.a);
+      }
+    `,
+  };
 }
 
 function shortestAngleDiff(from: number, to: number): number {
@@ -63,8 +147,16 @@ export class SceneManager {
   private renderPass: RenderPass | null = null;
   private bloomPass: UnrealBloomPass | null = null;
   private outputPass: OutputPass | null = null;
+  private cinemaPass: ShaderPass | null = null;
+  private fxaaPass: ShaderPass | null = null;
   private composerEnabled = true;
   private graphicsQuality: GraphicsQuality = 'high';
+  private readonly shadowCentroid = new THREE.Vector3();
+  private readonly sunBaseOffset = new THREE.Vector3(18, 28, 18);
+  private speedLinesTarget = 0;
+  private speedLinesCurrent = 0;
+  private isReplayMode = false;
+  private replayFocusPos: THREE.Vector3 | null = null;
 
   private readonly sunLight: THREE.DirectionalLight;
   private readonly hemiLight: THREE.HemisphereLight;
@@ -276,16 +368,17 @@ export class SceneManager {
     this.sunLight = new THREE.DirectionalLight(0xfff6e6, 2.1);
     this.sunLight.position.set(12, 22, 14);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(1024, 1024);
+    this.sunLight.shadow.mapSize.set(2048, 2048);
     this.sunLight.shadow.camera.near = 1;
-    this.sunLight.shadow.camera.far = 65;
-    this.sunLight.shadow.camera.left = -16;
-    this.sunLight.shadow.camera.right = 16;
-    this.sunLight.shadow.camera.top = 16;
-    this.sunLight.shadow.camera.bottom = -16;
+    this.sunLight.shadow.camera.far = 78;
+    this.sunLight.shadow.camera.left = -18;
+    this.sunLight.shadow.camera.right = 18;
+    this.sunLight.shadow.camera.top = 18;
+    this.sunLight.shadow.camera.bottom = -18;
     this.sunLight.shadow.bias = -0.0004;
     this.sunLight.shadow.normalBias = 0.025;
     this.scene.add(this.sunLight);
+    this.scene.add(this.sunLight.target);
 
     this.rimLight = new THREE.DirectionalLight(0xffe2c6, 1.16);
     this.rimLight.position.set(-10, 8.5, -11);
@@ -336,36 +429,64 @@ export class SceneManager {
       this.renderPass = new RenderPass(this.scene, this.camera);
       this.bloomPass = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.15, 0.25, 1.55);
       this.outputPass = new OutputPass();
+      this.cinemaPass = new ShaderPass(createCinemaShader());
+      this.cinemaPass.enabled = false;
+      this.fxaaPass = new ShaderPass(FXAAShader);
       this.composer.addPass(this.renderPass);
       this.composer.addPass(this.bloomPass);
       this.composer.addPass(this.outputPass);
+      this.composer.addPass(this.cinemaPass);
+      this.composer.addPass(this.fxaaPass);
     } catch {
       this.composer = null;
       this.composerEnabled = false;
     }
 
+    this.applyEnvironmentForKey('menu');
+    this.applyCinemaGrading('menu');
+    this.arenaRenderer.setLightingQuality(this.graphicsQuality);
     this.resize();
   }
 
   public setGraphicsQuality(quality: GraphicsQuality): void {
     this.graphicsQuality = quality;
-    if (quality === 'high') {
-      const cap = this.mode === 'match' ? 1.25 : 1.5;
+    const isHighOrUltra = quality !== 'smooth';
+    if (isHighOrUltra) {
+      const cap =
+        quality === 'ultra'
+          ? this.mode === 'match'
+            ? 1.5
+            : 1.75
+          : this.mode === 'match'
+          ? 1.25
+          : 1.5;
       this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap));
       this.renderer.shadowMap.enabled = true;
-      this.renderer.shadowMap.needsUpdate = true;
       this.sunLight.castShadow = true;
-      this.scene.environment = this.envMapTex;
+      if (this.sunLight.shadow.mapSize.x !== 2048) {
+        this.sunLight.shadow.mapSize.set(2048, 2048);
+        this.sunLight.shadow.map?.dispose();
+        this.sunLight.shadow.map = null;
+      }
+      this.renderer.shadowMap.needsUpdate = true;
+      this.applyEnvironmentForKey(this.mode === 'match' ? this.currentMap : this.mode);
     } else {
       this.renderer.setPixelRatio(1);
       this.renderer.shadowMap.enabled = false;
       this.sunLight.castShadow = false;
       this.scene.environment = null;
     }
-    this.weatherGroup.visible = quality === 'high';
+    if (this.cinemaPass) {
+      this.cinemaPass.enabled = quality === 'ultra';
+    }
+    if (this.fxaaPass) {
+      this.fxaaPass.enabled = isHighOrUltra;
+    }
+    this.weatherGroup.visible = isHighOrUltra;
+    this.arenaRenderer.setLightingQuality(quality);
     if (this.menuLanternLight) {
-      this.menuLanternLight.visible = quality === 'high';
-      this.menuLanternLight.intensity = quality === 'high' ? 1.15 : 0;
+      this.menuLanternLight.visible = isHighOrUltra;
+      this.menuLanternLight.intensity = isHighOrUltra ? 1.15 : 0;
     }
     this.resize();
   }
@@ -389,8 +510,9 @@ export class SceneManager {
     this.matchGroup.visible = false;
     this.podiumGroup.visible = false;
     this.renderer.domElement.style.cursor = 'grab';
-    if (this.graphicsQuality === 'high') {
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    if (this.graphicsQuality !== 'smooth') {
+      const cap = this.graphicsQuality === 'ultra' ? 1.75 : 1.5;
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap));
       this.resize();
     }
 
@@ -406,6 +528,9 @@ export class SceneManager {
     }
 
     this.applyLightingForMode('menu');
+    this.applyEnvironmentForKey('menu');
+    this.applyCinemaGrading('menu');
+    this.arenaRenderer.setLightingQuality(this.graphicsQuality);
     this.applySkyPalette(0x52c2ff, 0xe8f9ff, 0x9ce3ff, 38, 98);
 
     if (!this.menuTurntable) {
@@ -570,8 +695,9 @@ export class SceneManager {
     this.menuDragging = false;
     this.renderer.domElement.style.cursor = '';
 
-    if (this.graphicsQuality === 'high') {
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
+    if (this.graphicsQuality !== 'smooth') {
+      const cap = this.graphicsQuality === 'ultra' ? 1.5 : 1.25;
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap));
       this.resize();
     }
 
@@ -582,6 +708,9 @@ export class SceneManager {
 
     this.applyLightingForMode('match', map);
     this.arenaRenderer.loadMap(map);
+    this.applyEnvironmentForKey(map);
+    this.applyCinemaGrading(map);
+    this.arenaRenderer.setLightingQuality(this.graphicsQuality);
     if (map === 'iceberg') {
       this.applySkyPalette(0x2a69bd, 0xd9f4ff, 0xc4ebff, 52, 175);
     } else if (map === 'skywing') {
@@ -628,8 +757,9 @@ export class SceneManager {
     this.menuDragging = false;
     this.renderer.domElement.style.cursor = '';
 
-    if (this.graphicsQuality === 'high') {
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    if (this.graphicsQuality !== 'smooth') {
+      const cap = this.graphicsQuality === 'ultra' ? 1.75 : 1.5;
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap));
       this.resize();
     }
 
@@ -639,6 +769,9 @@ export class SceneManager {
     }
 
     this.applyLightingForMode('podium');
+    this.applyEnvironmentForKey('podium');
+    this.applyCinemaGrading('podium');
+    this.arenaRenderer.setLightingQuality(this.graphicsQuality);
     this.applySkyPalette(0x62b6ff, 0xfff1d6, 0xbce6ff, 38, 98);
     this.buildPodiumStage(snapshot);
     this.vfx.setConfettiActive(true, new THREE.Vector3(0, 6.4, 0));
@@ -702,6 +835,10 @@ export class SceneManager {
     const activeFighterIds = new Set<string>();
     const alivePoints: THREE.Vector3[] = [];
     let localPos: THREE.Vector3 | null = null;
+    let maxChargeRatio = 0;
+
+    this.isReplayMode = Boolean(snapshot.isReplay);
+    let replayFocusTarget: THREE.Vector3 | null = null;
 
     for (const f of snapshot.fighters) {
       activeFighterIds.add(f.id);
@@ -750,6 +887,7 @@ export class SceneManager {
       const canPredictLocal =
         isLocal &&
         Boolean(localInput) &&
+        !snapshot.isReplay &&
         f.alive &&
         f.action !== 'ko' &&
         f.action !== 'anchored' &&
@@ -770,6 +908,9 @@ export class SceneManager {
           pos: new THREE.Vector3(predX, predY, predZ),
           facing: f.facing,
           lastDustAt: 0,
+          lastSkateAt: 0,
+          lastRippleAt: 0,
+          lastTrailAt: 0,
         };
         this.fighterInterp.set(f.id, interp);
       } else if (!frozenByHitstop) {
@@ -1015,6 +1156,8 @@ export class SceneManager {
         }
       }
 
+      const horizSpeed = Math.hypot(rigSnapshot.vx, rigSnapshot.vz);
+
       if (
         !frozenByHitstop &&
         rigSnapshot.alive &&
@@ -1024,6 +1167,76 @@ export class SceneManager {
       ) {
         interp.lastDustAt = this.elapsedTime;
         this.vfx.spawnDust(interp.pos.x, interp.pos.y - 0.52, interp.pos.z);
+      }
+
+      if (
+        !frozenByHitstop &&
+        rigSnapshot.alive &&
+        rigSnapshot.grounded &&
+        (this.currentMap === 'iceberg' || this.currentMap === 'ice_rink') &&
+        horizSpeed > 1.8 &&
+        this.elapsedTime - interp.lastSkateAt > 0.095
+      ) {
+        const skateGroundY = this.arenaRenderer.getGroundYAt(
+          interp.pos.x,
+          interp.pos.z,
+          snapshot.hazard
+        );
+        if (skateGroundY !== null) {
+          interp.lastSkateAt = this.elapsedTime;
+          this.vfx.spawnSkateScratch(interp.pos.x, skateGroundY, interp.pos.z, interp.facing);
+        }
+      }
+
+      if (
+        !frozenByHitstop &&
+        rigSnapshot.alive &&
+        (rigSnapshot.swimming || rigSnapshot.action === 'swim') &&
+        this.elapsedTime - interp.lastRippleAt > 0.28
+      ) {
+        interp.lastRippleAt = this.elapsedTime;
+        const baseWaterY =
+          snapshot.hazard.map === 'submarine'
+            ? snapshot.hazard.waterLevel
+            : this.currentMap === 'iceberg'
+            ? -0.95
+            : -1.05;
+        const rippleY = Math.max(baseWaterY + 0.06, interp.pos.y - 0.16);
+        this.vfx.spawnWaterRipple(interp.pos.x, rippleY, interp.pos.z);
+      }
+
+      if (
+        !frozenByHitstop &&
+        rigSnapshot.alive &&
+        rigSnapshot.trail &&
+        rigSnapshot.trail !== 'none' &&
+        (horizSpeed > 1.4 ||
+          !rigSnapshot.grounded ||
+          rigSnapshot.action === 'run' ||
+          rigSnapshot.action === 'jump' ||
+          rigSnapshot.action === 'dodge') &&
+        this.elapsedTime - interp.lastTrailAt > 0.055
+      ) {
+        interp.lastTrailAt = this.elapsedTime;
+        this.vfx.emitTrailParticle(
+          rigSnapshot.trail,
+          interp.pos.x,
+          interp.pos.y - 0.28,
+          interp.pos.z,
+          this.elapsedTime
+        );
+      }
+
+      if (rigSnapshot.alive && (rigSnapshot.chargeRatio ?? 0) > maxChargeRatio) {
+        maxChargeRatio = rigSnapshot.chargeRatio ?? 0;
+      }
+
+      if (this.isReplayMode) {
+        if (snapshot.replayFocusId && f.id === snapshot.replayFocusId) {
+          replayFocusTarget = interp.pos;
+        } else if (!replayFocusTarget && f.alive) {
+          replayFocusTarget = interp.pos;
+        }
       }
 
       if (!frozenByHitstop || isNewInterp) {
@@ -1142,6 +1355,51 @@ export class SceneManager {
     // Sync King of the Hill capture zone
     this.arenaRenderer.updateKothZone(snapshot.koth ?? null, this.elapsedTime);
 
+    // Track replay focus, speed-lines intensity, and dynamic 2048 shadow centroid
+    if (this.isReplayMode && replayFocusTarget) {
+      if (!this.replayFocusPos) {
+        this.replayFocusPos = replayFocusTarget.clone();
+      } else {
+        this.replayFocusPos.lerp(replayFocusTarget, 1 - Math.exp(-12 * dt));
+      }
+    } else if (!this.isReplayMode) {
+      this.replayFocusPos = null;
+    }
+
+    const blackholePull =
+      snapshot.hazard.map === 'blackhole' && snapshot.hazard.phase === 'sucking'
+        ? Math.min(1, snapshot.hazard.pullStrength * 0.9)
+        : 0;
+    const replayBoost = this.isReplayMode ? 0.55 : 0;
+    const slowMoBoost = this.slowMoTimer > 0.05 ? 0.65 : 0;
+    const chargeBoost = maxChargeRatio > 0.2 ? Math.min(0.75, (maxChargeRatio - 0.2) * 0.95) : 0;
+    this.speedLinesTarget = Math.min(
+      1,
+      Math.max(chargeBoost, blackholePull * 0.6, slowMoBoost, replayBoost)
+    );
+
+    if (alivePoints.length > 0 && this.graphicsQuality !== 'smooth') {
+      let sx = 0;
+      let sy = 0;
+      let sz = 0;
+      for (const pt of alivePoints) {
+        sx += pt.x;
+        sy += pt.y;
+        sz += pt.z;
+      }
+      const n = alivePoints.length;
+      const cx = THREE.MathUtils.clamp(sx / n, -12, 12);
+      const cy = THREE.MathUtils.clamp(sy / n, -2, 6);
+      const cz = THREE.MathUtils.clamp(sz / n, -10, 10);
+      const alpha = 1 - Math.exp(-6 * dt);
+      this.shadowCentroid.x += (cx - this.shadowCentroid.x) * alpha;
+      this.shadowCentroid.y += (cy - this.shadowCentroid.y) * alpha;
+      this.shadowCentroid.z += (cz - this.shadowCentroid.z) * alpha;
+      this.sunLight.target.position.copy(this.shadowCentroid);
+      this.sunLight.position.copy(this.shadowCentroid).add(this.sunBaseOffset);
+      this.sunLight.target.updateMatrixWorld();
+    }
+
     this.updateMatchCamera(alivePoints, localPos, dt);
   }
 
@@ -1168,6 +1426,10 @@ export class SceneManager {
         this.shakeIntensity = Math.min(0.85, Math.max(this.shakeIntensity, 0.52 * intensity));
         this.hitstopTimer = Math.max(this.hitstopTimer, isFinisher ? 0.065 : 0.038);
         if (isFinisher) this.slowMoFocus.set(ev.x, Math.max(0.2, ev.y), ev.z);
+        const scorchY = this.arenaRenderer.getGroundYAt(ev.x, ev.z, this.latestHazard);
+        if (scorchY !== null && Math.abs(ev.y - scorchY) < 2.4) {
+          this.vfx.spawnBlastScorch(ev.x, scorchY, ev.z, 1.55 * intensity);
+        }
       } else if (ev.type === 'ko') {
         this.shakeIntensity = Math.min(0.7, Math.max(this.shakeIntensity, isFinisher ? 0.52 : 0.3));
         this.hitstopTimer = Math.max(this.hitstopTimer, isFinisher ? 0.065 : 0.036);
@@ -1191,6 +1453,12 @@ export class SceneManager {
       } else if (ev.type === 'chargeHit') {
         this.shakeIntensity = Math.min(0.75, Math.max(this.shakeIntensity, 0.48 * intensity));
         this.hitstopTimer = Math.max(this.hitstopTimer, 0.055);
+        if (intensity >= 1.1) {
+          const scorchY = this.arenaRenderer.getGroundYAt(ev.x, ev.z, this.latestHazard);
+          if (scorchY !== null && Math.abs(ev.y - scorchY) < 2.0) {
+            this.vfx.spawnBlastScorch(ev.x, scorchY, ev.z, 1.1 * intensity);
+          }
+        }
       } else if (ev.type === 'cannon') {
         this.shakeIntensity = Math.min(0.65, Math.max(this.shakeIntensity, 0.4));
       } else if (ev.type === 'chaosEvent') {
@@ -1391,7 +1659,12 @@ export class SceneManager {
   }
 
   private renderFrameNow(): void {
-    if (this.graphicsQuality === 'high' && this.composer && this.composerEnabled) {
+    if (this.cinemaPass) {
+      this.cinemaPass.uniforms['uTime'].value = this.elapsedTime;
+      this.cinemaPass.uniforms['uSpeedLines'].value =
+        this.mode === 'match' ? this.speedLinesCurrent : 0;
+    }
+    if (this.graphicsQuality !== 'smooth' && this.composer && this.composerEnabled) {
       try {
         this.composer.render();
         return;
@@ -1410,9 +1683,16 @@ export class SceneManager {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height, false);
+    const dpr = this.renderer.getPixelRatio();
     if (this.composer && this.composerEnabled) {
-      this.composer.setPixelRatio(this.renderer.getPixelRatio());
+      this.composer.setPixelRatio(dpr);
       this.composer.setSize(width, height);
+    }
+    if (this.fxaaPass) {
+      this.fxaaPass.uniforms['resolution'].value.set(1 / (width * dpr), 1 / (height * dpr));
+    }
+    if (this.cinemaPass) {
+      this.cinemaPass.uniforms['uResolution'].value.set(width * dpr, height * dpr);
     }
 
     if (this.mode === 'menu') {
@@ -1448,12 +1728,16 @@ export class SceneManager {
     }
     this.bloomPass?.dispose();
     this.outputPass?.dispose();
+    this.cinemaPass?.dispose();
+    this.fxaaPass?.dispose();
     this.renderPass?.dispose();
     this.composer?.dispose();
     this.composer = null;
     this.renderPass = null;
     this.bloomPass = null;
     this.outputPass = null;
+    this.cinemaPass = null;
+    this.fxaaPass = null;
     this.scene.environment = null;
     this.envRenderTarget.dispose();
     disposeHierarchy(this.shutterPlane);
@@ -1531,7 +1815,7 @@ export class SceneManager {
     if (this.menuLanternCoreMat) {
       const glow = 1.25 + Math.sin(this.elapsedTime * 3.8) * 0.22 + Math.sin(this.elapsedTime * 7.3) * 0.08;
       this.menuLanternCoreMat.emissiveIntensity = glow;
-      if (this.menuLanternLight && this.graphicsQuality === 'high') {
+      if (this.menuLanternLight && this.graphicsQuality !== 'smooth') {
         this.menuLanternLight.intensity = 1.05 + (glow - 1.25) * 0.45;
       }
     }
@@ -1566,6 +1850,8 @@ export class SceneManager {
     }
     this.updateWeather(frozen ? dt * 0.25 : dt * slowScale);
     this.vfx.update(frozen ? dt * 0.35 : dt * slowScale);
+    this.speedLinesCurrent +=
+      (this.speedLinesTarget - this.speedLinesCurrent) * (1 - Math.exp(-10 * dt));
 
     const camSmooth = 1 - Math.exp(-5.5 * dt);
     this.camBasePos.lerp(this.camTargetPos, camSmooth);
@@ -1615,6 +1901,22 @@ export class SceneManager {
     localPos: THREE.Vector3 | null,
     _dt: number
   ): void {
+    if (this.isReplayMode && this.replayFocusPos) {
+      const orbitAngle = this.elapsedTime * 0.42;
+      const orbitRadius = 10.4;
+      this.camTargetLook.set(
+        this.replayFocusPos.x,
+        Math.max(-0.3, this.replayFocusPos.y + 0.45),
+        this.replayFocusPos.z
+      );
+      this.camTargetPos.set(
+        this.camTargetLook.x + Math.sin(orbitAngle) * orbitRadius * 0.48,
+        this.camTargetLook.y + 6.2,
+        this.camTargetLook.z + Math.cos(orbitAngle) * orbitRadius
+      );
+      return;
+    }
+
     if (alivePoints.length === 0) {
       this.camTargetLook.set(0, 0.5, 0);
       this.camTargetPos.set(0, 15.0, 23.0);
@@ -1857,12 +2159,12 @@ export class SceneManager {
 
     const lanternLight = new THREE.PointLight(
       0xffb85c,
-      this.graphicsQuality === 'high' ? 1.15 : 0,
+      this.graphicsQuality !== 'smooth' ? 1.15 : 0,
       3.6,
       1.7
     );
     lanternLight.position.set(0, 0.265, 0);
-    lanternLight.visible = this.graphicsQuality === 'high';
+    lanternLight.visible = this.graphicsQuality !== 'smooth';
     lanternGroup.add(lanternLight);
     this.menuLanternLight = lanternLight;
 
@@ -2212,7 +2514,62 @@ export class SceneManager {
     this.camera.lookAt(x, 1.35, 0);
   }
 
+  private applyEnvironmentForKey(key: MapId | 'menu' | 'podium'): void {
+    if (this.graphicsQuality === 'smooth') {
+      this.scene.environment = null;
+      return;
+    }
+    const env = this.arenaRenderer.createMapEnvironment(this.renderer, key);
+    this.scene.environment = env ?? this.envMapTex;
+  }
+
+  private applyCinemaGrading(key: MapId | 'menu' | 'podium'): void {
+    if (!this.cinemaPass) return;
+    const tint = this.cinemaPass.uniforms['uGradeTint'].value as THREE.Vector3;
+    if (key === 'hotpot' || key === 'volcano') {
+      tint.set(1.05, 0.99, 0.93);
+      this.cinemaPass.uniforms['uContrast'].value = 1.07;
+      this.cinemaPass.uniforms['uSaturation'].value = 1.1;
+      this.cinemaPass.uniforms['uVignette'].value = 0.24;
+      this.cinemaPass.uniforms['uDofBlur'].value = 0.4;
+    } else if (key === 'iceberg' || key === 'ice_rink' || key === 'submarine') {
+      tint.set(0.95, 1.0, 1.06);
+      this.cinemaPass.uniforms['uContrast'].value = 1.06;
+      this.cinemaPass.uniforms['uSaturation'].value = 1.07;
+      this.cinemaPass.uniforms['uVignette'].value = 0.2;
+      this.cinemaPass.uniforms['uDofBlur'].value = 0.36;
+    } else if (key === 'blackhole') {
+      tint.set(0.99, 0.96, 1.07);
+      this.cinemaPass.uniforms['uContrast'].value = 1.09;
+      this.cinemaPass.uniforms['uSaturation'].value = 1.12;
+      this.cinemaPass.uniforms['uVignette'].value = 0.26;
+      this.cinemaPass.uniforms['uDofBlur'].value = 0.4;
+    } else if (key === 'candy_factory' || key === 'stadium') {
+      tint.set(1.02, 1.0, 1.03);
+      this.cinemaPass.uniforms['uContrast'].value = 1.05;
+      this.cinemaPass.uniforms['uSaturation'].value = 1.1;
+      this.cinemaPass.uniforms['uVignette'].value = 0.18;
+      this.cinemaPass.uniforms['uDofBlur'].value = 0.35;
+    } else if (key === 'train' || key === 'skywing' || key === 'pirate') {
+      tint.set(1.03, 1.01, 0.96);
+      this.cinemaPass.uniforms['uContrast'].value = 1.05;
+      this.cinemaPass.uniforms['uSaturation'].value = 1.08;
+      this.cinemaPass.uniforms['uVignette'].value = 0.2;
+      this.cinemaPass.uniforms['uDofBlur'].value = 0.38;
+    } else {
+      tint.set(1.01, 1.01, 1.0);
+      this.cinemaPass.uniforms['uContrast'].value = 1.04;
+      this.cinemaPass.uniforms['uSaturation'].value = 1.05;
+      this.cinemaPass.uniforms['uVignette'].value = 0.14;
+      this.cinemaPass.uniforms['uDofBlur'].value = 0.44;
+    }
+  }
+
   private applyLightingForMode(mode: SceneMode, map?: MapId): void {
+    this.shadowCentroid.set(0, 0, 0);
+    this.sunLight.target.position.set(0, 0, 0);
+    this.sunLight.target.updateMatrixWorld();
+
     if (mode === 'menu' || mode === 'podium') {
       this.renderer.toneMappingExposure = 1.08;
       this.hemiLight.color.setHex(0xb6ecff);
@@ -2225,7 +2582,8 @@ export class SceneManager {
       this.hemiLight.intensity = 1.02;
       this.rimLight.intensity = 1.18;
       this.fillLight.intensity = 0.46;
-      this.sunLight.position.set(12, 22, 14);
+      this.sunBaseOffset.set(12, 22, 14);
+      this.sunLight.position.copy(this.sunBaseOffset);
       this.sunLight.shadow.camera.left = -16;
       this.sunLight.shadow.camera.right = 16;
       this.sunLight.shadow.camera.top = 16;
@@ -2238,7 +2596,8 @@ export class SceneManager {
       }
     } else {
       this.renderer.toneMappingExposure = 1.06;
-      this.sunLight.position.set(18, 28, 18);
+      this.sunBaseOffset.set(map === 'train' ? 20 : 18, map === 'train' ? 22 : 28, map === 'train' ? 16 : 18);
+      this.sunLight.position.copy(this.sunBaseOffset);
       if (map === 'volcano') {
         this.hemiLight.color.setHex(0xff9a62);
         this.hemiLight.groundColor.setHex(0xff4500);
@@ -2352,10 +2711,10 @@ export class SceneManager {
         this.fillLight.intensity = 0.38;
       }
 
-      this.sunLight.shadow.camera.left = -22;
-      this.sunLight.shadow.camera.right = 22;
-      this.sunLight.shadow.camera.top = 22;
-      this.sunLight.shadow.camera.bottom = -22;
+      this.sunLight.shadow.camera.left = -18;
+      this.sunLight.shadow.camera.right = 18;
+      this.sunLight.shadow.camera.top = 18;
+      this.sunLight.shadow.camera.bottom = -18;
       this.sunLight.shadow.camera.far = 78;
       this.sunLight.shadow.camera.updateProjectionMatrix();
     }
@@ -2443,6 +2802,13 @@ export class SceneManager {
     this.localPredComboWindow = 0;
     this.shakeIntensity = 0;
     this.hitstopTimer = 0;
+    this.isReplayMode = false;
+    this.replayFocusPos = null;
+    this.speedLinesTarget = 0;
+    this.speedLinesCurrent = 0;
+    this.shadowCentroid.set(0, 0, 0);
+    this.sunLight.target.position.set(0, 0, 0);
+    this.sunLight.target.updateMatrixWorld();
   }
 
   private clearPodiumState(): void {
@@ -2493,7 +2859,7 @@ export class SceneManager {
 
   private buildWeatherForMap(map: MapId): void {
     this.clearWeatherState();
-    this.weatherGroup.visible = this.graphicsQuality === 'high';
+    this.weatherGroup.visible = this.graphicsQuality !== 'smooth';
     const softTex = this.getSoftParticleTexture();
 
     if (map === 'submarine') {

@@ -8,6 +8,7 @@ import type {
   MapId,
   MatchConfig,
   PlayerInput,
+  WeaponType,
 } from '../../shared/types';
 
 export interface IGameSession {
@@ -91,6 +92,19 @@ export class LocalGameClient implements IGameSession {
       emote: this.queuedEmote ?? input.emote ?? null,
     };
     this.sim.setInput(this.localPlayerId, this.latestInput);
+  }
+
+  sendP2Input(input: PlayerInput): void {
+    if (this.disposed) return;
+    this.sim.setInput('local-2', input);
+  }
+
+  spawnDojoWeapon(weapon: WeaponType): void {
+    if (this.disposed) return;
+    const simWithDojo = this.sim as GameSimulation & {
+      spawnDojoWeapon?: (w: WeaponType, nearId?: string) => void;
+    };
+    simWithDojo.spawnDojoWeapon?.(weapon, this.localPlayerId);
   }
 
   tick(dt: number): void {

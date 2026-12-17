@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { HazardSnapshot, KothZoneSnapshot, MapId, MapPropSnapshot } from '../../shared/types';
+import type { GraphicsQuality, HazardSnapshot, KothZoneSnapshot, MapId, MapPropSnapshot } from '../../shared/types';
 import { disposeHierarchy } from './WeaponMeshFactory';
 
 interface IceTileVisual {
@@ -70,6 +70,47 @@ interface HotpotSteamPuff {
   z: number;
   phase: number;
   speed: number;
+  heightSpan?: number;
+}
+
+interface SharkFinVisual {
+  group: THREE.Group;
+  radiusX: number;
+  radiusZ: number;
+  speed: number;
+  phase: number;
+  waterBaseY: number;
+}
+
+interface OrbitBird {
+  group: THREE.Group;
+  wingLeft: THREE.Mesh;
+  wingRight: THREE.Mesh;
+  radius: number;
+  height: number;
+  speed: number;
+  phase: number;
+}
+
+interface DriftingAsteroid {
+  mesh: THREE.Mesh;
+  orbitRadius: number;
+  orbitY: number;
+  speed: number;
+  phase: number;
+  spinX: number;
+  spinY: number;
+}
+
+interface SwayingLantern {
+  group: THREE.Group;
+  phase: number;
+}
+
+interface StrobeHalo {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  phase: number;
 }
 
 interface MapPropVisual {
@@ -182,7 +223,6 @@ export class ArenaRenderer {
   private hotpotFloaters: BobbingProp[] = [];
 
   // Pirate refs
-  private pirateShipsGroup: THREE.Group | null = null;
   private piratePortShip: THREE.Group | null = null;
   private pirateStarboardShip: THREE.Group | null = null;
   private pirateWaterShader: THREE.ShaderMaterial | null = null;
@@ -195,7 +235,6 @@ export class ArenaRenderer {
 
   // Blackhole refs
   private blackholeShader: THREE.ShaderMaterial | null = null;
-  private blackholeCoreMat: THREE.MeshBasicMaterial | null = null;
   private blackholePulseRings: THREE.Mesh[] = [];
   private blackholeRingMats: THREE.MeshBasicMaterial[] = [];
   private blackholeFloorGlowMat: THREE.MeshStandardMaterial | null = null;
@@ -207,13 +246,11 @@ export class ArenaRenderer {
   private candyHopperRedMat: THREE.MeshStandardMaterial | null = null;
   private candyHopperBlueMat: THREE.MeshStandardMaterial | null = null;
   private candyMarshmallows: BobbingProp[] = [];
-  private candyBeltDir = 1;
 
   // Ice Rink refs
   private iceRinkGoalGlowLeft: THREE.MeshStandardMaterial | null = null;
   private iceRinkGoalGlowRight: THREE.MeshStandardMaterial | null = null;
   private iceRinkCrowd: Array<{ mesh: THREE.Object3D; baseY: number; phase: number }> = [];
-  private iceRinkSirenLights: THREE.MeshStandardMaterial[] = [];
 
   // Deadly Green Poison Fog refs
   private poisonFogGroup: THREE.Group | null = null;
@@ -221,6 +258,22 @@ export class ArenaRenderer {
   private poisonFogWallMesh: THREE.Mesh | null = null;
   private poisonFogWallShader: THREE.ShaderMaterial | null = null;
   private poisonFogClock = 0;
+
+  // Studio PMREM IBL Environment, Quality & Volumetric God-Rays
+  private envGenerator: THREE.PMREMGenerator | null = null;
+  private envRenderTargets: THREE.WebGLRenderTarget[] = [];
+  private envCache = new Map<string, THREE.Texture>();
+  private lightingQuality: GraphicsQuality = 'high';
+  private godRayMeshes: THREE.Mesh[] = [];
+  private godRayShaders: THREE.ShaderMaterial[] = [];
+
+  // Living World Background Refs
+  private bgSharks: SharkFinVisual[] = [];
+  private bgBirds: OrbitBird[] = [];
+  private bgAsteroids: DriftingAsteroid[] = [];
+  private hotpotLanterns: SwayingLantern[] = [];
+  private stadiumStrobes: StrobeHalo[] = [];
+  private iceRinkStrobes: StrobeHalo[] = [];
 
   public loadMap(map: MapId): void {
     this.clear();
@@ -410,6 +463,109 @@ export class ArenaRenderer {
       this.updateIceRink(hazard, dt, time);
     } else if (this.currentMap === 'volcano') {
       this.updateVolcano(hazard, dt, time);
+    }
+
+    for (const rayMat of this.godRayShaders) {
+      rayMat.uniforms.uTime.value = time;
+    }
+    this.updateBackgroundProps(hazard, dt, time);
+  }
+
+  public setLightingQuality(quality: GraphicsQuality): void {
+    this.lightingQuality = quality;
+    const showRays = quality !== 'smooth';
+    for (const mesh of this.godRayMeshes) {
+      mesh.visible = showRays;
+    }
+  }
+
+  public createMapEnvironment(
+    renderer: THREE.WebGLRenderer,
+    key: MapId | 'menu' | 'podium'
+  ): THREE.Texture | null {
+    const cached = this.envCache.get(key);
+    if (cached) return cached;
+
+    try {
+      if (!this.envGenerator) {
+        this.envGenerator = new THREE.PMREMGenerator(renderer);
+        if (typeof this.envGenerator.compileEquirectangularShader === 'function') {
+          this.envGenerator.compileEquirectangularShader();
+        }
+      }
+
+      const palettes: Record<
+        MapId | 'menu' | 'podium',
+        { sky: number; floor: number; key: number; fill: number; rim: number; keyMul: number }
+      > = {
+        menu: { sky: 0xdff2ff, floor: 0xffe4bc, key: 0xfff6dc, fill: 0x8ad6ff, rim: 0xffc6df, keyMul: 2.2 },
+        podium: { sky: 0x24315c, floor: 0x3b2a58, key: 0xffe28a, fill: 0x56c7ff, rim: 0xff77a9, keyMul: 2.4 },
+        submarine: { sky: 0x76d6ff, floor: 0x0b5f80, key: 0xfff6d6, fill: 0x4ce2f0, rim: 0xb8f3ff, keyMul: 2.3 },
+        iceberg: { sky: 0xc2f0ff, floor: 0x5fc5eb, key: 0xf4fcff, fill: 0x70e5ff, rim: 0xa5f3d8, keyMul: 2.2 },
+        skywing: { sky: 0x74caff, floor: 0xeaf5ff, key: 0xfff7dc, fill: 0x99dcff, rim: 0xffdfba, keyMul: 2.4 },
+        train: { sky: 0xffb375, floor: 0x96482b, key: 0xffe4a8, fill: 0xff8c52, rim: 0xa8e0ff, keyMul: 2.3 },
+        volcano: { sky: 0x4a1612, floor: 0xff521b, key: 0xffb347, fill: 0xff3b1f, rim: 0x82362a, keyMul: 2.1 },
+        stadium: { sky: 0x74d4ff, floor: 0x2b8a3e, key: 0xfff7df, fill: 0x88dcff, rim: 0xffe066, keyMul: 2.3 },
+        hotpot: { sky: 0x3d1511, floor: 0xbd6e24, key: 0xffd27a, fill: 0xff5436, rim: 0xfff0c2, keyMul: 2.2 },
+        pirate: { sky: 0x6cd8ff, floor: 0x0b7b99, key: 0xfff5d4, fill: 0x42e8dc, rim: 0xffe08a, keyMul: 2.3 },
+        blackhole: { sky: 0x101530, floor: 0x1d1647, key: 0x7ce8ff, fill: 0xa855f7, rim: 0xff9f43, keyMul: 2.4 },
+        candy_factory: { sky: 0xffe2ee, floor: 0xffb8d4, key: 0xfff9e6, fill: 0x8af5df, rim: 0xff8cbe, keyMul: 2.1 },
+        ice_rink: { sky: 0x203559, floor: 0xbfeaff, key: 0xf4fcff, fill: 0x68c6ff, rim: 0xff6b81, keyMul: 2.3 },
+      };
+
+      const pal = palettes[key] ?? palettes.menu;
+      const envScene = new THREE.Scene();
+
+      const skySphere = new THREE.Mesh(
+        new THREE.SphereGeometry(20, 16, 12),
+        new THREE.MeshBasicMaterial({ color: pal.sky, side: THREE.BackSide })
+      );
+      envScene.add(skySphere);
+
+      const floorDisc = new THREE.Mesh(
+        new THREE.CircleGeometry(18, 24).rotateX(-Math.PI / 2),
+        new THREE.MeshBasicMaterial({ color: pal.floor })
+      );
+      floorDisc.position.y = -4.5;
+      envScene.add(floorDisc);
+
+      const keyColor = new THREE.Color(pal.key).multiplyScalar(pal.keyMul);
+      const fillColor = new THREE.Color(pal.fill).multiplyScalar(1.35);
+      const rimColor = new THREE.Color(pal.rim).multiplyScalar(1.45);
+
+      const keyCard = new THREE.Mesh(
+        new THREE.PlaneGeometry(11, 7),
+        new THREE.MeshBasicMaterial({ color: keyColor, side: THREE.DoubleSide })
+      );
+      keyCard.position.set(7.5, 9.0, 6.5);
+      keyCard.lookAt(0, 0, 0);
+      envScene.add(keyCard);
+
+      const fillCard = new THREE.Mesh(
+        new THREE.PlaneGeometry(12, 8),
+        new THREE.MeshBasicMaterial({ color: fillColor, side: THREE.DoubleSide })
+      );
+      fillCard.position.set(-9.5, 6.0, 4.0);
+      fillCard.lookAt(0, 0, 0);
+      envScene.add(fillCard);
+
+      const rimCard = new THREE.Mesh(
+        new THREE.PlaneGeometry(13, 5.5),
+        new THREE.MeshBasicMaterial({ color: rimColor, side: THREE.DoubleSide })
+      );
+      rimCard.position.set(0, 4.5, -10.5);
+      rimCard.lookAt(0, 0, 0);
+      envScene.add(rimCard);
+
+      const rt = this.envGenerator.fromScene(envScene, 0.04);
+      disposeHierarchy(envScene);
+      envScene.clear();
+
+      this.envRenderTargets.push(rt);
+      this.envCache.set(key, rt.texture);
+      return rt.texture;
+    } catch {
+      return null;
     }
   }
 
@@ -798,7 +954,6 @@ export class ArenaRenderer {
     this.hotpotSteamPuffs = [];
     this.hotpotFloaters = [];
 
-    this.pirateShipsGroup = null;
     this.piratePortShip = null;
     this.pirateStarboardShip = null;
     this.pirateWaterShader = null;
@@ -809,7 +964,6 @@ export class ArenaRenderer {
     this.propClock = 0;
 
     this.blackholeShader = null;
-    this.blackholeCoreMat = null;
     this.blackholePulseRings = [];
     this.blackholeRingMats = [];
     this.blackholeFloorGlowMat = null;
@@ -820,22 +974,38 @@ export class ArenaRenderer {
     this.candyHopperRedMat = null;
     this.candyHopperBlueMat = null;
     this.candyMarshmallows = [];
-    this.candyBeltDir = 1;
 
     this.iceRinkGoalGlowLeft = null;
     this.iceRinkGoalGlowRight = null;
     this.iceRinkCrowd = [];
-    this.iceRinkSirenLights = [];
 
     this.poisonFogGroup = null;
     this.poisonFogFloorShader = null;
     this.poisonFogWallMesh = null;
     this.poisonFogWallShader = null;
     this.poisonFogClock = 0;
+
+    this.godRayMeshes = [];
+    this.godRayShaders = [];
+    this.bgSharks = [];
+    this.bgBirds = [];
+    this.bgAsteroids = [];
+    this.hotpotLanterns = [];
+    this.stadiumStrobes = [];
+    this.iceRinkStrobes = [];
   }
 
   public dispose(): void {
     this.clear();
+    for (const rt of this.envRenderTargets) {
+      rt.dispose();
+    }
+    this.envRenderTargets = [];
+    this.envCache.clear();
+    if (this.envGenerator) {
+      this.envGenerator.dispose();
+      this.envGenerator = null;
+    }
   }
 
   private trackTexture(tex: THREE.CanvasTexture): THREE.CanvasTexture {
@@ -3425,6 +3595,213 @@ export class ArenaRenderer {
     return { map: this.trackTexture(map), bumpMap: this.trackTexture(bumpMap) };
   }
 
+  private createGodRayShaderMaterial(colorHex: number, opacity: number): THREE.ShaderMaterial {
+    return new THREE.ShaderMaterial({
+      uniforms: THREE.UniformsUtils.merge([
+        THREE.UniformsLib.fog,
+        {
+          uTime: { value: 0 },
+          uColor: { value: new THREE.Color(colorHex) },
+          uOpacity: { value: opacity },
+        },
+      ]),
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      fog: true,
+      vertexShader: `
+        varying vec2 vUv;
+        varying vec3 vNormalView;
+        varying vec3 vViewDir;
+        #include <fog_pars_vertex>
+
+        void main() {
+          vUv = uv;
+          vNormalView = normalize(normalMatrix * normal);
+          vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+          vViewDir = normalize(-mvPosition.xyz);
+          gl_Position = projectionMatrix * mvPosition;
+          #include <fog_vertex>
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        varying vec2 vUv;
+        varying vec3 vNormalView;
+        varying vec3 vViewDir;
+        #include <fog_pars_fragment>
+
+        void main() {
+          float ndotv = abs(dot(normalize(vNormalView), normalize(vViewDir)));
+          float edgeFade = pow(max(ndotv, 0.0001), 1.65);
+          float vertFade = smoothstep(0.0, 0.28, vUv.y) * (1.0 - smoothstep(0.45, 1.0, vUv.y));
+          float rays = 0.78 + 0.22 * sin(vUv.x * 25.1327 + uTime * 0.45 + vUv.y * 2.0);
+          float alpha = clamp(edgeFade * vertFade * rays * uOpacity, 0.0, 0.45);
+          gl_FragColor = vec4(uColor, alpha);
+          #include <fog_fragment>
+        }
+      `,
+    });
+  }
+
+  private addGodRayShaft(opts: {
+    x: number;
+    y: number;
+    z: number;
+    topR: number;
+    botR: number;
+    height: number;
+    rotX?: number;
+    rotY?: number;
+    rotZ?: number;
+    color: number;
+    opacity: number;
+  }): void {
+    const geo = new THREE.CylinderGeometry(opts.topR, opts.botR, opts.height, 20, 1, true);
+    const mat = this.createGodRayShaderMaterial(opts.color, opts.opacity);
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(opts.x, opts.y, opts.z);
+    mesh.rotation.set(opts.rotX ?? 0, opts.rotY ?? 0, opts.rotZ ?? 0);
+    mesh.renderOrder = 3;
+    mesh.visible = this.lightingQuality !== 'smooth';
+    this.root.add(mesh);
+    this.godRayMeshes.push(mesh);
+    this.godRayShaders.push(mat);
+  }
+
+  private spawnOceanLife(waterY: number, radiusX: number, radiusZ: number): void {
+    // 1) Circling Shark Fin slicing through the ocean waves
+    const sharkGroup = new THREE.Group();
+    const sharkMat = new THREE.MeshStandardMaterial({ color: 0x2f3e4e, roughness: 0.35, metalness: 0.18 });
+    const dorsalFin = new THREE.Mesh(new THREE.ConeGeometry(0.42, 1.25, 4), sharkMat);
+    dorsalFin.scale.set(0.32, 1.0, 1.15);
+    dorsalFin.rotation.x = -0.28;
+    dorsalFin.position.y = 0.25;
+    const tailTip = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.72, 4), sharkMat);
+    tailTip.scale.set(0.28, 1.0, 0.85);
+    tailTip.rotation.x = -0.35;
+    tailTip.position.set(0, 0.08, -1.35);
+    sharkGroup.add(dorsalFin, tailTip);
+    this.root.add(sharkGroup);
+    this.bgSharks.push({
+      group: sharkGroup,
+      radiusX,
+      radiusZ,
+      speed: 0.32,
+      phase: 0.6,
+      waterBaseY: waterY,
+    });
+
+    // 2) Gliding 3D Seagulls wheeling overhead
+    const bodyMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.7 });
+    const wingMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.65 });
+    const beakMat = new THREE.MeshStandardMaterial({ color: 0xffa938, roughness: 0.5 });
+    const bodyGeo = new THREE.ConeGeometry(0.16, 0.68, 6);
+    const wingGeo = new THREE.BoxGeometry(0.68, 0.04, 0.24);
+    const beakGeo = new THREE.ConeGeometry(0.06, 0.22, 5);
+
+    for (let i = 0; i < 4; i++) {
+      const bg = new THREE.Group();
+      const body = new THREE.Mesh(bodyGeo, bodyMat);
+      body.rotation.x = Math.PI / 2;
+      const beak = new THREE.Mesh(beakGeo, beakMat);
+      beak.rotation.x = Math.PI / 2;
+      beak.position.z = 0.42;
+
+      const wingLeft = new THREE.Mesh(wingGeo, wingMat);
+      wingLeft.position.set(0.34, 0.02, 0);
+      const wingRight = new THREE.Mesh(wingGeo, wingMat);
+      wingRight.position.set(-0.34, 0.02, 0);
+
+      bg.add(body, beak, wingLeft, wingRight);
+      this.root.add(bg);
+      this.bgBirds.push({
+        group: bg,
+        wingLeft,
+        wingRight,
+        radius: 14.5 + i * 2.8,
+        height: 8.8 + (i % 2) * 2.2,
+        speed: 0.36 + i * 0.04,
+        phase: i * 1.57,
+      });
+    }
+  }
+
+  private updateBackgroundProps(hazard: HazardSnapshot | null, dt: number, time: number): void {
+    const activeWaterY =
+      this.currentMap === 'submarine' && this.subWaterPlane ? this.subWaterPlane.position.y : null;
+
+    for (const s of this.bgSharks) {
+      const theta = time * s.speed + s.phase;
+      const x = Math.cos(theta) * s.radiusX;
+      const z = Math.sin(theta) * s.radiusZ;
+      const vx = -Math.sin(theta) * s.radiusX;
+      const vz = Math.cos(theta) * s.radiusZ;
+      const baseY = activeWaterY ?? s.waterBaseY;
+      s.group.position.set(x, baseY + Math.sin(time * 2.8 + s.phase) * 0.08, z);
+      s.group.rotation.y = Math.atan2(vx, vz);
+      s.group.rotation.z = Math.sin(time * 2.1 + s.phase) * 0.08;
+    }
+
+    for (const b of this.bgBirds) {
+      const theta = time * b.speed + b.phase;
+      const x = Math.cos(theta) * b.radius;
+      const z = Math.sin(theta) * (b.radius * 0.72);
+      const vx = -Math.sin(theta) * b.radius;
+      const vz = Math.cos(theta) * (b.radius * 0.72);
+      b.group.position.set(x, b.height + Math.sin(time * 1.8 + b.phase) * 0.65, z);
+      b.group.rotation.y = Math.atan2(vx, vz);
+      b.group.rotation.z = 0.14;
+      const flap = Math.sin(time * 6.5 + b.phase * 2.0) * 0.42;
+      b.wingLeft.rotation.z = flap;
+      b.wingRight.rotation.z = -flap;
+    }
+
+    for (const a of this.bgAsteroids) {
+      const theta = time * a.speed + a.phase;
+      a.mesh.position.set(
+        Math.cos(theta) * a.orbitRadius,
+        a.orbitY + Math.sin(time * 0.9 + a.phase) * 0.6,
+        Math.sin(theta) * a.orbitRadius
+      );
+      a.mesh.rotation.x += a.spinX * dt;
+      a.mesh.rotation.y += a.spinY * dt;
+    }
+
+    for (const lan of this.hotpotLanterns) {
+      lan.group.rotation.z = Math.sin(time * 1.65 + lan.phase) * 0.09;
+      lan.group.rotation.x = Math.cos(time * 1.25 + lan.phase) * 0.05;
+    }
+
+    const goalTimer =
+      hazard?.map === 'stadium' || hazard?.map === 'ice_rink' ? hazard.goalFlashTimer : 0;
+    const strobeLists = [this.stadiumStrobes, this.iceRinkStrobes];
+    for (const list of strobeLists) {
+      for (const st of list) {
+        if (goalTimer > 0) {
+          const pop = Math.max(0, Math.sin(time * 24.0 + st.phase));
+          st.mesh.visible = true;
+          st.mesh.scale.setScalar(1.0 + pop * 1.35);
+          st.mat.opacity = 0.22 + pop * 0.58;
+        } else {
+          st.mesh.visible = false;
+        }
+      }
+    }
+
+    if (this.currentMap === 'candy_factory') {
+      for (const cl of this.clouds) {
+        cl.group.position.x += cl.speed * dt;
+        if (cl.group.position.x > cl.span) {
+          cl.group.position.x = -cl.span;
+        }
+      }
+    }
+  }
+
   // =========================================================================
   // MAP 1: SUBMARINE (Locked 21.0 x 8.6 hull + 4.0 x 5.2 bow & stern)
   // =========================================================================
@@ -4125,6 +4502,27 @@ export class ArenaRenderer {
         speed: 1.5 + (i % 4) * 0.45,
         span: 112,
         zRange: 60,
+      });
+    }
+
+    // Living ocean life (circling shark fin + gliding seagulls) & sunlit ocean volumetric rays
+    this.spawnOceanLife(-1.2, 20.5, 11.0);
+    for (const [rx, ry, rz] of [
+      [-9.5, 7.5, -2.5],
+      [0.0, 8.2, -3.5],
+      [9.5, 7.5, -2.5],
+    ]) {
+      this.addGodRayShaft({
+        x: rx,
+        y: ry,
+        z: rz,
+        topR: 1.6,
+        botR: 4.4,
+        height: 18,
+        rotZ: -0.24,
+        rotX: 0.14,
+        color: 0x9cf7ff,
+        opacity: 0.11,
       });
     }
   }
@@ -5201,6 +5599,26 @@ export class ArenaRenderer {
     }
     ribbonGeo.dispose();
     ribbonMat.dispose();
+
+    // High-altitude sunlit volumetric god-ray beams slanting across wings
+    for (const [rx, ry, rz] of [
+      [-7.5, 8.5, -3.5],
+      [1.5, 9.2, -2.0],
+      [10.0, 8.5, -4.0],
+    ]) {
+      this.addGodRayShaft({
+        x: rx,
+        y: ry,
+        z: rz,
+        topR: 1.4,
+        botR: 4.2,
+        height: 19,
+        rotZ: -0.32,
+        rotX: 0.18,
+        color: 0xfff0c2,
+        opacity: 0.12,
+      });
+    }
   }
 
   private updateSkywing(hazard: HazardSnapshot | null, dt: number, time: number): void {
@@ -6516,6 +6934,35 @@ export class ArenaRenderer {
         panel.rotation.x = 0.42;
         tower.add(mast, head, panel);
         this.root.add(tower);
+
+        // Volumetric floodlight god-ray cone + celebration strobe halo
+        this.addGodRayShaft({
+          x: sx * 10.2,
+          y: 6.4,
+          z: sz * 6.8,
+          topR: 1.3,
+          botR: 5.2,
+          height: 14.5,
+          rotZ: sx * 0.56,
+          rotX: -sz * 0.42,
+          color: 0xfff3d1,
+          opacity: 0.11,
+        });
+
+        const strobeMat = new THREE.MeshBasicMaterial({
+          color: sx < 0 ? 0xff4757 : 0x2e86ff,
+          transparent: true,
+          opacity: 0,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        });
+        const strobe = new THREE.Mesh(new THREE.RingGeometry(0.9, 2.2, 20), strobeMat);
+        strobe.position.set(sx * 14.6, 10.8, sz * 9.8);
+        strobe.lookAt(0, 0, 0);
+        strobe.visible = false;
+        this.root.add(strobe);
+        this.stadiumStrobes.push({ mesh: strobe, mat: strobeMat, phase: (sx + sz + 2) * 1.1 });
       }
     }
   }
@@ -6788,22 +7235,26 @@ export class ArenaRenderer {
       emissiveIntensity: 1.4,
       roughness: 0.4,
     });
-    for (const [lx, ly, lz] of [
+    for (const [idx, [lx, ly, lz]] of [
       [-14, 5.8, -13],
       [-5, 6.8, -15],
       [5, 6.8, -15],
       [14, 5.8, -13],
-    ]) {
+    ].entries()) {
       const lg = new THREE.Group();
-      lg.position.set(lx, ly, lz);
+      lg.position.set(lx, ly + 1.4, lz);
+      const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 1.4, 6), brassMat);
+      cord.position.y = -0.7;
       const body = new THREE.Mesh(new THREE.SphereGeometry(1.05, 12, 10), lanternMat);
       body.scale.set(1, 1.2, 1);
+      body.position.y = -1.4;
       const capTop = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 0.2, 10), brassMat);
-      capTop.position.y = 1.22;
+      capTop.position.y = -0.18;
       const capBot = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.4, 0.2, 10), brassMat);
-      capBot.position.y = -1.22;
-      lg.add(body, capTop, capBot);
+      capBot.position.y = -2.62;
+      lg.add(cord, body, capTop, capBot);
       this.root.add(lg);
+      this.hotpotLanterns.push({ group: lg, phase: idx * 1.4 });
     }
 
     // Giant resting soup ladle & chopsticks leaning outside far-right rim
@@ -6812,7 +7263,7 @@ export class ArenaRenderer {
     ladleStick.rotation.set(0.32, 0, -0.45);
     this.root.add(ladleStick);
 
-    // Rising broth steam wisp puffs
+    // Rising broth steam wisp puffs + taller wispy aromatic ribbons
     const steamGeo = new THREE.SphereGeometry(0.65, 8, 6);
     const steamMat = new THREE.MeshStandardMaterial({
       color: 0xfff8f0,
@@ -6821,11 +7272,12 @@ export class ArenaRenderer {
       opacity: 0.28,
       depthWrite: false,
     });
-    for (let i = 0; i < 12; i++) {
-      const side = i < 6 ? 'left' : 'right';
+    for (let i = 0; i < 18; i++) {
+      const side = i % 2 === 0 ? 'left' : 'right';
       const sx = (side === 'left' ? -1 : 1) * (3.2 + (i % 3) * 3.4);
       const sz = ((i % 2) * 2 - 1) * (1.8 + (i % 3) * 1.4);
       const puff = new THREE.Mesh(steamGeo, steamMat.clone());
+      if (i >= 12) puff.scale.set(0.9, 1.8, 0.9);
       puff.position.set(sx, 0.2, sz);
       this.root.add(puff);
       this.hotpotSteamPuffs.push({
@@ -6834,10 +7286,27 @@ export class ArenaRenderer {
         x: sx,
         z: sz,
         phase: (i % 6) / 6,
-        speed: 0.48 + (i % 3) * 0.12,
+        speed: i >= 12 ? 0.34 + (i % 3) * 0.08 : 0.48 + (i % 3) * 0.12,
+        heightSpan: i >= 12 ? 6.2 : 3.6,
       });
     }
     steamMat.dispose();
+
+    // Warm golden banquet chandelier god-ray cones above the cauldron
+    for (const gx of [-4.8, 4.8]) {
+      this.addGodRayShaft({
+        x: gx,
+        y: 6.4,
+        z: -1.5,
+        topR: 1.5,
+        botR: 4.5,
+        height: 13.5,
+        rotX: 0.15,
+        rotZ: gx < 0 ? -0.1 : 0.1,
+        color: 0xffd796,
+        opacity: 0.12,
+      });
+    }
   }
 
   private updateHotpot(hazard: HazardSnapshot | null, _dt: number, time: number): void {
@@ -6865,12 +7334,17 @@ export class ArenaRenderer {
     for (const sp of this.hotpotSteamPuffs) {
       const sideBoost = (sp.side === 'left' ? leftBoil : rightBoil) * 0.8 + steamInt * 0.5;
       const p = (sp.phase + time * sp.speed * (1 + sideBoost * 0.6)) % 1;
+      const span = sp.heightSpan ?? 3.6;
       sp.mesh.position.set(
         sp.x + Math.sin(time * 1.8 + sp.phase * 6) * 0.35,
-        -0.3 + p * (3.6 + sideBoost * 2.4),
+        -0.3 + p * (span + sideBoost * 2.2),
         sp.z
       );
-      sp.mesh.scale.setScalar(0.65 + p * (1.2 + sideBoost * 0.6));
+      sp.mesh.scale.set(
+        0.65 + p * (1.1 + sideBoost * 0.5),
+        span > 4 ? 1.15 + p * 1.4 : 0.65 + p * (1.1 + sideBoost * 0.5),
+        0.65 + p * (1.1 + sideBoost * 0.5)
+      );
       (sp.mesh.material as THREE.MeshStandardMaterial).opacity =
         Math.sin(p * Math.PI) * Math.min(0.45, 0.16 + sideBoost * 0.24);
     }
@@ -6907,7 +7381,6 @@ export class ArenaRenderer {
 
     const shipsGroup = new THREE.Group();
     this.root.add(shipsGroup);
-    this.pirateShipsGroup = shipsGroup;
 
     // 1) Twin Galleon Main Decks (Box 8.4x1.6x16.8 at ±7.4, -0.8, 0), Poop Decks (7.8x1.0x4.2 at ±7.4, 0.5, -6.2) & Steps
     const buildGalleon = (side: -1 | 1): THREE.Group => {
@@ -7118,6 +7591,9 @@ export class ArenaRenderer {
       isl.add(mound, trunk, crown);
       this.root.add(isl);
     }
+
+    // Living tropical ocean shark fin + wheeling overhead seagulls
+    this.spawnOceanLife(-2.36, 18.5, 13.5);
   }
 
   private updatePirate(hazard: HazardSnapshot | null, _dt: number, time: number): void {
@@ -7209,7 +7685,6 @@ export class ArenaRenderer {
     vortexGroup.rotation.set(0.2, 0, -0.12);
 
     const coreMat = new THREE.MeshBasicMaterial({ color: 0x030308 });
-    this.blackholeCoreMat = coreMat;
     const core = new THREE.Mesh(new THREE.SphereGeometry(0.95, 24, 18), coreMat);
     vortexGroup.add(core);
 
@@ -7279,6 +7754,54 @@ export class ArenaRenderer {
 
     this.root.add(orbitalGroup);
     this.blackholeOrbitalGroup = orbitalGroup;
+
+    // Drifting cosmic asteroids orbiting in deep space
+    const rockGeo = new THREE.DodecahedronGeometry(0.65, 0);
+    const rockMat = new THREE.MeshStandardMaterial({ color: 0x3b3556, roughness: 0.78, metalness: 0.22 });
+    const crystalRockMat = new THREE.MeshStandardMaterial({
+      color: 0x5c3e8c,
+      emissive: 0x3b1f72,
+      emissiveIntensity: 0.45,
+      roughness: 0.55,
+    });
+    for (let i = 0; i < 14; i++) {
+      const mesh = new THREE.Mesh(rockGeo, i % 3 === 0 ? crystalRockMat : rockMat);
+      const sc = 0.6 + (i % 4) * 0.42;
+      mesh.scale.set(sc * 1.2, sc * 0.85, sc);
+      this.root.add(mesh);
+      this.bgAsteroids.push({
+        mesh,
+        orbitRadius: 16.5 + (i % 6) * 3.1,
+        orbitY: -5.5 + (i % 5) * 2.8,
+        speed: 0.08 + (i % 4) * 0.035,
+        phase: (i / 14) * Math.PI * 2,
+        spinX: 0.35 + (i % 3) * 0.2,
+        spinY: 0.45 + (i % 2) * 0.3,
+      });
+    }
+
+    // Cosmic containment god-ray beams descending toward the accretion vortex
+    this.addGodRayShaft({
+      x: 0,
+      y: 7.2,
+      z: 0,
+      topR: 1.8,
+      botR: 5.4,
+      height: 15.5,
+      color: 0x9b6bff,
+      opacity: 0.14,
+    });
+    this.addGodRayShaft({
+      x: 0,
+      y: 6.4,
+      z: 0,
+      topR: 0.9,
+      botR: 3.1,
+      height: 14.0,
+      rotZ: 0.08,
+      color: 0x45e8ff,
+      opacity: 0.11,
+    });
   }
 
   private updateBlackhole(hazard: HazardSnapshot | null, dt: number, time: number): void {
@@ -7485,13 +8008,33 @@ export class ArenaRenderer {
         tiltAmp: 0.08,
       });
     }
+
+    // Fluffy pastel cotton-candy parallax clouds drifting gently across backdrop sky
+    const sugarCloudMat = new THREE.MeshStandardMaterial({ color: 0xfff0f6, roughness: 0.88 });
+    const mintCloudMat = new THREE.MeshStandardMaterial({ color: 0xe2fbf4, roughness: 0.88 });
+    const cloudPuffGeo = new THREE.SphereGeometry(2.1, 10, 8);
+    for (let i = 0; i < 8; i++) {
+      const cg = new THREE.Group();
+      const mat = i % 2 === 0 ? sugarCloudMat : mintCloudMat;
+      for (let p = 0; p < 3; p++) {
+        const puff = new THREE.Mesh(cloudPuffGeo, mat);
+        puff.scale.set(1.35, 0.72, 1.0);
+        puff.position.set((p - 1) * 2.1, (p % 2) * 0.55, 0);
+        cg.add(puff);
+      }
+      cg.position.set(-70 + i * 20, 7.5 + (i % 3) * 2.4, -28 - (i % 3) * 10);
+      this.root.add(cg);
+      this.clouds.push({
+        group: cg,
+        speed: 1.6 + (i % 3) * 0.5,
+        span: 84,
+        zRange: 40,
+      });
+    }
   }
 
   private updateCandyFactory(hazard: HazardSnapshot | null, _dt: number, time: number): void {
     const beltOffset = hazard?.map === 'candy_factory' ? hazard.beltOffset : time * 1.4;
-    if (hazard?.map === 'candy_factory') {
-      this.candyBeltDir = hazard.beltDir;
-    }
 
     if (this.candyBeltTex) {
       // Negative U offset shifts chevron treads visually in +X direction when beltOffset increases
@@ -7659,7 +8202,6 @@ export class ArenaRenderer {
       // Goal siren lamp dome mounted behind/above crossbar
       const sirenLamp = new THREE.Mesh(new THREE.SphereGeometry(0.28, 10, 8), glowMat);
       sirenLamp.position.set(backX, 2.75, 0);
-      this.iceRinkSirenLights.push(glowMat);
 
       gg.add(crossbar, backNet, roofNet, sirenLamp);
       this.root.add(gg);
@@ -7706,6 +8248,49 @@ export class ArenaRenderer {
     face.position.z = 0.82;
     jumbo.add(frame, face);
     this.root.add(jumbo);
+
+    // Arena spotlight volumetric god-ray cones + goal strobe halos
+    for (const [gx, gz] of [
+      [-8.2, -3.6],
+      [8.2, -3.6],
+      [-8.2, 3.6],
+      [8.2, 3.6],
+    ]) {
+      this.addGodRayShaft({
+        x: gx,
+        y: 6.8,
+        z: gz,
+        topR: 1.3,
+        botR: 4.2,
+        height: 14.5,
+        rotX: -gz * 0.04,
+        rotZ: gx * 0.025,
+        color: 0xcbeeff,
+        opacity: 0.12,
+      });
+    }
+
+    for (const [sx, sz, col] of [
+      [-14.1, -2.5, 0xff4757],
+      [-14.1, 2.5, 0xff4757],
+      [14.1, -2.5, 0x2e86ff],
+      [14.1, 2.5, 0x2e86ff],
+    ]) {
+      const sMat = new THREE.MeshBasicMaterial({
+        color: col,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const halo = new THREE.Mesh(new THREE.RingGeometry(0.6, 1.5, 18), sMat);
+      halo.position.set(sx, 3.1, sz);
+      halo.lookAt(0, 0, 0);
+      halo.visible = false;
+      this.root.add(halo);
+      this.iceRinkStrobes.push({ mesh: halo, mat: sMat, phase: sx * 0.4 + sz });
+    }
   }
 
   private updateIceRink(hazard: HazardSnapshot | null, _dt: number, time: number): void {

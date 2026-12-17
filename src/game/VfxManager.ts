@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { GameEvent, MapId } from '../../shared/types';
+import type { GameEvent, MapId, TrailId } from '../../shared/types';
 
 export type SwingArcStyle = 'bat' | 'pan' | 'mallet' | 'haymaker';
 
@@ -59,6 +59,19 @@ interface RingItem {
   endScale: number;
   baseOpacity: number;
   riseSpeed: number;
+  active: boolean;
+}
+
+interface DecalItem {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  life: number;
+  maxLife: number;
+  startScaleX: number;
+  startScaleZ: number;
+  endScaleX: number;
+  endScaleZ: number;
+  baseOpacity: number;
   active: boolean;
 }
 
@@ -192,6 +205,7 @@ export class VfxManager {
   private readonly finisherStars: FinisherStarItem[] = [];
   private readonly popups: PopupItem[] = [];
   private readonly confetti: ConfettiItem[] = [];
+  private readonly decals: DecalItem[] = [];
   private readonly textTextureCache = new Map<string, THREE.CanvasTexture>();
   private readonly popupThrottle = new Map<string, number>();
 
@@ -203,6 +217,9 @@ export class VfxManager {
   private readonly fireballGeo = new THREE.SphereGeometry(0.65, 16, 12);
   private readonly starGeo = this.createStarGeometry(0.23, 0.088, 4);
   private readonly ringGeo = new THREE.RingGeometry(0.32, 0.52, 28);
+  private readonly decalStreakGeo = new THREE.PlaneGeometry(0.15, 0.86);
+  private readonly decalScorchGeo = new THREE.CircleGeometry(0.9, 20);
+  private readonly scorchTex: THREE.CanvasTexture;
   private readonly swingArcGeo = createCrescentArcGeometry(0.62, 1.28, -Math.PI * 0.44, Math.PI * 0.88, 22, false);
   private readonly swingCoreGeo = createCrescentArcGeometry(0.96, 1.29, -Math.PI * 0.36, Math.PI * 0.78, 20, true);
   private readonly batArcGeo = createCrescentArcGeometry(0.7, 1.54, -Math.PI * 0.62, Math.PI * 1.22, 28, false);
@@ -220,14 +237,17 @@ export class VfxManager {
     this.sparkStreakGeo.scale(0.36, 0.36, 2.35);
     this.dropGeo.scale(0.82, 1.35, 0.82);
     this.ringGeo.rotateX(-Math.PI / 2);
+    this.decalStreakGeo.rotateX(-Math.PI / 2);
+    this.decalScorchGeo.rotateX(-Math.PI / 2);
+    this.scorchTex = this.createScorchTexture();
 
     this.swingArcGeo.rotateY(-Math.PI / 2);
     this.swingCoreGeo.rotateY(-Math.PI / 2);
     this.batArcGeo.rotateY(-Math.PI / 2);
     this.batCoreGeo.rotateY(-Math.PI / 2);
 
-    // Pre-allocate particle pool (280)
-    for (let i = 0; i < 280; i++) {
+    // Pre-allocate particle pool (380 to support trails + explosions simultaneously)
+    for (let i = 0; i < 380; i++) {
       const mat = new THREE.MeshBasicMaterial({
         color: 0xffffff,
         transparent: true,
@@ -422,6 +442,36 @@ export class VfxManager {
         vel: new THREE.Vector3(),
         rotVel: new THREE.Vector3(),
         phase: i * 0.7,
+        active: false,
+      });
+    }
+
+    // Pre-allocate pooled floor decals (64 — ice-skate scratches & blast scorches)
+    for (let i = 0; i < 64; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.5,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      const mesh = new THREE.Mesh(this.decalStreakGeo, mat);
+      mesh.rotation.order = 'YXZ';
+      mesh.renderOrder = 3;
+      mesh.visible = false;
+      this.root.add(mesh);
+      this.decals.push({
+        mesh,
+        mat,
+        life: 0,
+        maxLife: 1.5,
+        startScaleX: 1,
+        startScaleZ: 1,
+        endScaleX: 1,
+        endScaleZ: 1,
+        baseOpacity: 0.5,
         active: false,
       });
     }
@@ -1273,6 +1323,191 @@ export class VfxManager {
     this.spawnBurst(x, y, z, 3, [0xf8f9fa, 0xdee2e6], 2.0, 0.32, -3, 0.85, 'puff');
   }
 
+  public spawnSkateScratch(x: number, groundY: number, z: number, facing: number): void {
+    const slot = this.claimDecalSlot();
+    if (!slot) return;
+    slot.active = true;
+    slot.life = 0;
+    slot.maxLife = 1.45;
+    slot.startScaleX = 0.85;
+    slot.startScaleZ = 0.85;
+    slot.endScaleX = 1.05;
+    slot.endScaleZ = 1.15;
+    slot.baseOpacity = 0.42;
+    slot.mesh.geometry = this.decalStreakGeo;
+    slot.mat.map = null;
+    slot.mat.color.setHex(0xf1f9ff);
+    slot.mat.needsUpdate = true;
+    slot.mat.opacity = slot.baseOpacity;
+    slot.mesh.position.set(x, groundY + 0.036, z);
+    slot.mesh.rotation.set(0, facing + (Math.random() - 0.5) * 0.14, 0);
+    slot.mesh.scale.set(slot.startScaleX, 1, slot.startScaleZ);
+    slot.mesh.visible = true;
+  }
+
+  public spawnWaterRipple(x: number, waterY: number, z: number): void {
+    this.spawnRing(x, waterY, z, 0xffffff, 0.45, 2.25, 0.84, 0.42);
+    this.spawnRing(x, waterY + 0.012, z, 0x7dd3fc, 0.35, 1.85, 0.74, 0.34, 0.12);
+  }
+
+  public spawnBlastScorch(x: number, groundY: number, z: number, radius = 1.6): void {
+    const slot = this.claimDecalSlot();
+    if (!slot) return;
+    slot.active = true;
+    slot.life = 0;
+    slot.maxLife = 5.4;
+    slot.startScaleX = radius * 0.82;
+    slot.startScaleZ = radius * 0.82;
+    slot.endScaleX = radius * 1.12;
+    slot.endScaleZ = radius * 1.12;
+    slot.baseOpacity = 0.68;
+    slot.mesh.geometry = this.decalScorchGeo;
+    slot.mat.map = this.scorchTex;
+    slot.mat.color.setHex(0xffffff);
+    slot.mat.needsUpdate = true;
+    slot.mat.opacity = slot.baseOpacity;
+    slot.mesh.position.set(x, groundY + 0.034, z);
+    slot.mesh.rotation.set(0, Math.random() * Math.PI * 2, 0);
+    slot.mesh.scale.set(slot.startScaleX, 1, slot.startScaleZ);
+    slot.mesh.visible = true;
+  }
+
+  public emitTrailParticle(
+    trail: TrailId,
+    x: number,
+    y: number,
+    z: number,
+    time: number
+  ): void {
+    if (!trail || trail === 'none') return;
+    const jitterX = (Math.random() - 0.5) * 0.28;
+    const jitterZ = (Math.random() - 0.5) * 0.28;
+
+    if (trail === 'rainbow') {
+      const palette = [0xff595e, 0xffca3a, 0x8ac926, 0x38bdf8, 0xa855f7];
+      const idx = Math.floor(time * 12) % palette.length;
+      this.spawnSingleParticle({
+        x: x + jitterX,
+        y: y + 0.08,
+        z: z + jitterZ,
+        vx: (Math.random() - 0.5) * 0.65,
+        vy: 0.7 + Math.random() * 0.5,
+        vz: (Math.random() - 0.5) * 0.65,
+        color: palette[idx],
+        maxLife: 0.48,
+        delay: 0,
+        gravity: -1.2,
+        drag: 1.5,
+        startScale: 0.62,
+        endScale: 0.12,
+        baseOpacity: 0.84,
+        shape: Math.random() > 0.45 ? 'puff' : 'spark',
+      });
+    } else if (trail === 'flame') {
+      const flamePalette = [0xfff3b0, 0xff9f1c, 0xff5400];
+      const col = flamePalette[Math.floor(Math.random() * flamePalette.length)];
+      this.spawnSingleParticle({
+        x: x + jitterX,
+        y: y + 0.05,
+        z: z + jitterZ,
+        vx: (Math.random() - 0.5) * 0.8,
+        vy: 1.6 + Math.random() * 1.1,
+        vz: (Math.random() - 0.5) * 0.8,
+        color: col,
+        maxLife: 0.42,
+        delay: 0,
+        gravity: 1.2,
+        drag: 1.2,
+        startScale: 0.68,
+        endScale: 0.08,
+        baseOpacity: 0.88,
+        shape: Math.random() > 0.4 ? 'spark' : 'puff',
+      });
+    } else if (trail === 'starlight') {
+      const starPalette = [0xffe066, 0xe0f2fe, 0xc084fc];
+      const col = starPalette[Math.floor(Math.random() * starPalette.length)];
+      this.spawnStarBurst(x + jitterX, y + 0.12, z + jitterZ, 1, [col], 1.2, 0.44, 0.62);
+      this.spawnSingleParticle({
+        x: x + jitterX,
+        y: y + 0.1,
+        z: z + jitterZ,
+        vx: (Math.random() - 0.5) * 0.7,
+        vy: 0.8 + Math.random() * 0.5,
+        vz: (Math.random() - 0.5) * 0.7,
+        color: col,
+        maxLife: 0.44,
+        delay: 0,
+        gravity: -0.8,
+        drag: 1.4,
+        startScale: 0.48,
+        endScale: 0.08,
+        baseOpacity: 0.86,
+        shape: 'spark',
+      });
+    } else if (trail === 'snow') {
+      const snowPalette = [0xffffff, 0xe0f2fe, 0xbae6fd];
+      const col = snowPalette[Math.floor(Math.random() * snowPalette.length)];
+      this.spawnSingleParticle({
+        x: x + jitterX * 1.2,
+        y: y + 0.14,
+        z: z + jitterZ * 1.2,
+        vx: (Math.random() - 0.5) * 0.9,
+        vy: 0.45 + Math.random() * 0.45,
+        vz: (Math.random() - 0.5) * 0.9,
+        color: col,
+        maxLife: 0.56,
+        delay: 0,
+        gravity: -2.4,
+        drag: 1.8,
+        startScale: 0.55,
+        endScale: 0.1,
+        baseOpacity: 0.82,
+        shape: Math.random() > 0.35 ? 'puff' : 'spark',
+      });
+    }
+  }
+
+  private claimDecalSlot(): DecalItem | null {
+    let oldest = this.decals[0] ?? null;
+    for (const d of this.decals) {
+      if (!d.active) return d;
+      if (oldest && d.life / d.maxLife > oldest.life / oldest.maxLife) {
+        oldest = d;
+      }
+    }
+    return oldest;
+  }
+
+  private createScorchTexture(): THREE.CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 128;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d')!;
+    const grad = ctx.createRadialGradient(64, 64, 6, 64, 64, 62);
+    grad.addColorStop(0, 'rgba(18, 14, 22, 0.88)');
+    grad.addColorStop(0.42, 'rgba(34, 24, 26, 0.62)');
+    grad.addColorStop(0.75, 'rgba(48, 32, 24, 0.22)');
+    grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 128, 128);
+    // Subtle jagged soot rays around crater rim
+    ctx.strokeStyle = 'rgba(24, 18, 22, 0.35)';
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2 + (i % 2) * 0.12;
+      const rIn = 22 + (i % 3) * 6;
+      const rOut = 48 + (i % 2) * 10;
+      ctx.beginPath();
+      ctx.moveTo(64 + Math.cos(a) * rIn, 64 + Math.sin(a) * rIn);
+      ctx.lineTo(64 + Math.cos(a) * rOut, 64 + Math.sin(a) * rOut);
+      ctx.stroke();
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
   public setConfettiActive(active: boolean, center?: THREE.Vector3): void {
     this.confettiActive = active;
     if (center) {
@@ -1479,6 +1714,25 @@ export class VfxManager {
         }
       }
     }
+
+    for (const d of this.decals) {
+      if (!d.active) continue;
+      d.life += dt;
+      if (d.life >= d.maxLife) {
+        d.active = false;
+        d.mesh.visible = false;
+        continue;
+      }
+      const t = d.life / d.maxLife;
+      const fadeStart = d.maxLife > 2 ? 0.55 : 0.35;
+      const fadeRatio = t > fadeStart ? 1 - (t - fadeStart) / (1 - fadeStart) : 1;
+      d.mat.opacity = d.baseOpacity * Math.max(0, fadeRatio);
+      d.mesh.scale.set(
+        THREE.MathUtils.lerp(d.startScaleX, d.endScaleX, t),
+        1,
+        THREE.MathUtils.lerp(d.startScaleZ, d.endScaleZ, t)
+      );
+    }
   }
 
   public clear(): void {
@@ -1494,6 +1748,10 @@ export class VfxManager {
     for (const r of this.rings) {
       r.active = false;
       r.mesh.visible = false;
+    }
+    for (const d of this.decals) {
+      d.active = false;
+      d.mesh.visible = false;
     }
     for (const arc of this.swingArcs) {
       arc.active = false;
@@ -1528,9 +1786,13 @@ export class VfxManager {
     this.batCoreGeo.dispose();
     this.confettiGeo.dispose();
     this.starConfettiGeo.dispose();
+    this.decalStreakGeo.dispose();
+    this.decalScorchGeo.dispose();
+    this.scorchTex.dispose();
     for (const p of this.particles) p.mat.dispose();
     for (const fb of this.fireballs) fb.mat.dispose();
     for (const r of this.rings) r.mat.dispose();
+    for (const d of this.decals) d.mat.dispose();
     for (const arc of this.swingArcs) {
       arc.outerMat.dispose();
       arc.coreMat.dispose();

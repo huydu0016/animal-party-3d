@@ -92,6 +92,47 @@ export class SoundManager {
     this.tone(ctx, t + 0.02, 'sine', 1120, 1320, 0.04, 0.09);
   }
 
+  public playCapsuleOpen(): void {
+    const ctx = this.readySfxContext();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const shimmer = [440, 554.37, 659.25, 880, 1108.73, 1318.5];
+    shimmer.forEach((f, idx) => {
+      this.tone(ctx, t + idx * 0.045, 'triangle', f, f * 1.04, 0.16, 0.18);
+    });
+    this.noiseBurst(ctx, t + 0.22, 0.12, 2600, 'highpass', 0.2, 1400);
+    this.tone(ctx, t + 0.26, 'sine', 1046.5, 1567.98, 0.28, 0.24);
+  }
+
+  public playAchievement(): void {
+    const ctx = this.readySfxContext();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const chord = [523.25, 659.25, 783.99, 1046.5, 1567.98];
+    chord.forEach((f, idx) => {
+      this.tone(ctx, t + idx * 0.06, 'triangle', f, f, 0.26, 0.2);
+      this.tone(ctx, t + idx * 0.06, 'sine', f * 0.5, f * 0.5, 0.22, 0.1);
+    });
+  }
+
+  public playDojoSpawn(): void {
+    const ctx = this.readySfxContext();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    this.noiseBurst(ctx, t, 0.07, 1800, 'bandpass', 0.2, 850);
+    this.tone(ctx, t, 'triangle', 480, 760, 0.09, 0.18);
+    this.tone(ctx, t + 0.055, 'sine', 880, 1120, 0.11, 0.14);
+  }
+
+  public playReplayWhoosh(): void {
+    const ctx = this.readySfxContext();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    this.noiseBurst(ctx, t, 0.28, 2200, 'bandpass', 0.24, 340);
+    this.tone(ctx, t, 'sine', 520, 180, 0.26, 0.18);
+    this.tone(ctx, t + 0.14, 'triangle', 660, 990, 0.16, 0.16);
+  }
+
   public playAnimalVoice(animal: AnimalId): void {
     const ctx = this.readySfxContext();
     if (!ctx) return;

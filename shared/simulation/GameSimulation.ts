@@ -8,6 +8,7 @@ import type {
   CandySnapshot,
   ChaosMutatorId,
   CrateSnapshot,
+  CustomMatchRules,
   EmoteType,
   FighterAction,
   FighterSnapshot,
@@ -21,6 +22,7 @@ import type {
   MapVoteSnapshot,
   MatchAward,
   MatchConfig,
+  MatchPlayerStats,
   PlayerInput,
   ProjectileSnapshot,
   RosterEntry,
@@ -28,6 +30,8 @@ import type {
   SoloMode,
   SpectatorItemType,
   TeamId,
+  TitleId,
+  TrailId,
   WeaponSnapshot,
   WeaponType,
 } from '../types';
@@ -38,13 +42,17 @@ import {
   CALLOUT_BUBBLES,
   CHAOS_MUTATOR_IDS,
   CHAOS_MUTATORS,
+  DEFAULT_CUSTOM_RULES,
   DEFAULT_INPUT,
   loadoutPrimaryAccessory,
   MAP_IDS,
   MAPS,
   normalizeLoadout,
   PHYSICS,
+  PLAYER_COLORS,
   SKIN_IDS,
+  TITLE_IDS,
+  TRAIL_IDS,
   WEAPON_TYPES,
   WEAPONS,
 } from '../constants';
@@ -66,6 +74,10 @@ interface FighterState {
   accessory: AccessoryId;
   loadout: AccessoryLoadout;
   skin: SkinId;
+  trail: TrailId;
+  title: TitleId;
+  onFireStreak: boolean;
+  isDummy: boolean;
   team?: TeamId;
   personality?: BotPersonality;
   isBot: boolean;
@@ -108,6 +120,7 @@ interface FighterState {
   ledgeCooldown: number;
   spectatorThrowCd: number;
   lastHitById: string | null;
+  lastHitWeapon: WeaponType | null;
   lastHitTimer: number;
 
   dodgeTimer: number;
@@ -209,6 +222,7 @@ interface CandyState {
   points: number;
   carrierIds: string[];
   coopBoostAnnounced: boolean;
+  lastCarrierId: string | null;
 }
 
 interface MapVoteState {
@@ -244,6 +258,22 @@ interface FighterMatchStats {
   bombsEaten: number;
   goals: number;
   ledgeSaves: number;
+  falls: number;
+  parries: number;
+  selfBonks: number;
+  shovelElims: number;
+  blackholeSurvived: number;
+  candyScored: number;
+  usedWeapon: boolean;
+}
+
+interface SpectatorQueueMember {
+  id: string;
+  team?: TeamId;
+  input: PlayerInput;
+  prevInput: PlayerInput;
+  spectatorThrowCd: number;
+  lastInputSeq: number;
 }
 
 const BALL_RADIUS = 1.15;
@@ -264,8 +294,15 @@ export class GameSimulation {
   private fighterAccessories = new Map<string, AccessoryId>();
   private fighterLoadouts = new Map<string, AccessoryLoadout>();
   private fighterSkins = new Map<string, SkinId>();
+  private fighterTrails = new Map<string, TrailId>();
+  private fighterTitles = new Map<string, TitleId>();
   private fighterPersonalities = new Map<string, BotPersonality>();
+  private onFireStreakIds = new Set<string>();
+  private spectators: SpectatorQueueMember[] = [];
+  private spectatorMap = new Map<string, SpectatorQueueMember>();
   private matchStats = new Map<string, FighterMatchStats>();
+  private customRules: CustomMatchRules = { ...DEFAULT_CUSTOM_RULES };
+  private prevBlackholePhase: 'calm' | 'warning' | 'sucking' = 'calm';
   private weapons: WeaponState[] = [];
   private projectiles: ProjectileState[] = [];
   private crates: CrateState[] = [];
@@ -332,11 +369,12 @@ export class GameSimulation {
 
   constructor(config: MatchConfig) {
     this.config = this.cloneConfig(config);
+    this.customRules = this.resolveCustomRules();
     this.botDifficulty = this.sanitizeDifficulty(this.config.botDifficulty);
     this.soloMode = this.config.soloMode ?? 'classic';
     this.effectiveGameMode = this.resolveEffectiveGameMode();
     this.world = new CANNON.World();
-    this.world.gravity.set(0, PHYSICS.GRAVITY, 0);
+    this.world.gravity.set(0, this.getBaseGravityY(), 0);
     this.world.broadphase = new CANNON.SAPBroadphase(this.world);
     this.world.allowSleep = false;
     (this.world.solver as CANNON.GSSolver).iterations = 8;
@@ -370,7 +408,54 @@ export class GameSimulation {
       botDifficulty: cfg.botDifficulty,
       soloMode: cfg.soloMode,
       gameMode: cfg.gameMode,
+      customRules: cfg.customRules ? { ...DEFAULT_CUSTOM_RULES, ...cfg.customRules } : undefined,
+      localCoop: cfg.localCoop,
     };
+  }
+
+  private resolveCustomRules(): CustomMatchRules {
+    const r = this.config.customRules;
+    return {
+      oneHitKo: Boolean(r?.oneHitKo),
+      knockbackMult: r?.knockbackMult === 2 ? 2 : 1,
+      gravityPreset:
+        r?.gravityPreset === 'low' || r?.gravityPreset === 'heavy' ? r.gravityPreset : 'normal',
+      weaponRate: r?.weaponRate === 'off' || r?.weaponRate === 'rain' ? r.weaponRate : 'normal',
+      enablePoisonFog: r?.enablePoisonFog !== false,
+      enableChaos: r?.enableChaos !== false,
+      enableColdSwim: r?.enableColdSwim !== false,
+    };
+  }
+
+  private getBaseGravityY(): number {
+    if (this.customRules.gravityPreset === 'low') return -15;
+    if (this.customRules.gravityPreset === 'heavy') return -38;
+    return PHYSICS.GRAVITY;
+  }
+
+  private getEffectiveGravityY(): number {
+    return this.getBaseGravityY() * (this.activeMutator?.id === 'low_gravity' ? 0.52 : 1);
+  }
+
+  private sanitizeTrail(trail: unknown): TrailId {
+    if (typeof trail === 'string' && TRAIL_IDS.includes(trail as TrailId)) {
+      return trail as TrailId;
+    }
+    return 'none';
+  }
+
+  private sanitizeTitle(title: unknown): TitleId {
+    if (typeof title === 'string' && TITLE_IDS.includes(title as TitleId)) {
+      return title as TitleId;
+    }
+    return 'none';
+  }
+
+  public setOnFireStreaks(fighterIds: Iterable<string>): void {
+    this.onFireStreakIds = new Set(fighterIds);
+    for (const f of this.fighters) {
+      f.onFireStreak = this.onFireStreakIds.has(f.id);
+    }
   }
 
   private resolveEffectiveGameMode(): GameMode {
@@ -382,7 +467,8 @@ export class GameSimulation {
       gm === 'koth' ||
       gm === 'party_cup' ||
       gm === 'candy_heist' ||
-      gm === 'hockey'
+      gm === 'hockey' ||
+      gm === 'dojo'
     ) {
       return gm;
     }
@@ -392,6 +478,7 @@ export class GameSimulation {
     if (this.soloMode === 'party_cup') return 'party_cup';
     if (this.soloMode === 'candy_heist') return 'candy_heist';
     if (this.soloMode === 'hockey') return 'hockey';
+    if (this.soloMode === 'dojo') return 'dojo';
     return 'brawl';
   }
 
@@ -410,7 +497,21 @@ export class GameSimulation {
   private getOrCreateStats(id: string): FighterMatchStats {
     let stats = this.matchStats.get(id);
     if (!stats) {
-      stats = { kos: 0, ringOuts: 0, slips: 0, bombsEaten: 0, goals: 0, ledgeSaves: 0 };
+      stats = {
+        kos: 0,
+        ringOuts: 0,
+        slips: 0,
+        bombsEaten: 0,
+        goals: 0,
+        ledgeSaves: 0,
+        falls: 0,
+        parries: 0,
+        selfBonks: 0,
+        shovelElims: 0,
+        blackholeSurvived: 0,
+        candyScored: 0,
+        usedWeapon: false,
+      };
       this.matchStats.set(id, stats);
     }
     return stats;
@@ -499,8 +600,9 @@ export class GameSimulation {
     this.mapVote = null;
     this.blackholePullEventCd = 0;
     this.leafBlowerGustCd = 0;
+    this.prevBlackholePhase = 'calm';
     this.botAI.reset();
-    this.world.gravity.set(0, PHYSICS.GRAVITY, 0);
+    this.world.gravity.set(0, this.getBaseGravityY(), 0);
 
     if (isNewMatch) {
       this.round = 1;
@@ -516,6 +618,8 @@ export class GameSimulation {
       this.fighterAccessories.clear();
       this.fighterLoadouts.clear();
       this.fighterSkins.clear();
+      this.fighterTrails.clear();
+      this.fighterTitles.clear();
       this.fighterPersonalities.clear();
       this.matchStats.clear();
       this.mutatorIdx = 0;
@@ -614,7 +718,7 @@ export class GameSimulation {
     }
 
     this.phase = 'playing';
-    this.roundTimer = mapMeta.roundDuration;
+    this.roundTimer = roundRules === 'dojo' ? 999 : mapMeta.roundDuration;
     this.phaseTimer = 0;
     this.accumulator = 0;
     this.slowMoTimer = 0;
@@ -624,7 +728,8 @@ export class GameSimulation {
     this.mutatorCooldown = this.effectiveGameMode === 'party_cup' ? 7.5 : 15.0;
     this.mutatorRainTimer = 0;
     this.crateSpawnTimer = 3.0;
-    this.weaponSpawnTimer = this.soloMode === 'weapons' ? 1.0 : 2.2;
+    this.weaponSpawnTimer =
+      this.customRules.weaponRate === 'rain' || this.soloMode === 'weapons' ? 1.0 : 2.2;
 
     const prevScores = new Map<string, number>();
     if (!isNewMatch) {
@@ -635,6 +740,49 @@ export class GameSimulation {
 
     this.fighters = [];
     this.fighterMap.clear();
+    this.spectators = [];
+    this.spectatorMap.clear();
+
+    const spectatorEntries = this.config.roster.filter((r) => Boolean(r.isSpectatorQueue) && !r.isBot);
+    for (const se of spectatorEntries) {
+      const mem: SpectatorQueueMember = {
+        id: se.id,
+        team: se.team,
+        input: { ...DEFAULT_INPUT },
+        prevInput: { ...DEFAULT_INPUT },
+        spectatorThrowCd: 0,
+        lastInputSeq: se.lastInputSeq ?? 0,
+      };
+      this.spectators.push(mem);
+      this.spectatorMap.set(se.id, mem);
+    }
+
+    let workingRoster: Array<RosterEntry & { isDummy?: boolean }> = this.config.roster
+      .filter((r) => !r.isSpectatorQueue)
+      .map((r) => ({ ...r }));
+
+    if (roundRules === 'dojo') {
+      const humans = workingRoster.filter((r) => !r.isBot);
+      const existingBots = workingRoster.filter((r) => r.isBot).slice(0, 2);
+      const dummies: Array<RosterEntry & { isDummy: boolean }> = existingBots.map((b) => ({
+        ...b,
+        isDummy: true,
+      }));
+      const dummyNames = ['Bù Nhìn 1', 'Bù Nhìn 2'];
+      const dummyAnimals: AnimalId[] = ['panda', 'corgi'];
+      while (dummies.length < 2) {
+        const dIdx = dummies.length;
+        dummies.push({
+          id: `dummy_${dIdx + 1}`,
+          name: dummyNames[dIdx] ?? `Bù Nhìn ${dIdx + 1}`,
+          animal: dummyAnimals[dIdx % dummyAnimals.length],
+          isBot: true,
+          isDummy: true,
+          color: PLAYER_COLORS[(humans.length + dIdx) % PLAYER_COLORS.length],
+        });
+      }
+      workingRoster = [...humans, ...dummies];
+    }
 
     const botAccPool = ACCESSORY_IDS.filter((a) => a !== 'none');
     const spawnPoints = mapMeta.spawnPoints;
@@ -642,14 +790,25 @@ export class GameSimulation {
     const blueSpawnSlots = [1, 3, 5, 0, 2, 4];
     let redAssigned = 0;
     let blueAssigned = 0;
+    let redTeamCount = workingRoster.filter((r) => r.team === 'red').length;
+    let blueTeamCount = workingRoster.filter((r) => r.team === 'blue').length;
     let botIndex = 0;
 
-    this.config.roster.forEach((entry: RosterEntry, idx: number) => {
+    workingRoster.forEach((entry, idx: number) => {
       this.getOrCreateStats(entry.id);
 
-      const team: TeamId | undefined = isTeamMode
-        ? (entry.team ?? (idx % 2 === 0 ? 'red' : 'blue'))
-        : undefined;
+      let team: TeamId | undefined;
+      if (isTeamMode) {
+        if (entry.team) {
+          team = entry.team;
+        } else if (redTeamCount <= blueTeamCount) {
+          team = 'red';
+          redTeamCount += 1;
+        } else {
+          team = 'blue';
+          blueTeamCount += 1;
+        }
+      }
 
       let spawnIdx = idx % spawnPoints.length;
       if (
@@ -708,6 +867,22 @@ export class GameSimulation {
       }
       this.fighterSkins.set(entry.id, skin);
 
+      let trail: TrailId = 'none';
+      if (entry.trail && TRAIL_IDS.includes(entry.trail)) {
+        trail = entry.trail;
+      } else if (!isNewMatch && this.fighterTrails.has(entry.id)) {
+        trail = this.fighterTrails.get(entry.id)!;
+      }
+      this.fighterTrails.set(entry.id, trail);
+
+      let title: TitleId = 'none';
+      if (entry.title && TITLE_IDS.includes(entry.title)) {
+        title = entry.title;
+      } else if (!isNewMatch && this.fighterTitles.has(entry.id)) {
+        title = this.fighterTitles.get(entry.id)!;
+      }
+      this.fighterTitles.set(entry.id, title);
+
       let personality: BotPersonality | undefined;
       if (entry.isBot) {
         if (entry.personality && BOT_PERSONALITY_IDS.includes(entry.personality)) {
@@ -729,6 +904,10 @@ export class GameSimulation {
         accessory,
         loadout,
         skin,
+        trail,
+        title,
+        onFireStreak: this.onFireStreakIds.has(entry.id),
+        isDummy: Boolean(entry.isDummy),
         team,
         personality,
         isBot: entry.isBot,
@@ -769,6 +948,7 @@ export class GameSimulation {
         ledgeCooldown: 0,
         spectatorThrowCd: 0,
         lastHitById: null,
+        lastHitWeapon: null,
         lastHitTimer: 0,
         dodgeTimer: 0,
         dodgeCooldown: 0,
@@ -839,7 +1019,9 @@ export class GameSimulation {
             ? `Hiệp ${this.round} — Thả Puck!`
             : isCandyHeist
               ? `Hiệp ${this.round} — Khiêng Kẹo!`
-              : `Hiệp ${this.round}`;
+              : roundRules === 'dojo'
+                ? '🥋 Phòng Tập Chiêu!'
+                : `Hiệp ${this.round}`;
 
     this.emitEvent('roundStart', 0, 1, 0, {
       text: roundLabel,
@@ -847,11 +1029,9 @@ export class GameSimulation {
   }
 
   setInput(playerId: string, input: PlayerInput): void {
-    const f = this.fighterMap.get(playerId);
-    if (!f || f.isBot) return;
     const mx = Number.isFinite(input.moveX) ? Math.max(-1, Math.min(1, input.moveX)) : 0;
     const mz = Number.isFinite(input.moveZ) ? Math.max(-1, Math.min(1, input.moveZ)) : 0;
-    f.input = {
+    const cleanInput: PlayerInput = {
       moveX: mx,
       moveZ: mz,
       sprint: Boolean(input.sprint),
@@ -866,6 +1046,19 @@ export class GameSimulation {
       spectatorItem: input.spectatorItem,
       seq: input.seq,
     };
+
+    const spec = this.spectatorMap.get(playerId);
+    if (spec) {
+      spec.input = cleanInput;
+      if (typeof input.seq === 'number' && Number.isFinite(input.seq) && input.seq > spec.lastInputSeq) {
+        spec.lastInputSeq = input.seq;
+      }
+      return;
+    }
+
+    const f = this.fighterMap.get(playerId);
+    if (!f || f.isBot) return;
+    f.input = cleanInput;
     if (typeof input.seq === 'number' && Number.isFinite(input.seq) && input.seq > f.lastInputSeq) {
       f.lastInputSeq = input.seq;
     }
@@ -874,7 +1067,7 @@ export class GameSimulation {
   castMapVote(playerId: string, map: MapId): void {
     if (this.phase !== 'match_end' || !this.mapVote || this.mapVote.winnerMap) return;
     if (!this.mapVote.options.includes(map)) return;
-    if (!this.fighterMap.has(playerId)) return;
+    if (!this.fighterMap.has(playerId) && !this.spectatorMap.has(playerId)) return;
     this.mapVote.votesByPlayerId[playerId] = map;
   }
 
@@ -942,6 +1135,15 @@ export class GameSimulation {
 
     // Update arena hazard & apply discrete hazard forces/events (train tunnel, volcano geysers, hotpot steam)
     this.arena.updateHazard(dt, this.roundTimer, suddenDeath);
+    const bhPhase = this.arena.getBlackholeState?.()?.phase ?? 'calm';
+    if (this.prevBlackholePhase === 'sucking' && bhPhase !== 'sucking') {
+      for (const f of this.fighters) {
+        if (f.alive) {
+          this.getOrCreateStats(f.id).blackholeSurvived += 1;
+        }
+      }
+    }
+    this.prevBlackholePhase = bhPhase;
     const hazardForces = this.arena.getFighterHazardForces?.(
       this.fighters.map((f) => ({
         id: f.id,
@@ -1002,6 +1204,20 @@ export class GameSimulation {
         f.preStepVz = f.body.velocity.z;
       }
     }
+    for (const spec of this.spectators) {
+      spec.spectatorThrowCd = Math.max(0, spec.spectatorThrowCd - dt);
+      if (spec.input.punch && !spec.prevInput.punch && spec.spectatorThrowCd <= 0) {
+        this.spawnSpectatorItemFromActor(
+          spec.id,
+          spec.team,
+          spec.input.spectatorItem ?? 'tomato',
+          (cd) => {
+            spec.spectatorThrowCd = cd;
+          },
+        );
+      }
+      spec.prevInput = { ...spec.input };
+    }
     // Resolve newly-launched melee swings after ALL fighters run pre-step so simultaneous swings clash symmetrically
     for (const f of this.fighters) {
       if (f.needsImmediatePunchHit) {
@@ -1048,7 +1264,7 @@ export class GameSimulation {
     this.updateKothZone(dt, suddenDeath);
     this.checkSoccerGoal();
     this.checkEliminations();
-    this.updateCandyHeistRespawns(dt);
+    this.updateRespawns(dt);
     this.checkRoundOutcome();
 
     // Store prevInput for edge detection
@@ -1120,14 +1336,29 @@ export class GameSimulation {
   }
 
   private spawnSpectatorItem(spectator: FighterState): void {
+    this.spawnSpectatorItemFromActor(
+      spectator.id,
+      spectator.team,
+      spectator.input.spectatorItem ?? 'tomato',
+      (cd) => {
+        spectator.spectatorThrowCd = cd;
+      },
+    );
+  }
+
+  private spawnSpectatorItemFromActor(
+    actorId: string,
+    actorTeam: TeamId | undefined,
+    item: SpectatorItemType,
+    setCooldown: (cd: number) => void,
+  ): void {
     const alivePool = this.fighters.filter((c) => c.alive);
     if (alivePool.length === 0) return;
 
-    const nonFriendly = alivePool.filter((c) => !this.isFriendly(spectator, c));
+    const nonFriendly = alivePool.filter((c) => !(actorTeam && c.team && actorTeam === c.team));
     const candidates = nonFriendly.length > 0 ? nonFriendly : alivePool;
     const target = candidates[Math.floor(Math.random() * candidates.length)];
 
-    const item: SpectatorItemType = spectator.input.spectatorItem ?? 'tomato';
     const tx = target.body.position.x;
     const ty = target.body.position.y;
     const tz = target.body.position.z;
@@ -1144,12 +1375,12 @@ export class GameSimulation {
     }
 
     if (item === 'banana') {
-      spectator.spectatorThrowCd = 4.0;
+      setCooldown(4.0);
       const surfY = this.arena.getSurfaceY(tx, tz) ?? ty - PHYSICS.FIGHTER_RADIUS;
       this.projectiles.push({
         id: `proj_${++this.projectileSeq}`,
         kind: 'banana_trap',
-        ownerId: spectator.id,
+        ownerId: actorId,
         x: tx,
         y: surfY + 0.08,
         z: tz,
@@ -1162,7 +1393,7 @@ export class GameSimulation {
         life: 18,
       });
       this.emitEvent('spectatorThrow', tx, surfY + 0.5, tz, {
-        actorId: spectator.id,
+        actorId,
         targetId: target.id,
         weaponType: 'banana',
         text: '🍌 VỎ CHUỐI!',
@@ -1180,12 +1411,12 @@ export class GameSimulation {
     const dist = Math.hypot(dx, dy, dz) || 1;
 
     if (item === 'fish') {
-      spectator.spectatorThrowCd = 4.5;
+      setCooldown(4.5);
       const speed = 16.5;
       this.projectiles.push({
         id: `proj_${++this.projectileSeq}`,
         kind: 'slippery_fish',
-        ownerId: spectator.id,
+        ownerId: actorId,
         x: sx,
         y: sy,
         z: sz,
@@ -1201,12 +1432,12 @@ export class GameSimulation {
     }
 
     if (item === 'mini_bomb') {
-      spectator.spectatorThrowCd = 7.5;
+      setCooldown(7.5);
       const speed = 14.5;
       this.projectiles.push({
         id: `proj_${++this.projectileSeq}`,
         kind: 'mini_bomb',
-        ownerId: spectator.id,
+        ownerId: actorId,
         x: sx,
         y: sy,
         z: sz,
@@ -1222,12 +1453,12 @@ export class GameSimulation {
       return;
     }
 
-    spectator.spectatorThrowCd = 2.8;
+    setCooldown(2.8);
     const speed = 16;
     this.projectiles.push({
       id: `proj_${++this.projectileSeq}`,
       kind: 'tomato',
-      ownerId: spectator.id,
+      ownerId: actorId,
       x: sx,
       y: sy,
       z: sz,
@@ -1286,7 +1517,10 @@ export class GameSimulation {
     }
     if (f.lastHitTimer > 0) {
       f.lastHitTimer = Math.max(0, f.lastHitTimer - dt);
-      if (f.lastHitTimer <= 0) f.lastHitById = null;
+      if (f.lastHitTimer <= 0) {
+        f.lastHitById = null;
+        f.lastHitWeapon = null;
+      }
     }
 
     if (f.frozenTimer > 0) {
@@ -1390,7 +1624,7 @@ export class GameSimulation {
       f.action = 'ledge_grab';
       f.body.velocity.set(0, 0, 0);
       f.body.applyForce(
-        new CANNON.Vec3(0, -PHYSICS.GRAVITY * PHYSICS.FIGHTER_MASS, 0),
+        new CANNON.Vec3(0, -this.world.gravity.y * PHYSICS.FIGHTER_MASS, 0),
         f.body.position,
       );
 
@@ -1466,7 +1700,7 @@ export class GameSimulation {
           f.facing = Math.atan2(f.ledgeInX, f.ledgeInZ);
           f.body.velocity.set(0, 0, 0);
           f.body.applyForce(
-            new CANNON.Vec3(0, -PHYSICS.GRAVITY * PHYSICS.FIGHTER_MASS, 0),
+            new CANNON.Vec3(0, -this.world.gravity.y * PHYSICS.FIGHTER_MASS, 0),
             f.body.position,
           );
           return;
@@ -1544,7 +1778,7 @@ export class GameSimulation {
     }
 
     // Cold-water swimming detection & hypothermia chill
-    const waterY = this.arena.getWaterSurfaceY?.() ?? null;
+    const waterY = this.customRules.enableColdSwim ? (this.arena.getWaterSurfaceY?.() ?? null) : null;
     if (waterY !== null && !f.grabbedById && !f.ledgeGrabbing) {
       const px = f.body.position.x;
       const pyPos = f.body.position.y;
@@ -1581,7 +1815,7 @@ export class GameSimulation {
         } else {
           // Buoyant waterline spring + counter-gravity
           f.body.applyForce(
-            new CANNON.Vec3(0, -PHYSICS.GRAVITY * PHYSICS.FIGHTER_MASS, 0),
+            new CANNON.Vec3(0, -this.world.gravity.y * PHYSICS.FIGHTER_MASS, 0),
             f.body.position,
           );
           const targetSwimY = waterY - 0.15;
@@ -1670,7 +1904,7 @@ export class GameSimulation {
         if (!isTurbo) f.stamina = Math.max(0, f.stamina - 14 * dt);
         this.checkTriggerExhaustion(f, isTurbo);
         f.body.applyForce(
-          new CANNON.Vec3(0, -PHYSICS.GRAVITY * PHYSICS.FIGHTER_MASS, 0),
+          new CANNON.Vec3(0, -this.world.gravity.y * PHYSICS.FIGHTER_MASS, 0),
           f.body.position,
         );
         f.body.velocity.y = 3.4;
@@ -2085,8 +2319,9 @@ export class GameSimulation {
           f.nunchuckComboTimer = 0;
           f.hp = Math.max(0, f.hp - 12);
           f.stumbleTimer = 1.3;
+          this.getOrCreateStats(f.id).selfBonks += 1;
           this.enterKO(f);
-          f.koTimer = 1.4;
+          f.koTimer = f.isDummy || this.activeRoundRules === 'dojo' ? 1.1 : 1.4;
           this.emitEvent('selfBonk', f.body.position.x, f.body.position.y + 0.7, f.body.position.z, {
             actorId: f.id,
             weaponType: 'nunchucks',
@@ -2491,6 +2726,7 @@ export class GameSimulation {
         if (bestCandy) {
           f.carriedCandyId = bestCandy.id;
           f.action = 'dragging';
+          bestCandy.lastCarrierId = f.id;
           if (!bestCandy.carrierIds.includes(f.id)) {
             bestCandy.carrierIds.push(f.id);
           }
@@ -2581,6 +2817,7 @@ export class GameSimulation {
         const fx = Math.sin(f.facing);
         const fz = Math.cos(f.facing);
         candy.carrierIds = candy.carrierIds.filter((id) => id !== f.id);
+        candy.lastCarrierId = f.id;
         f.carriedCandyId = null;
         candy.body.velocity.set(fx * 8.5, 4.0, fz * 8.5);
         candy.body.wakeUp();
@@ -2645,7 +2882,7 @@ export class GameSimulation {
     if (shouldThrow) {
       const fx = Math.sin(f.facing);
       const fz = Math.cos(f.facing);
-      const mult = f.powerTimer > 0 ? 1.45 : 1.0;
+      const mult = (f.powerTimer > 0 ? 1.45 : 1.0) * this.customRules.knockbackMult;
 
       f.grabTargetId = null;
       target.grabbedById = null;
@@ -2669,7 +2906,8 @@ export class GameSimulation {
       target.body.velocity.set(fx * 12.2 * mult, 7.2 * mult, fz * 12.2 * mult);
       target.knockbackTimer = 0.6;
       target.lastHitById = f.id;
-      target.lastHitTimer = 5.0;
+      target.lastHitWeapon = null;
+      target.lastHitTimer = 5.5;
       target.body.wakeUp();
 
       this.emitEvent('throw', target.body.position.x, target.body.position.y, target.body.position.z, {
@@ -2706,7 +2944,7 @@ export class GameSimulation {
         this.releaseGrab(f);
         return;
       }
-      const mult = f.powerTimer > 0 ? 1.5 : 1.0;
+      const mult = (f.powerTimer > 0 ? 1.5 : 1.0) * this.customRules.knockbackMult;
       this.releaseGrab(f);
       // High spinning Lob Throw on grab release
       target.body.velocity.x = fx * 10.2 * mult;
@@ -2716,7 +2954,8 @@ export class GameSimulation {
       target.stumbleTimer = Math.max(target.stumbleTimer, 0.9);
       target.spinY += 4.2;
       target.lastHitById = f.id;
-      target.lastHitTimer = 5.0;
+      target.lastHitWeapon = null;
+      target.lastHitTimer = 5.5;
       this.emitEvent('throw', target.body.position.x, target.body.position.y, target.body.position.z, {
         actorId: f.id,
         targetId: target.id,
@@ -2734,14 +2973,17 @@ export class GameSimulation {
     ) {
       const isHeadbutt = Boolean(input.headbutt && !prev.headbutt);
       const mult = f.powerTimer > 0 ? 1.45 : 1.0;
-      const dmg = (isHeadbutt ? 18 : 14) * mult;
+      const oneHit = this.customRules.oneHitKo;
+      const kbMult = this.customRules.knockbackMult * (oneHit ? 1.6 : 1);
+      const dmg = oneHit ? PHYSICS.MAX_HP : (isHeadbutt ? 18 : 14) * mult;
       f.attackCooldown = 0.36;
       target.hp = Math.max(0, target.hp - dmg);
       target.lastHitById = f.id;
-      target.lastHitTimer = 5.0;
-      target.body.velocity.x += fx * 3.5;
-      target.body.velocity.y = Math.max(target.body.velocity.y, 2.0);
-      target.body.velocity.z += fz * 3.5;
+      target.lastHitWeapon = null;
+      target.lastHitTimer = 5.5;
+      target.body.velocity.x += fx * 3.5 * kbMult;
+      target.body.velocity.y = Math.max(target.body.velocity.y, 2.0 * kbMult);
+      target.body.velocity.z += fz * 3.5 * kbMult;
       target.body.wakeUp();
       this.emitEvent(
         isHeadbutt ? 'headbutt' : 'hit',
@@ -2956,7 +3198,7 @@ export class GameSimulation {
 
     if (wType === 'leaf_blower') {
       const range = WEAPONS.leaf_blower.range;
-      const mult = f.powerTimer > 0 ? 1.35 : 1.0;
+      const mult = (f.powerTimer > 0 ? 1.35 : 1.0) * this.customRules.knockbackMult;
       for (const target of this.fighters) {
         if (
           target.id === f.id ||
@@ -2980,6 +3222,7 @@ export class GameSimulation {
         target.body.velocity.z += fz * pushScale;
         target.knockbackTimer = Math.max(target.knockbackTimer, 0.16);
         target.lastHitById = f.id;
+        target.lastHitWeapon = 'leaf_blower';
         target.lastHitTimer = 4.0;
         target.body.wakeUp();
       }
@@ -3000,6 +3243,7 @@ export class GameSimulation {
         if (Math.hypot(dx, dz) <= range) {
           cd.body.velocity.x += fx * 5.5;
           cd.body.velocity.z += fz * 5.5;
+          cd.lastCarrierId = f.id;
           cd.body.wakeUp();
         }
       }
@@ -3270,6 +3514,7 @@ export class GameSimulation {
       target.action = 'parry';
       target.actionTimer = 0.28;
       target.invulnTimer = Math.max(target.invulnTimer, 0.35);
+      this.getOrCreateStats(target.id).parries += 1;
 
       if (attacker && attacker.alive) {
         this.disarmFighter(attacker, -dirX, -dirZ);
@@ -3503,14 +3748,17 @@ export class GameSimulation {
           this.world.addBody(target.body);
         }
 
-        target.hp = Math.max(0, target.hp - 8);
+        const malletOneHit = this.customRules.oneHitKo;
+        const malletKb = this.customRules.knockbackMult * (malletOneHit ? 1.6 : 1);
+        target.hp = Math.max(0, target.hp - (malletOneHit ? PHYSICS.MAX_HP : 8));
         target.lastHitById = f.id;
-        target.lastHitTimer = 5.0;
+        target.lastHitWeapon = 'mallet';
+        target.lastHitTimer = 5.5;
         f.comboCount += 1;
         f.comboCountTimer = 2.6;
-        target.body.velocity.x += dirX * 5.2;
-        target.body.velocity.y = Math.max(target.body.velocity.y, 4.8);
-        target.body.velocity.z += dirZ * 5.2;
+        target.body.velocity.x += dirX * 5.2 * malletKb;
+        target.body.velocity.y = Math.max(target.body.velocity.y, 4.8 * malletKb);
+        target.body.velocity.z += dirZ * 5.2 * malletKb;
         target.knockbackTimer = 0.24;
         target.body.wakeUp();
 
@@ -3698,17 +3946,22 @@ export class GameSimulation {
 
     if (attacker && attacker.id !== target.id) {
       target.lastHitById = attacker.id;
-      target.lastHitTimer = 5.0;
+      target.lastHitWeapon = weaponType ?? null;
+      target.lastHitTimer = 5.5;
       attacker.comboCount += 1;
       attacker.comboCountTimer = 2.6;
     }
 
-    target.hp = Math.max(0, target.hp - damage);
+    const oneHit = this.customRules.oneHitKo;
+    const kbMult = this.customRules.knockbackMult * (oneHit ? 1.6 : 1);
+    const effectiveDamage = oneHit ? Math.max(damage, PHYSICS.MAX_HP) : damage;
+
+    target.hp = Math.max(0, target.hp - effectiveDamage);
     // Blend knockback cleanly so simultaneous multi-hits don't catapult victims into orbit
     const dampPrev = target.knockbackTimer > 0.22 ? 0.35 : 0.65;
-    target.body.velocity.x = target.body.velocity.x * dampPrev + impulseVx * hpKbHoriz;
-    target.body.velocity.y = Math.max(target.body.velocity.y * 0.25, 0) + impulseVy * hpKbVert;
-    target.body.velocity.z = target.body.velocity.z * dampPrev + impulseVz * hpKbHoriz;
+    target.body.velocity.x = target.body.velocity.x * dampPrev + impulseVx * kbMult * hpKbHoriz;
+    target.body.velocity.y = Math.max(target.body.velocity.y * 0.25, 0) + impulseVy * kbMult * hpKbVert;
+    target.body.velocity.z = target.body.velocity.z * dampPrev + impulseVz * kbMult * hpKbHoriz;
     target.knockbackTimer = 0.38;
     target.body.wakeUp();
 
@@ -3742,7 +3995,7 @@ export class GameSimulation {
     }
     f.hp = 0;
     f.action = 'ko';
-    f.koTimer = PHYSICS.KO_DURATION;
+    f.koTimer = f.isDummy || this.activeRoundRules === 'dojo' ? 1.1 : PHYSICS.KO_DURATION;
     f.comboStep = 0;
     f.comboWindowTimer = 0;
     f.sprintPunchBoost = false;
@@ -3807,6 +4060,7 @@ export class GameSimulation {
   }
 
   private equipWeapon(f: FighterState, weapon: WeaponState): void {
+    this.getOrCreateStats(f.id).usedWeapon = true;
     if (weapon.type === 'candy') {
       f.powerTimer = 7.0;
       f.stamina = PHYSICS.MAX_STAMINA;
@@ -3879,17 +4133,19 @@ export class GameSimulation {
   }
 
   private updateWeapons(dt: number): void {
-    // Spawn periodic weapons (faster & higher cap in 'weapons' mode)
-    const isWeaponsMode = this.soloMode === 'weapons';
-    const maxUnheld = isWeaponsMode ? 7 : 4;
-    const unheldCount = this.weapons.filter((w) => !w.holderId).length;
-    this.weaponSpawnTimer -= dt;
-    if (this.weaponSpawnTimer <= 0) {
-      this.weaponSpawnTimer = isWeaponsMode
-        ? 2.6 + Math.random() * 1.2
-        : 6.5 + Math.random() * 2.5;
-      if (unheldCount < maxUnheld) {
-        this.spawnRandomWeapon();
+    // Spawn periodic weapons (disabled when weaponRate === 'off', ~2x faster & +2 cap on 'rain')
+    if (this.customRules.weaponRate !== 'off') {
+      const isWeaponsMode = this.soloMode === 'weapons';
+      const isRain = this.customRules.weaponRate === 'rain';
+      const maxUnheld = (isWeaponsMode ? 7 : 4) + (isRain ? 2 : 0);
+      const unheldCount = this.weapons.filter((w) => !w.holderId).length;
+      this.weaponSpawnTimer -= dt;
+      if (this.weaponSpawnTimer <= 0) {
+        this.weaponSpawnTimer =
+          isRain || isWeaponsMode ? 2.6 + Math.random() * 1.2 : 6.5 + Math.random() * 2.5;
+        if (unheldCount < maxUnheld) {
+          this.spawnRandomWeapon();
+        }
       }
     }
 
@@ -4133,10 +4389,18 @@ export class GameSimulation {
   }
 
   private updateChaosMutator(dt: number): void {
+    if (!this.customRules.enableChaos) {
+      if (this.activeMutator) {
+        this.activeMutator = null;
+        this.world.gravity.set(0, this.getBaseGravityY(), 0);
+      }
+      return;
+    }
+
     if (this.activeMutator) {
       this.activeMutator.timeLeft = Math.max(0, this.activeMutator.timeLeft - dt);
       if (this.activeMutator.id === 'low_gravity') {
-        this.world.gravity.set(0, PHYSICS.GRAVITY * 0.52, 0);
+        this.world.gravity.set(0, this.getEffectiveGravityY(), 0);
       } else if (this.activeMutator.id === 'banana_rain') {
         this.mutatorRainTimer -= dt;
         if (this.mutatorRainTimer <= 0) {
@@ -4168,7 +4432,7 @@ export class GameSimulation {
 
       if (this.activeMutator.timeLeft <= 0) {
         this.activeMutator = null;
-        this.world.gravity.set(0, PHYSICS.GRAVITY, 0);
+        this.world.gravity.set(0, this.getBaseGravityY(), 0);
         this.mutatorCooldown = this.effectiveGameMode === 'party_cup' ? 10.0 : 20.0;
       }
       return;
@@ -4182,7 +4446,7 @@ export class GameSimulation {
       this.activeMutator = { id, timeLeft: meta.duration, duration: meta.duration };
       this.mutatorRainTimer = 0.35;
       if (id === 'low_gravity') {
-        this.world.gravity.set(0, PHYSICS.GRAVITY * 0.52, 0);
+        this.world.gravity.set(0, this.getEffectiveGravityY(), 0);
       }
       this.emitEvent('chaosEvent', 0, 2.5, 0, {
         text: `${meta.icon} ${meta.name}!`,
@@ -4540,19 +4804,26 @@ export class GameSimulation {
             this.releaseGrab(f);
             f.ledgeGrabbing = false;
             if (!f.body.world) this.world.addBody(f.body);
-            f.hp = Math.max(0, f.hp - WEAPONS.banana.damage);
-            f.body.velocity.set(slipX * 7.5, 7.5, slipZ * 7.5);
+            const oneHitBanana = this.customRules.oneHitKo;
+            const kbBanana = this.customRules.knockbackMult * (oneHitBanana ? 1.6 : 1);
+            const prevActionBanana = f.action;
+            f.hp = oneHitBanana ? 0 : Math.max(0, f.hp - WEAPONS.banana.damage);
+            f.body.velocity.set(slipX * 7.5 * kbBanana, 7.5 * kbBanana, slipZ * 7.5 * kbBanana);
             f.knockbackTimer = 0.45;
             f.stumbleTimer = Math.max(f.stumbleTimer, 1.5);
             f.action = 'ko';
-            f.koTimer = 1.6;
+            f.koTimer = f.isDummy || this.activeRoundRules === 'dojo' ? 1.1 : 1.6;
             f.body.angularDamping = 0.2;
             f.body.wakeUp();
 
             if (owner) {
               f.lastHitById = owner.id;
-              f.lastHitTimer = 5.0;
+              f.lastHitWeapon = 'banana';
+              f.lastHitTimer = 5.5;
               this.getOrCreateStats(owner.id).slips += 1;
+              if (oneHitBanana && prevActionBanana !== 'ko' && owner.id !== f.id) {
+                this.getOrCreateStats(owner.id).kos += 1;
+              }
             }
 
             this.emitEvent('slip', f.body.position.x, f.body.position.y + 0.5, f.body.position.z, {
@@ -4787,14 +5058,20 @@ export class GameSimulation {
           this.releaseGrab(target);
           target.ledgeGrabbing = false;
           if (!target.body.world) this.world.addBody(target.body);
-          target.hp = Math.max(0, target.hp - 12);
-          target.body.velocity.set(dirX * 8.2, 6.2, dirZ * 8.2);
+          const oneHitFish = this.customRules.oneHitKo;
+          const kbFish = this.customRules.knockbackMult * (oneHitFish ? 1.6 : 1);
+          const prevActionFish = target.action;
+          target.hp = oneHitFish ? 0 : Math.max(0, target.hp - 12);
+          target.body.velocity.set(dirX * 8.2 * kbFish, 6.2 * kbFish, dirZ * 8.2 * kbFish);
           target.knockbackTimer = 0.45;
           target.stumbleTimer = Math.max(target.stumbleTimer, 1.4);
           target.action = 'ko';
-          target.koTimer = 1.4;
+          target.koTimer = target.isDummy || this.activeRoundRules === 'dojo' ? 1.1 : 1.4;
           target.body.angularDamping = 0.2;
           target.body.wakeUp();
+          if (oneHitFish && prevActionFish !== 'ko' && owner && owner.id !== target.id) {
+            this.getOrCreateStats(owner.id).kos += 1;
+          }
           this.emitEvent(
             'spectatorThrow',
             target.body.position.x,
@@ -4813,9 +5090,10 @@ export class GameSimulation {
           this.releaseGrab(target);
           target.ledgeGrabbing = false;
           if (!target.body.world) this.world.addBody(target.body);
-          target.body.velocity.x += dirX * 7.0;
-          target.body.velocity.y = Math.max(target.body.velocity.y, 3.2);
-          target.body.velocity.z += dirZ * 7.0;
+          const kbTom = this.customRules.knockbackMult;
+          target.body.velocity.x += dirX * 7.0 * kbTom;
+          target.body.velocity.y = Math.max(target.body.velocity.y, 3.2 * kbTom);
+          target.body.velocity.z += dirZ * 7.0 * kbTom;
           target.knockbackTimer = 0.28;
           if (target.action !== 'ko' && target.action !== 'carrying' && target.action !== 'grabbing') {
             target.action = 'punch';
@@ -4973,7 +5251,7 @@ export class GameSimulation {
   private generateMatchAwards(): MatchAward[] {
     const awards: MatchAward[] = [];
     const pickTop = (
-      metric: keyof FighterMatchStats,
+      metric: Exclude<keyof FighterMatchStats, 'usedWeapon'>,
       emoji: string,
       title: string,
       detailFn: (count: number) => string,
@@ -5109,7 +5387,7 @@ export class GameSimulation {
       const radialDist = Math.hypot(ex, ez);
       let elimType = this.arena.getEliminationType(ey);
 
-      if (f.swimming) {
+      if (this.customRules.enableColdSwim && f.swimming) {
         const deepFall = ey < killY - 3.5 || radialDist > 24;
         if (f.chillProgress >= 1.0) {
           elimType = 'splash';
@@ -5119,6 +5397,7 @@ export class GameSimulation {
           continue;
         }
       } else if (
+        this.customRules.enableColdSwim &&
         this.arena.getWaterSurfaceY?.() != null &&
         radialDist <= 24 &&
         ey >= killY - 3.5 &&
@@ -5143,14 +5422,21 @@ export class GameSimulation {
         this.dropHeldWeapon(f);
       }
 
+      this.getOrCreateStats(f.id).falls += 1;
       if (f.lastHitById && f.lastHitTimer > 0 && f.lastHitById !== f.id) {
-        this.getOrCreateStats(f.lastHitById).ringOuts += 1;
+        const attackerStats = this.getOrCreateStats(f.lastHitById);
+        attackerStats.ringOuts += 1;
+        if (f.lastHitWeapon === 'shovel') {
+          attackerStats.shovelElims += 1;
+        }
       }
 
       f.alive = false;
       f.action = 'eliminated';
       if (this.activeRoundRules === 'candy_heist') {
         f.respawnTimer = 2.6;
+      } else if (this.activeRoundRules === 'dojo') {
+        f.respawnTimer = 1.0;
       }
       if (f.body.world) {
         this.world.removeBody(f.body);
@@ -5181,6 +5467,10 @@ export class GameSimulation {
 
     const alive = this.fighters.filter((f) => f.alive);
     const rules = this.activeRoundRules;
+
+    if (rules === 'dojo') {
+      return;
+    }
 
     if (rules === 'soccer' || rules === 'hockey') {
       if (this.fighters.length > 0 && alive.length === 0) {
@@ -5428,6 +5718,10 @@ export class GameSimulation {
       accessory: f.accessory,
       loadout: { ...f.loadout },
       skin: f.skin,
+      trail: f.trail,
+      title: f.title,
+      onFireStreak: f.onFireStreak,
+      isDummy: f.isDummy,
       team: f.team,
       personality: f.personality,
       lastInputSeq: f.lastInputSeq,
@@ -5524,6 +5818,21 @@ export class GameSimulation {
       rules === 'hockey' ||
       rules === 'candy_heist';
 
+    const matchStatsOut: Record<string, MatchPlayerStats> = {};
+    for (const f of this.fighters) {
+      const s = this.getOrCreateStats(f.id);
+      matchStatsOut[f.id] = {
+        kos: s.kos,
+        falls: s.falls,
+        parries: s.parries,
+        selfBonks: s.selfBonks,
+        shovelElims: s.shovelElims,
+        blackholeSurvived: s.blackholeSurvived,
+        candyScored: s.candyScored,
+        usedWeapon: s.usedWeapon,
+      };
+    }
+
     return {
       phase: this.phase,
       map: this.currentMap,
@@ -5581,6 +5890,8 @@ export class GameSimulation {
               winnerMap: this.mapVote.winnerMap,
             }
           : null,
+      matchStats: matchStatsOut,
+      customRules: { ...this.customRules },
     };
   }
 
@@ -5726,6 +6037,7 @@ export class GameSimulation {
         points: sp.points,
         carrierIds: [],
         coopBoostAnnounced: false,
+        lastCarrierId: null,
       });
     }
   }
@@ -5799,6 +6111,16 @@ export class GameSimulation {
           const cf = this.fighterMap.get(leadCarrierId);
           if (cf) cf.score += cd.points;
         }
+        const teamCarriers = cd.carrierIds.filter((cid) => this.fighterMap.get(cid)?.team === scoringTeam);
+        if (teamCarriers.length > 0) {
+          for (const cid of teamCarriers) {
+            this.getOrCreateStats(cid).candyScored += cd.points;
+          }
+        } else if (cd.lastCarrierId && this.fighterMap.get(cd.lastCarrierId)?.team === scoringTeam) {
+          this.getOrCreateStats(cd.lastCarrierId).candyScored += cd.points;
+        } else if (leadCarrierId) {
+          this.getOrCreateStats(leadCarrierId).candyScored += cd.points;
+        }
         for (const cid of cd.carrierIds) {
           const cf = this.fighterMap.get(cid);
           if (cf) {
@@ -5808,6 +6130,7 @@ export class GameSimulation {
         }
         cd.carrierIds = [];
         cd.coopBoostAnnounced = false;
+        cd.lastCarrierId = null;
         this.emitEvent('candyScore', cx, cd.body.position.y + 0.8, cz, {
           actorId: leadCarrierId,
           text: `${scoringTeam === 'red' ? '🍬 ĐỎ' : '🍬 XANH'} +${cd.points}!`,
@@ -5837,27 +6160,37 @@ export class GameSimulation {
     }
   }
 
-  private updateCandyHeistRespawns(_dt: number): void {
-    if (this.activeRoundRules !== 'candy_heist' || this.phase !== 'playing') return;
+  private updateRespawns(_dt: number): void {
+    const rules = this.activeRoundRules;
+    if ((rules !== 'candy_heist' && rules !== 'dojo') || this.phase !== 'playing') return;
     const spawnPoints = MAPS[this.currentMap].spawnPoints;
     for (let i = 0; i < this.fighters.length; i++) {
       const f = this.fighters[i];
       if (f.alive || f.respawnTimer > 0) continue;
-      const slot =
-        f.team === 'red'
-          ? spawnPoints[(i * 2) % spawnPoints.length]
-          : spawnPoints[(i * 2 + 1) % spawnPoints.length];
-      const sp = slot ?? f.spawnPos;
+      let sp = f.spawnPos;
+      if (rules === 'candy_heist') {
+        const slot =
+          f.team === 'red'
+            ? spawnPoints[(i * 2) % spawnPoints.length]
+            : spawnPoints[(i * 2 + 1) % spawnPoints.length];
+        if (slot) sp = slot;
+      }
       f.alive = true;
       f.hp = PHYSICS.MAX_HP;
       f.stamina = PHYSICS.MAX_STAMINA;
       f.exhausted = false;
       f.chillProgress = 0;
       f.swimming = false;
-      f.invulnTimer = 1.2;
+      f.lastHitById = null;
+      f.lastHitWeapon = null;
+      f.lastHitTimer = 0;
+      f.invulnTimer = 1.0;
       f.action = 'idle';
+      f.body.linearDamping = 0.35;
+      f.body.angularDamping = 0.95;
       f.body.position.set(sp[0], sp[1] + 0.4, sp[2]);
       f.body.velocity.set(0, 0, 0);
+      f.body.angularVelocity.set(0, 0, 0);
       if (!f.body.world) this.world.addBody(f.body);
       f.body.wakeUp();
     }
@@ -5939,8 +6272,9 @@ export class GameSimulation {
 
   private updatePoisonFog(dt: number, suddenDeath: boolean): void {
     const rules = this.activeRoundRules;
-    const sportRound = rules === 'soccer' || rules === 'hockey' || rules === 'candy_heist';
-    if (sportRound || (this.roundTimer > 28 && !suddenDeath)) {
+    const sportRound =
+      rules === 'soccer' || rules === 'hockey' || rules === 'candy_heist' || rules === 'dojo';
+    if (!this.customRules.enablePoisonFog || sportRound || (this.roundTimer > 28 && !suddenDeath)) {
       this.fogRadius = null;
       return;
     }
@@ -6058,6 +6392,89 @@ export class GameSimulation {
     return this.buildSnapshot(events);
   }
 
+  public spawnDojoWeapon(weapon: WeaponType, nearFighterId?: string): void {
+    if (this.disposed) return;
+    const type: WeaponType = WEAPON_TYPES.includes(weapon) ? weapon : 'pan';
+
+    const anchor =
+      (nearFighterId ? this.fighterMap.get(nearFighterId) : null) ??
+      this.fighters.find((f) => !f.isBot && f.alive) ??
+      this.fighters.find((f) => !f.isDummy && f.alive) ??
+      this.fighters[0];
+
+    let pt: { x: number; y: number; z: number } | null = null;
+    if (anchor && anchor.alive) {
+      const fx = Math.sin(anchor.facing);
+      const fz = Math.cos(anchor.facing);
+      const baseAng = Math.atan2(fz, fx);
+      for (let k = 0; k < 8; k++) {
+        const ang = baseAng + (k * Math.PI) / 4;
+        const cx = anchor.body.position.x + Math.cos(ang) * 1.85;
+        const cz = anchor.body.position.z + Math.sin(ang) * 1.85;
+        const surfY = this.arena.getSurfaceY(cx, cz);
+        if (surfY !== null && this.arena.isOverSafeGround(cx, cz, 0.35)) {
+          pt = { x: cx, y: surfY, z: cz };
+          break;
+        }
+      }
+      if (!pt) {
+        const ax = anchor.body.position.x;
+        const az = anchor.body.position.z;
+        const surfY = this.arena.getSurfaceY(ax, az);
+        if (surfY !== null && this.arena.isOverSafeGround(ax, az, 0.1)) {
+          pt = { x: ax, y: surfY, z: az };
+        }
+      }
+    }
+    if (!pt) {
+      pt = this.arena.getSafeDropPoint(Math.random);
+    }
+
+    const unheld = this.weapons.filter((w) => !w.holderId);
+    if (unheld.length >= 10) {
+      this.removeWeapon(unheld[0]);
+    }
+
+    const id = `wpn_${++this.weaponSeq}`;
+    const dropY = pt.y + 0.55;
+    const body = new CANNON.Body({
+      mass: 0.7,
+      material: this.weaponMaterial,
+      position: new CANNON.Vec3(pt.x, dropY, pt.z),
+      linearDamping: 0.45,
+      angularDamping: 0.7,
+      collisionFilterGroup: COL_WEAPON,
+      collisionFilterMask: COL_ARENA | COL_WEAPON,
+    });
+    body.addShape(new CANNON.Sphere(0.32));
+    body.velocity.set(0, 2.2, 0);
+    this.world.addBody(body);
+
+    const wpn: WeaponState = {
+      id,
+      type,
+      body,
+      x: pt.x,
+      y: dropY,
+      z: pt.z,
+      vx: 0,
+      vy: 2.2,
+      vz: 0,
+      rotY: Math.random() * Math.PI * 2,
+      holderId: null,
+      fuseTimer: 0,
+      maxFuse: WEAPONS[type].fuseTime,
+      dropping: false,
+      dropTargetY: pt.y + 0.36,
+      usesLeft: WEAPONS[type].uses,
+    };
+    this.weapons.push(wpn);
+    this.emitEvent('weaponDrop', wpn.x, wpn.y, wpn.z, {
+      weaponType: type,
+      text: `🥋 ${WEAPONS[type].name}`,
+    });
+  }
+
   resetMatch(newConfig?: Partial<MatchConfig>): void {
     if (this.disposed) return;
     if (newConfig) {
@@ -6066,6 +6483,7 @@ export class GameSimulation {
         ...newConfig,
         roster: newConfig.roster ?? this.config.roster,
       });
+      this.customRules = this.resolveCustomRules();
       this.botDifficulty = this.sanitizeDifficulty(this.config.botDifficulty);
       this.soloMode = this.config.soloMode ?? 'classic';
       this.effectiveGameMode = this.resolveEffectiveGameMode();

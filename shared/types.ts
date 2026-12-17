@@ -81,6 +81,29 @@ export type AccessoryId =
 
 export type SkinId = 'classic' | 'golden' | 'sakura' | 'obsidian';
 
+export type TrailId = 'none' | 'rainbow' | 'flame' | 'starlight' | 'snow';
+
+export type TitleId =
+  | 'none'
+  | 'hotpot_god'
+  | 'blackhole_king'
+  | 'parry_master'
+  | 'nunchuck_clown'
+  | 'ice_storm'
+  | 'candy_boss';
+
+export type AchievementId =
+  | 'first_win'
+  | 'ko_10'
+  | 'no_weapon_win'
+  | 'shovel_3'
+  | 'blackhole_3'
+  | 'nunchuck_3'
+  | 'parry_5'
+  | 'candy_5'
+  | 'streak_3'
+  | 'play_10';
+
 export type ChaosMutatorId =
   | 'low_gravity'
   | 'giant'
@@ -103,7 +126,8 @@ export type GameMode =
   | 'koth'
   | 'party_cup'
   | 'candy_heist'
-  | 'hockey';
+  | 'hockey'
+  | 'dojo';
 
 export type BotDifficulty = 'chill' | 'normal' | 'chaos';
 
@@ -118,9 +142,10 @@ export type SoloMode =
   | 'koth'
   | 'party_cup'
   | 'candy_heist'
-  | 'hockey';
+  | 'hockey'
+  | 'dojo';
 
-export type GraphicsQuality = 'high' | 'smooth';
+export type GraphicsQuality = 'high' | 'smooth' | 'ultra';
 
 export type TransportMode = 'solo' | 'p2p-host' | 'p2p-guest' | 'server';
 
@@ -153,6 +178,73 @@ export interface SkinMetadata {
   unlockRule: string;
   minWins?: number;
   minKos?: number;
+}
+
+export interface TrailMetadata {
+  id: TrailId;
+  name: string;
+  emoji: string;
+  colors: string[];
+  description: string;
+}
+
+export interface TitleMetadata {
+  id: TitleId;
+  name: string;
+  badge: string;
+  emoji: string;
+  color: string;
+}
+
+export interface AchievementDef {
+  id: string;
+  name: string;
+  emoji: string;
+  description: string;
+  rewardCoins: number;
+}
+
+export interface CustomMatchRules {
+  oneHitKo: boolean;
+  knockbackMult: 1 | 2;
+  gravityPreset: 'low' | 'normal' | 'heavy';
+  weaponRate: 'off' | 'normal' | 'rain';
+  enablePoisonFog: boolean;
+  enableChaos: boolean;
+  enableColdSwim: boolean;
+}
+
+export interface PublicRoomInfo {
+  roomCode: string;
+  hostName: string;
+  map: MapChoice;
+  gameMode: GameMode;
+  playerCount: number;
+  maxFighters: number;
+  spectatorCount: number;
+  phase: 'lobby' | 'playing';
+}
+
+export interface SessionLeaderEntry {
+  playerId: string;
+  name: string;
+  animal: AnimalId;
+  wins: number;
+  kos: number;
+  selfBonks: number;
+  points: number;
+  winStreak: number;
+}
+
+export interface MatchPlayerStats {
+  kos: number;
+  falls: number;
+  parries: number;
+  selfBonks: number;
+  shovelElims: number;
+  blackholeSurvived: number;
+  candyScored: number;
+  usedWeapon: boolean;
 }
 
 export interface ChaosMutatorMetadata {
@@ -232,6 +324,9 @@ export interface RosterEntry {
   accessory?: AccessoryId;
   loadout?: AccessoryLoadout;
   skin?: SkinId;
+  trail?: TrailId;
+  title?: TitleId;
+  isSpectatorQueue?: boolean;
   team?: TeamId;
   personality?: BotPersonality;
   lastInputSeq?: number;
@@ -244,6 +339,8 @@ export interface MatchConfig {
   botDifficulty?: BotDifficulty;
   soloMode?: SoloMode;
   gameMode?: GameMode;
+  customRules?: CustomMatchRules;
+  localCoop?: boolean;
 }
 
 export interface FighterSnapshot {
@@ -285,6 +382,10 @@ export interface FighterSnapshot {
   accessory?: AccessoryId;
   loadout?: AccessoryLoadout;
   skin?: SkinId;
+  trail?: TrailId;
+  title?: TitleId;
+  onFireStreak?: boolean;
+  isDummy?: boolean;
   team?: TeamId;
   personality?: BotPersonality;
   lastInputSeq?: number;
@@ -611,6 +712,12 @@ export interface GameSnapshot {
   fogRadius?: number | null;
   candies?: CandySnapshot[];
   mapVote?: MapVoteSnapshot | null;
+  sessionLeaderboard?: SessionLeaderEntry[];
+  matchStats?: Record<string, MatchPlayerStats>;
+  customRules?: CustomMatchRules;
+  isReplay?: boolean;
+  replaySpeed?: number;
+  replayFocusId?: string | null;
 }
 
 export interface LobbyPlayer {
@@ -623,6 +730,9 @@ export interface LobbyPlayer {
   accessory?: AccessoryId;
   loadout?: AccessoryLoadout;
   skin?: SkinId;
+  trail?: TrailId;
+  title?: TitleId;
+  isSpectatorQueue?: boolean;
   team?: TeamId;
   p2pReady?: boolean;
 }
@@ -633,6 +743,7 @@ export interface LobbySettings {
   targetScore: number;
   botDifficulty?: BotDifficulty;
   gameMode?: GameMode;
+  customRules?: CustomMatchRules;
 }
 
 export interface LobbyState {
@@ -642,6 +753,8 @@ export interface LobbyState {
   settings: LobbySettings;
   players: LobbyPlayer[];
   maxFighters: number;
+  sessionLeaderboard?: SessionLeaderEntry[];
+  maxRoomPlayers?: number;
 }
 
 export interface LanInfo {
@@ -658,6 +771,8 @@ export type ClientMessage =
       accessory?: AccessoryId;
       loadout?: AccessoryLoadout;
       skin?: SkinId;
+      trail?: TrailId;
+      title?: TitleId;
     }
   | {
       type: 'join_room';
@@ -667,11 +782,14 @@ export type ClientMessage =
       accessory?: AccessoryId;
       loadout?: AccessoryLoadout;
       skin?: SkinId;
+      trail?: TrailId;
+      title?: TitleId;
     }
   | { type: 'select_animal'; animal: AnimalId }
   | { type: 'select_accessory'; accessory: AccessoryId }
   | { type: 'select_loadout'; loadout: AccessoryLoadout }
   | { type: 'select_skin'; skin: SkinId }
+  | { type: 'select_cosmetics'; trail?: TrailId; title?: TitleId }
   | { type: 'select_team'; team: TeamId }
   | { type: 'lobby_chat'; stickerId: string }
   | { type: 'update_settings'; settings: Partial<LobbySettings> }
@@ -684,7 +802,8 @@ export type ClientMessage =
   | { type: 'rtc_signal'; targetId: string; signal: RtcSignalPayload }
   | { type: 'rtc_ready'; ready: boolean }
   | { type: 'p2p_match_ended' }
-  | { type: 'vote_map'; map: MapId };
+  | { type: 'vote_map'; map: MapId }
+  | { type: 'dojo_spawn_weapon'; weapon: WeaponType };
 
 export type ServerMessage =
   | { type: 'room_joined'; roomCode: string; playerId: string; lobby: LobbyState }

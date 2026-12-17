@@ -12,11 +12,15 @@ import type {
   MapChoice,
   MapId,
   PlayerInput,
+  PublicRoomInfo,
   RosterEntry,
   ServerMessage,
   SkinId,
   TeamId,
+  TitleId,
+  TrailId,
   TransportMode,
+  WeaponType,
 } from '../../shared/types';
 import type { IGameSession } from './LocalGameClient';
 import { P2PManager } from './P2PManager';
@@ -127,6 +131,21 @@ export class NetworkClient implements IGameSession {
     return NetworkClient.fetchLanInfo();
   }
 
+  static async fetchPublicRooms(): Promise<PublicRoomInfo[]> {
+    try {
+      const res = await fetch('/api/rooms', { cache: 'no-store' });
+      if (!res.ok) return [];
+      const data = (await res.json()) as { rooms?: PublicRoomInfo[] };
+      return Array.isArray(data.rooms) ? data.rooms : [];
+    } catch {
+      return [];
+    }
+  }
+
+  fetchPublicRooms(): Promise<PublicRoomInfo[]> {
+    return NetworkClient.fetchPublicRooms();
+  }
+
   getTransportMode(): TransportMode {
     return this.transportMode;
   }
@@ -205,10 +224,12 @@ export class NetworkClient implements IGameSession {
     animal: AnimalId,
     accessory?: AccessoryId,
     loadout?: AccessoryLoadout,
-    skin?: SkinId
+    skin?: SkinId,
+    trail?: TrailId,
+    title?: TitleId
   ): void {
     this.connect();
-    this.send({ type: 'create_room', name, animal, accessory, loadout, skin });
+    this.send({ type: 'create_room', name, animal, accessory, loadout, skin, trail, title });
   }
 
   joinRoom(
@@ -217,7 +238,9 @@ export class NetworkClient implements IGameSession {
     animal: AnimalId,
     accessory?: AccessoryId,
     loadout?: AccessoryLoadout,
-    skin?: SkinId
+    skin?: SkinId,
+    trail?: TrailId,
+    title?: TitleId
   ): void {
     this.connect();
     this.send({
@@ -228,6 +251,8 @@ export class NetworkClient implements IGameSession {
       accessory,
       loadout,
       skin,
+      trail,
+      title,
     });
   }
 
@@ -245,6 +270,14 @@ export class NetworkClient implements IGameSession {
 
   selectSkin(skin: SkinId): void {
     this.send({ type: 'select_skin', skin });
+  }
+
+  selectCosmetics(trail?: TrailId, title?: TitleId): void {
+    this.send({ type: 'select_cosmetics', trail, title });
+  }
+
+  spawnDojoWeapon(weapon: WeaponType): void {
+    this.send({ type: 'dojo_spawn_weapon', weapon });
   }
 
   selectTeam(team: TeamId): void {

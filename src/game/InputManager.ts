@@ -1,5 +1,6 @@
 import { SPECTATOR_ITEMS } from '../../shared/constants';
 import type { EmoteType, PlayerInput, SpectatorItemType } from '../../shared/types';
+import { DEFAULT_KEYBINDS, type KeybindConfig } from '../utils/progression';
 
 export type ActionKey =
   | 'jump'
@@ -12,15 +13,8 @@ export type ActionKey =
 
 const MIN_PULSE_MS = 34;
 
-export class InputManager {
-  private readonly canvas: HTMLCanvasElement;
-  private inMatch = false;
-  private seq = 0;
-
-  private readonly heldKeys = new Set<string>();
-  private readonly mouseButtons = new Set<number>();
-
-  private readonly pendingEdge: Record<ActionKey, boolean> = {
+function makeActionFlags(): Record<ActionKey, boolean> {
+  return {
     jump: false,
     punch: false,
     grab: false,
@@ -29,8 +23,10 @@ export class InputManager {
     dodge: false,
     guard: false,
   };
+}
 
-  private readonly pulseUntil: Record<ActionKey, number> = {
+function makeActionPulses(): Record<ActionKey, number> {
+  return {
     jump: 0,
     punch: 0,
     grab: 0,
@@ -39,6 +35,24 @@ export class InputManager {
     dodge: 0,
     guard: 0,
   };
+}
+
+export class InputManager {
+  private readonly canvas: HTMLCanvasElement;
+  private inMatch = false;
+  private localCoop = false;
+  private keybinds: KeybindConfig = { ...DEFAULT_KEYBINDS };
+  private boundKeySet = new Set<string>(Object.values(DEFAULT_KEYBINDS));
+  private seq = 0;
+  private seqP2 = 0;
+
+  private readonly heldKeys = new Set<string>();
+  private readonly mouseButtons = new Set<number>();
+
+  private readonly pendingEdge: Record<ActionKey, boolean> = makeActionFlags();
+  private readonly pulseUntil: Record<ActionKey, number> = makeActionPulses();
+  private readonly pendingEdgeP2: Record<ActionKey, boolean> = makeActionFlags();
+  private readonly pulseUntilP2: Record<ActionKey, number> = makeActionPulses();
 
   private pendingEmote: EmoteType | null = null;
   private spectatorMode = false;
@@ -47,24 +61,9 @@ export class InputManager {
   private touchMoveX = 0;
   private touchMoveZ = 0;
   private touchSprint = false;
-  private readonly touchActions: Record<ActionKey, boolean> = {
-    jump: false,
-    punch: false,
-    grab: false,
-    dropkick: false,
-    headbutt: false,
-    dodge: false,
-    guard: false,
-  };
-  private prevGamepadActions: Record<ActionKey, boolean> = {
-    jump: false,
-    punch: false,
-    grab: false,
-    dropkick: false,
-    headbutt: false,
-    dodge: false,
-    guard: false,
-  };
+  private readonly touchActions: Record<ActionKey, boolean> = makeActionFlags();
+  private prevGamepadActions: Record<ActionKey, boolean> = makeActionFlags();
+  private prevGamepad2Actions: Record<ActionKey, boolean> = makeActionFlags();
 
   private readonly handleKeyDown = (e: KeyboardEvent): void => {
     if (this.isTextInputFocused(e.target)) {
@@ -84,27 +83,26 @@ export class InputManager {
     this.heldKeys.add(code);
 
     if (isFreshPress) {
-      if (code === 'Space') {
-        this.latchAction('jump');
-      } else if (code === 'KeyJ') {
-        this.latchAction('punch');
-      } else if (code === 'KeyK') {
-        this.latchAction('grab');
-      } else if (code === 'KeyL' || code === 'KeyQ') {
-        this.latchAction('dropkick');
-      } else if (code === 'KeyF' || code === 'KeyE') {
-        this.latchAction('headbutt');
-      } else if (code === 'KeyC' || code === 'ShiftRight') {
-        this.latchAction('dodge');
-      } else if (code === 'KeyR' || code === 'KeyG') {
-        this.latchAction('guard');
-      } else if (code === 'Digit1' || code === 'Numpad1') {
+      const p1Act = this.matchP1PressedAction(code);
+      if (p1Act) {
+        this.latchAction(p1Act);
+      }
+
+      if (this.localCoop) {
+        const p2Act = this.matchP2PressedAction(code);
+        if (p2Act) {
+          this.latchP2Action(p2Act);
+        }
+      }
+
+      const allowNumpadShortcuts = !this.localCoop;
+      if (code === 'Digit1' || (allowNumpadShortcuts && code === 'Numpad1')) {
         this.handleDigitShortcut(0, 'wave');
-      } else if (code === 'Digit2' || code === 'Numpad2') {
+      } else if (code === 'Digit2' || (allowNumpadShortcuts && code === 'Numpad2')) {
         this.handleDigitShortcut(1, 'dance');
-      } else if (code === 'Digit3' || code === 'Numpad3') {
+      } else if (code === 'Digit3' || (allowNumpadShortcuts && code === 'Numpad3')) {
         this.handleDigitShortcut(2, 'angry');
-      } else if (code === 'Digit4' || code === 'Numpad4') {
+      } else if (code === 'Digit4' || (allowNumpadShortcuts && code === 'Numpad4')) {
         this.handleDigitShortcut(3, 'help');
       }
     }
@@ -161,6 +159,16 @@ export class InputManager {
     }
   }
 
+  setKeybinds(cfg: KeybindConfig): void {
+    this.keybinds = { ...cfg };
+    this.boundKeySet = new Set<string>(Object.values(this.keybinds));
+  }
+
+  setLocalCoop(enabled: boolean): void {
+    this.localCoop = enabled;
+    this.resetState();
+  }
+
   setSpectatorMode(active: boolean): void {
     this.spectatorMode = active;
   }
@@ -211,13 +219,21 @@ export class InputManager {
     let moveX = 0;
     let moveZ = 0;
 
-    if (this.heldKeys.has('KeyA') || this.heldKeys.has('ArrowLeft')) moveX -= 1;
-    if (this.heldKeys.has('KeyD') || this.heldKeys.has('ArrowRight')) moveX += 1;
-    if (this.heldKeys.has('KeyW') || this.heldKeys.has('ArrowUp')) moveZ -= 1;
-    if (this.heldKeys.has('KeyS') || this.heldKeys.has('ArrowDown')) moveZ += 1;
+    if (this.heldKeys.has(this.keybinds.moveLeft) || (!this.localCoop && this.heldKeys.has('ArrowLeft'))) {
+      moveX -= 1;
+    }
+    if (this.heldKeys.has(this.keybinds.moveRight) || (!this.localCoop && this.heldKeys.has('ArrowRight'))) {
+      moveX += 1;
+    }
+    if (this.heldKeys.has(this.keybinds.moveUp) || (!this.localCoop && this.heldKeys.has('ArrowUp'))) {
+      moveZ -= 1;
+    }
+    if (this.heldKeys.has(this.keybinds.moveDown) || (!this.localCoop && this.heldKeys.has('ArrowDown'))) {
+      moveZ += 1;
+    }
 
-    let sprint = this.heldKeys.has('ShiftLeft');
-    const gp = this.pollGamepad();
+    let sprint = this.heldKeys.has(this.keybinds.sprint);
+    const gp = this.pollGamepad(0);
 
     moveX += gp.moveX + this.touchMoveX;
     moveZ += gp.moveZ + this.touchMoveZ;
@@ -234,49 +250,37 @@ export class InputManager {
 
     const jump = this.consumeAction(
       'jump',
-      this.heldKeys.has('Space') || gp.jump || this.touchActions.jump,
+      this.isP1ActionHeld('jump') || gp.jump || this.touchActions.jump,
       now
     );
     const punch = this.consumeAction(
       'punch',
-      this.heldKeys.has('KeyJ') || this.mouseButtons.has(0) || gp.punch || this.touchActions.punch,
+      this.isP1ActionHeld('punch') || this.mouseButtons.has(0) || gp.punch || this.touchActions.punch,
       now
     );
     const grab = this.consumeAction(
       'grab',
-      this.heldKeys.has('KeyK') || this.mouseButtons.has(2) || gp.grab || this.touchActions.grab,
+      this.isP1ActionHeld('grab') || this.mouseButtons.has(2) || gp.grab || this.touchActions.grab,
       now
     );
     const dropkick = this.consumeAction(
       'dropkick',
-      this.heldKeys.has('KeyL') ||
-        this.heldKeys.has('KeyQ') ||
-        gp.dropkick ||
-        this.touchActions.dropkick,
+      this.isP1ActionHeld('dropkick') || gp.dropkick || this.touchActions.dropkick,
       now
     );
     const headbutt = this.consumeAction(
       'headbutt',
-      this.heldKeys.has('KeyF') ||
-        this.heldKeys.has('KeyE') ||
-        gp.headbutt ||
-        this.touchActions.headbutt,
+      this.isP1ActionHeld('headbutt') || gp.headbutt || this.touchActions.headbutt,
       now
     );
     const dodge = this.consumeAction(
       'dodge',
-      this.heldKeys.has('KeyC') ||
-        this.heldKeys.has('ShiftRight') ||
-        gp.dodge ||
-        this.touchActions.dodge,
+      this.isP1ActionHeld('dodge') || gp.dodge || this.touchActions.dodge,
       now
     );
     const guard = this.consumeAction(
       'guard',
-      this.heldKeys.has('KeyR') ||
-        this.heldKeys.has('KeyG') ||
-        gp.guard ||
-        this.touchActions.guard,
+      this.isP1ActionHeld('guard') || gp.guard || this.touchActions.guard,
       now
     );
 
@@ -302,6 +306,99 @@ export class InputManager {
     };
   }
 
+  getP2Input(): PlayerInput {
+    const now = performance.now();
+    if (!this.inMatch || !this.localCoop) {
+      return {
+        moveX: 0,
+        moveZ: 0,
+        sprint: false,
+        jump: false,
+        punch: false,
+        grab: false,
+        dropkick: false,
+        headbutt: false,
+        dodge: false,
+        guard: false,
+        emote: null,
+        seq: this.seqP2,
+      };
+    }
+
+    let moveX = 0;
+    let moveZ = 0;
+    if (this.heldKeys.has('ArrowLeft')) moveX -= 1;
+    if (this.heldKeys.has('ArrowRight')) moveX += 1;
+    if (this.heldKeys.has('ArrowUp')) moveZ -= 1;
+    if (this.heldKeys.has('ArrowDown')) moveZ += 1;
+
+    const gp2 = this.pollGamepad(1);
+    moveX += gp2.moveX;
+    moveZ += gp2.moveZ;
+
+    const mag = Math.hypot(moveX, moveZ);
+    if (mag > 1) {
+      moveX /= mag;
+      moveZ /= mag;
+    } else if (mag < 0.01) {
+      moveX = 0;
+      moveZ = 0;
+    }
+
+    const sprint = this.heldKeys.has('ShiftRight') || gp2.sprint;
+    const jump = this.consumeP2Action(
+      'jump',
+      this.heldKeys.has('Numpad0') || this.heldKeys.has('Enter') || gp2.jump,
+      now
+    );
+    const punch = this.consumeP2Action(
+      'punch',
+      this.heldKeys.has('Numpad1') || this.heldKeys.has('Slash') || gp2.punch,
+      now
+    );
+    const grab = this.consumeP2Action(
+      'grab',
+      this.heldKeys.has('Numpad2') || this.heldKeys.has('Period') || gp2.grab,
+      now
+    );
+    const dropkick = this.consumeP2Action(
+      'dropkick',
+      this.heldKeys.has('Numpad3') || this.heldKeys.has('Comma') || gp2.dropkick,
+      now
+    );
+    const headbutt = this.consumeP2Action(
+      'headbutt',
+      this.heldKeys.has('Numpad4') || this.heldKeys.has('Semicolon') || gp2.headbutt,
+      now
+    );
+    const dodge = this.consumeP2Action(
+      'dodge',
+      this.heldKeys.has('Numpad5') || this.heldKeys.has('Quote') || gp2.dodge,
+      now
+    );
+    const guard = this.consumeP2Action(
+      'guard',
+      this.heldKeys.has('Numpad6') || this.heldKeys.has('BracketRight') || gp2.guard,
+      now
+    );
+
+    this.seqP2 += 1;
+    return {
+      moveX,
+      moveZ,
+      sprint,
+      jump,
+      punch,
+      grab,
+      dropkick,
+      headbutt,
+      dodge,
+      guard,
+      emote: null,
+      seq: this.seqP2,
+    };
+  }
+
   dispose(): void {
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
@@ -322,9 +419,70 @@ export class InputManager {
     (Object.keys(this.pendingEdge) as ActionKey[]).forEach((k) => {
       this.pendingEdge[k] = false;
       this.pulseUntil[k] = 0;
+      this.pendingEdgeP2[k] = false;
+      this.pulseUntilP2[k] = 0;
       this.prevGamepadActions[k] = false;
+      this.prevGamepad2Actions[k] = false;
       this.touchActions[k] = false;
     });
+  }
+
+  private isSecondaryP1Alias(code: string, action: ActionKey): boolean {
+    if (this.boundKeySet.has(code)) return false;
+    if (action === 'dropkick') return code === 'KeyQ';
+    if (action === 'headbutt') return code === 'KeyE';
+    if (action === 'guard') return code === 'KeyG';
+    if (action === 'dodge') return !this.localCoop && code === 'ShiftRight';
+    return false;
+  }
+
+  private isP1ActionHeld(action: ActionKey): boolean {
+    if (this.heldKeys.has(this.keybinds[action])) return true;
+    if (action === 'dropkick' && this.isSecondaryP1Alias('KeyQ', 'dropkick') && this.heldKeys.has('KeyQ')) {
+      return true;
+    }
+    if (action === 'headbutt' && this.isSecondaryP1Alias('KeyE', 'headbutt') && this.heldKeys.has('KeyE')) {
+      return true;
+    }
+    if (action === 'guard' && this.isSecondaryP1Alias('KeyG', 'guard') && this.heldKeys.has('KeyG')) {
+      return true;
+    }
+    if (action === 'dodge' && this.isSecondaryP1Alias('ShiftRight', 'dodge') && this.heldKeys.has('ShiftRight')) {
+      return true;
+    }
+    return false;
+  }
+
+  private matchP1PressedAction(code: string): ActionKey | null {
+    const actions: ActionKey[] = ['jump', 'punch', 'grab', 'dropkick', 'headbutt', 'dodge', 'guard'];
+    for (const act of actions) {
+      if (code === this.keybinds[act] || this.isSecondaryP1Alias(code, act)) {
+        return act;
+      }
+    }
+    return null;
+  }
+
+  private matchP2PressedAction(code: string): ActionKey | null {
+    if (code === 'Numpad0' || code === 'Enter') return 'jump';
+    if (code === 'Numpad1' || code === 'Slash') return 'punch';
+    if (code === 'Numpad2' || code === 'Period') return 'grab';
+    if (code === 'Numpad3' || code === 'Comma') return 'dropkick';
+    if (code === 'Numpad4' || code === 'Semicolon') return 'headbutt';
+    if (code === 'Numpad5' || code === 'Quote') return 'dodge';
+    if (code === 'Numpad6' || code === 'BracketRight') return 'guard';
+    return null;
+  }
+
+  private latchP2Action(action: ActionKey): void {
+    this.pendingEdgeP2[action] = true;
+    this.pulseUntilP2[action] = performance.now() + MIN_PULSE_MS;
+  }
+
+  private consumeP2Action(action: ActionKey, held: boolean, now: number): boolean {
+    const active = held || this.pendingEdgeP2[action] || now < this.pulseUntilP2[action];
+    this.pendingEdgeP2[action] = false;
+    return active;
   }
 
   private handleDigitShortcut(index: number, emote: EmoteType): void {
@@ -362,14 +520,16 @@ export class InputManager {
   private shouldPreventScroll(code: string): boolean {
     return (
       code === 'Space' ||
+      code === this.keybinds.jump ||
       code === 'ArrowUp' ||
       code === 'ArrowDown' ||
       code === 'ArrowLeft' ||
-      code === 'ArrowRight'
+      code === 'ArrowRight' ||
+      (this.localCoop && (code === 'Slash' || code === 'Quote'))
     );
   }
 
-  private pollGamepad(): {
+  private pollGamepad(playerSlot = 0): {
     moveX: number;
     moveZ: number;
     sprint: boolean;
@@ -399,13 +559,14 @@ export class InputManager {
     }
 
     const pads = navigator.getGamepads();
-    let pad: Gamepad | null = null;
+    const connected: Gamepad[] = [];
     for (let i = 0; i < pads.length; i += 1) {
-      if (pads[i]?.connected) {
-        pad = pads[i];
-        break;
+      const p = pads[i];
+      if (p?.connected) {
+        connected.push(p);
       }
     }
+    const pad = connected[playerSlot] ?? null;
     if (!pad) {
       return empty;
     }
@@ -432,11 +593,16 @@ export class InputManager {
     const dodge = btn(8) || btn(10);
     const guard = btn(9) || btn(11);
 
+    const prevMap = playerSlot === 1 ? this.prevGamepad2Actions : this.prevGamepadActions;
     const checkEdge = (action: ActionKey, pressed: boolean): void => {
-      if (pressed && !this.prevGamepadActions[action]) {
-        this.latchAction(action);
+      if (pressed && !prevMap[action]) {
+        if (playerSlot === 1) {
+          this.latchP2Action(action);
+        } else {
+          this.latchAction(action);
+        }
       }
-      this.prevGamepadActions[action] = pressed;
+      prevMap[action] = pressed;
     };
 
     checkEdge('jump', jump);
