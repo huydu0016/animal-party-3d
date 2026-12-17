@@ -1,9 +1,10 @@
 services:
   - type: web
-    name: animal-party-3d
+    name: animal-party-3d-sg
     runtime: node
     plan: free
     region: singapore
+    autoDeploy: true
     buildCommand: npm install --include=dev && npm run build
     startCommand: npm start
     healthCheckPath: /api/lan-info
