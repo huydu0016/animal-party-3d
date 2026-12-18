@@ -610,7 +610,7 @@ export class UIManager {
     logoRow.className = 'ap-logo-row';
     const logo = document.createElement('div');
     logo.className = 'ap-logo-badge';
-    logo.textContent = '🐾 ANIMAL PARTY';
+    logo.textContent = '🐾 FLUFFY BRAWL';
     const seasonPill = document.createElement('span');
     seasonPill.className = 'ap-season-pill';
     seasonPill.textContent = '🎄 Giáng Sinh Ấm Cúng';
@@ -619,7 +619,7 @@ export class UIManager {
     subRow.className = 'ap-sub-row';
     const sub = document.createElement('div');
     sub.className = 'ap-subtitle';
-    sub.textContent = 'Đấu Trường Thú Bông 3D';
+    sub.textContent = 'Đại Chiến Thú Bông 3D';
     const profileBadge = document.createElement('span');
     profileBadge.className = 'ap-profile-badge';
     profileBadge.textContent = `🏆 ${this.profileSummary.wins} Thắng · ${this.profileSummary.kos} KO`;
@@ -1679,13 +1679,13 @@ export class UIManager {
     presetRow.append(presetSelect, saveBtn, delSavedBtn);
     dock.appendChild(presetRow);
 
-    // AP2 Share Code row
+    // FB2 Share Code row
     const codeRow = document.createElement('div');
     codeRow.className = 'ap-editor-code-row';
     const codeInput = document.createElement('input');
     codeInput.type = 'text';
     codeInput.className = 'ap-input ap-editor-code-input';
-    codeInput.placeholder = 'Mã chia sẻ AP2-...';
+    codeInput.placeholder = 'Mã chia sẻ FB2-...';
     const copyCodeBtn = document.createElement('button');
     copyCodeBtn.type = 'button';
     copyCodeBtn.className = 'ap-btn ap-btn-blue ap-btn-xs';
@@ -1700,7 +1700,7 @@ export class UIManager {
     importBtn.addEventListener('click', () => {
       const parsed = decodeCustomMapCode(codeInput.value);
       if (!parsed) {
-        this.showErrorToast('Mã AP2-... không hợp lệ!');
+        this.showErrorToast('Mã chia sẻ đấu trường không hợp lệ!');
         return;
       }
       draft = parsed;
@@ -1746,7 +1746,7 @@ export class UIManager {
 
     const hint = document.createElement('div');
     hint.className = 'ap-editor-hint';
-    hint.textContent = '🛠️ Xem trước 3D trực tiếp · Nhấp vào lưới bên trái để xây & chia sẻ mã AP2-!';
+    hint.textContent = '🛠️ Xem trước 3D trực tiếp · Nhấp vào lưới bên trái để xây & chia sẻ mã FB2-!';
 
     wrapper.append(dock, hint);
     this.screenEl.appendChild(wrapper);
@@ -4043,7 +4043,7 @@ export class UIManager {
 
     const polaroidImg = document.createElement('img');
     polaroidImg.className = `ap-polaroid-img${this.polaroidDataUrl ? '' : ' ap-hidden'}`;
-    polaroidImg.alt = 'Ảnh kỷ niệm Polaroid Animal Party';
+    polaroidImg.alt = 'Ảnh kỷ niệm Polaroid Fluffy Brawl';
     if (this.polaroidDataUrl) {
       polaroidImg.src = this.polaroidDataUrl;
     }
@@ -4051,7 +4051,7 @@ export class UIManager {
     const polaroidDownload = document.createElement('a');
     polaroidDownload.className = `ap-btn ap-btn-blue ap-btn-sm ap-polaroid-dl${this.polaroidDataUrl ? '' : ' ap-hidden'}`;
     polaroidDownload.textContent = '📸 Tải Ảnh Polaroid';
-    polaroidDownload.download = `animal-party-podium-${Date.now()}.png`;
+    polaroidDownload.download = `fluffy-brawl-podium-${Date.now()}.png`;
     if (this.polaroidDataUrl) {
       polaroidDownload.href = this.polaroidDataUrl;
     }
@@ -4753,7 +4753,7 @@ export class UIManager {
           const dl = document.createElement('a');
           dl.className = 'ap-btn ap-btn-blue ap-btn-xs';
           dl.href = p.dataUrl;
-          dl.download = `animal-party-${p.createdAt}.png`;
+          dl.download = `fluffy-brawl-${p.createdAt}.png`;
           dl.textContent = '⬇️ Tải';
           dl.style.textDecoration = 'none';
 
@@ -4812,17 +4812,17 @@ export class UIManager {
         }
         body.innerHTML = '';
 
-        // Preset Switcher (Official Party Animals vs Office) + Mouse Cheat-Sheet
+        // Preset Switcher (Brawler Default vs Office) + Mouse Cheat-Sheet
         const presetWrap = document.createElement('div');
         presetWrap.className = 'ap-preset-bar';
         const partyBtn = document.createElement('button');
         partyBtn.type = 'button';
-        partyBtn.className = `ap-btn ap-btn-sm ap-preset-btn${this.controlPreset === 'party_animals' ? ' is-active' : ''}`;
-        partyBtn.textContent = '🐾 Party Animals Chuẩn (Gốc — Mặc định)';
+        partyBtn.className = `ap-btn ap-btn-sm ap-preset-btn${this.controlPreset === 'brawler' ? ' is-active' : ''}`;
+        partyBtn.textContent = '🐾 Chuẩn Đối Kháng (Mặc định)';
         partyBtn.addEventListener('click', () => {
           cleanupCapture();
-          this.controlPreset = 'party_animals';
-          const next = this.callbacks.onSelectControlPreset?.('party_animals');
+          this.controlPreset = 'brawler';
+          const next = this.callbacks.onSelectControlPreset?.('brawler');
           if (next) {
             draft = { ...next };
             this.keybinds = { ...next };
@@ -4851,7 +4851,7 @@ export class UIManager {
         const mouseBadge = document.createElement('div');
         mouseBadge.className = 'ap-mouse-summary-card';
         mouseBadge.innerHTML =
-          this.controlPreset === 'party_animals'
+          this.controlPreset === 'brawler'
             ? `<span style="white-space:nowrap"><span class="ap-kbd">WASD</span> Chạy</span> · <span style="white-space:nowrap"><span class="ap-kbd">Shift</span> Tăng tốc</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.jump))}</span> Nhảy</span> · <span style="white-space:nowrap">🖱️ <strong>Trái</strong>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.punch))}</span>: Đấm</span> · <span style="white-space:nowrap">🖱️ <strong>Phải</strong>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.dropkick))}</span>: Đá/Ném</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.grab))}</span>/<span class="ap-kbd">E</span>: Ôm</span> · <span style="white-space:nowrap">🖱️ <strong>Giữa</strong>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.headbutt))}</span>: Húc</span> · <span style="white-space:nowrap"><span class="ap-kbd">Shift+L</span>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.dodge))}</span>: Lăn né</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.guard))}</span>: Đỡ</span> · <span style="white-space:nowrap"><span class="ap-kbd">X</span>: ULT</span>`
             : `<span style="white-space:nowrap">🖱️ <strong>Trái</strong>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.punch))}</span>: Đấm/Gồng</span> · <span style="white-space:nowrap">🖱️ <strong>Phải</strong>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.grab))}</span>: Ôm &amp; Nhặt</span> · <span style="white-space:nowrap">🖱️ <strong>Giữa</strong>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.dropkick))}</span>: Đá Bay</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.jump))}</span>: Nhảy</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.headbutt))}</span>: Húc</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.dodge))}</span>: Né</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.guard))}</span>: Đỡ</span> · <span style="white-space:nowrap"><span class="ap-kbd">X</span>: ULT</span>`;
 
@@ -4901,10 +4901,10 @@ export class UIManager {
         const resetBtn = document.createElement('button');
         resetBtn.type = 'button';
         resetBtn.className = 'ap-btn ap-btn-yellow ap-btn-sm';
-        resetBtn.textContent = '↺ Khôi phục mặc định (Party Animals)';
+        resetBtn.textContent = '↺ Khôi phục mặc định (Chuẩn Đối Kháng)';
         resetBtn.addEventListener('click', () => {
           cleanupCapture();
-          this.controlPreset = 'party_animals';
+          this.controlPreset = 'brawler';
           const def = this.callbacks.onResetKeybinds?.() ?? { ...DEFAULT_KEYBINDS };
           draft = { ...def };
           this.keybinds = { ...def };
@@ -5170,7 +5170,7 @@ export class UIManager {
   private buildMatchControlsHtml(): string {
     const k = this.keybinds;
     const mv = `${this.escapeHtml(this.formatKeyCode(k.moveUp))}${this.escapeHtml(this.formatKeyCode(k.moveLeft))}${this.escapeHtml(this.formatKeyCode(k.moveDown))}${this.escapeHtml(this.formatKeyCode(k.moveRight))}`;
-    if (this.controlPreset === 'party_animals') {
+    if (this.controlPreset === 'brawler') {
       return `<span class="ap-kbd">${mv}</span> Chạy · <span class="ap-kbd">Shift</span> Tăng tốc · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.jump))}</span> Nhảy · <span class="ap-kbd">Trái/${this.escapeHtml(this.formatKeyCode(k.punch))}</span> Đấm · <span class="ap-kbd">Phải/${this.escapeHtml(this.formatKeyCode(k.dropkick))}</span> Đá/Ném · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.grab))}/E</span> Ôm · <span class="ap-kbd">Giữa/${this.escapeHtml(this.formatKeyCode(k.headbutt))}</span> Húc · <span class="ap-kbd">Shift+L/${this.escapeHtml(this.formatKeyCode(k.dodge))}</span> Lăn né · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.guard))}</span> Đỡ · <span class="ap-kbd">X</span> ULT`;
     }
     return `<span class="ap-kbd">Trái/${this.escapeHtml(this.formatKeyCode(k.punch))}</span> Đấm · <span class="ap-kbd">Phải/${this.escapeHtml(this.formatKeyCode(k.grab))}</span> Ôm · <span class="ap-kbd">Giữa/${this.escapeHtml(this.formatKeyCode(k.dropkick))}</span> Đá bay · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.jump))}</span> Nhảy · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.headbutt))}</span> Húc · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.dodge))}</span> Né · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.guard))}</span> Đỡ · <span class="ap-kbd">X</span> ULT`;
@@ -5179,7 +5179,7 @@ export class UIManager {
   private buildFirstHintHtml(): string {
     const k = this.keybinds;
     const mv = `${this.escapeHtml(this.formatKeyCode(k.moveUp))}${this.escapeHtml(this.formatKeyCode(k.moveLeft))}${this.escapeHtml(this.formatKeyCode(k.moveDown))}${this.escapeHtml(this.formatKeyCode(k.moveRight))}`;
-    if (this.controlPreset === 'party_animals') {
+    if (this.controlPreset === 'brawler') {
       return `💡 <span class="ap-kbd">${mv}</span> Chạy · <span class="ap-kbd">Shift</span> Tăng tốc · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.jump))}</span> Nhảy · <span class="ap-kbd">Trái/${this.escapeHtml(this.formatKeyCode(k.punch))}</span> Đấm · <span class="ap-kbd">Phải/${this.escapeHtml(this.formatKeyCode(k.dropkick))}</span> Đá/Ném · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.grab))}/E</span> Ôm · <span class="ap-kbd">X</span> ULT · <span class="ap-kbd">P</span> Chụp ảnh!`;
     }
     return `💡 <span class="ap-kbd">${mv}</span> Chạy · <span class="ap-kbd">Trái/${this.escapeHtml(this.formatKeyCode(k.punch))}</span> Đấm · <span class="ap-kbd">Phải/${this.escapeHtml(this.formatKeyCode(k.grab))}</span> Ôm · <span class="ap-kbd">Giữa/${this.escapeHtml(this.formatKeyCode(k.dropkick))}</span> Đá bay · <span class="ap-kbd">X</span> ULT · <span class="ap-kbd">P</span> Chụp ảnh!`;

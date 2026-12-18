@@ -47,7 +47,7 @@ export const OFFICE_KEYBINDS: KeybindConfig = {
   sprint: 'ShiftLeft',
 };
 
-export const PARTY_ANIMALS_KEYBINDS: KeybindConfig = {
+export const BRAWLER_KEYBINDS: KeybindConfig = {
   moveUp: 'KeyW',
   moveDown: 'KeyS',
   moveLeft: 'KeyA',
@@ -62,7 +62,7 @@ export const PARTY_ANIMALS_KEYBINDS: KeybindConfig = {
   sprint: 'ShiftLeft',
 };
 
-export const DEFAULT_KEYBINDS: KeybindConfig = { ...PARTY_ANIMALS_KEYBINDS };
+export const DEFAULT_KEYBINDS: KeybindConfig = { ...BRAWLER_KEYBINDS };
 
 export const CAPSULE_COST = 50;
 const DUPLICATE_REFUND_COINS = 20;
@@ -834,11 +834,11 @@ export function saveKeybinds(cfg: KeybindConfig): void {
 }
 
 export function resetKeybinds(): KeybindConfig {
-  return applyControlPreset('party_animals');
+  return applyControlPreset('brawler');
 }
 
 function normalizeControlPreset(raw: unknown): ControlPresetId {
-  return raw === 'office' ? 'office' : 'party_animals';
+  return raw === 'office' ? 'office' : 'brawler';
 }
 
 export function loadControlPreset(): ControlPresetId {
@@ -854,7 +854,7 @@ export function applyControlPreset(preset: ControlPresetId): KeybindConfig {
   const normalized = normalizeControlPreset(preset);
   saveControlPreset(normalized);
   const cfg: KeybindConfig =
-    normalized === 'office' ? { ...OFFICE_KEYBINDS } : { ...PARTY_ANIMALS_KEYBINDS };
+    normalized === 'office' ? { ...OFFICE_KEYBINDS } : { ...BRAWLER_KEYBINDS };
   saveKeybinds(cfg);
   return cfg;
 }

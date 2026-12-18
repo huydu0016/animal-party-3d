@@ -14,7 +14,7 @@ export type ActionKey =
 
 const MIN_PULSE_MS = 34;
 
-const SEC_GRAB_PARTY: readonly string[] = ['KeyE'];
+const SEC_GRAB_BRAWLER: readonly string[] = ['KeyE'];
 const SEC_GRAB_OFFICE: readonly string[] = ['KeyK'];
 const SEC_DROPKICK: readonly string[] = ['KeyQ'];
 const SEC_HEADBUTT: readonly string[] = ['KeyF'];
@@ -68,7 +68,7 @@ export class InputManager {
   private readonly canvas: HTMLCanvasElement;
   private inMatch = false;
   private localCoop = false;
-  private controlPreset: ControlPresetId = 'party_animals';
+  private controlPreset: ControlPresetId = 'brawler';
   private keybinds: KeybindConfig = { ...DEFAULT_KEYBINDS };
   private boundKeySet = new Set<string>(Object.values(DEFAULT_KEYBINDS));
   private seq = 0;
@@ -240,7 +240,7 @@ export class InputManager {
   }
 
   setControlPreset(preset: ControlPresetId): void {
-    this.controlPreset = preset === 'office' ? 'office' : 'party_animals';
+    this.controlPreset = preset === 'office' ? 'office' : 'brawler';
     this.resetState();
   }
 
@@ -409,13 +409,13 @@ export class InputManager {
     const mousePunch = this.mouseButtons.has(0);
     const mouseGrab = this.controlPreset === 'office' && this.mouseButtons.has(2);
     const mouseDropkick =
-      this.controlPreset === 'party_animals'
+      this.controlPreset === 'brawler'
         ? this.mouseButtons.has(2)
         : this.mouseButtons.has(1);
     const mouseHeadbutt =
-      this.controlPreset === 'party_animals' && this.mouseButtons.has(1) && !sprint;
+      this.controlPreset === 'brawler' && this.mouseButtons.has(1) && !sprint;
     const mouseDodge =
-      this.controlPreset === 'party_animals' && this.mouseButtons.has(1) && sprint;
+      this.controlPreset === 'brawler' && this.mouseButtons.has(1) && sprint;
 
     const jump = this.consumeAction(
       'jump',
@@ -627,7 +627,7 @@ export class InputManager {
   }
 
   private resolveMouseAction(button: number, sprintHeld: boolean): ActionKey | null {
-    if (this.controlPreset === 'party_animals') {
+    if (this.controlPreset === 'brawler') {
       if (button === 0) return 'punch';
       if (button === 2) return 'dropkick';
       if (button === 1) return sprintHeld ? 'dodge' : 'headbutt';
@@ -642,7 +642,7 @@ export class InputManager {
   private getSecondaryP1Codes(action: ActionKey): readonly string[] {
     switch (action) {
       case 'grab':
-        return this.controlPreset === 'party_animals' ? SEC_GRAB_PARTY : SEC_GRAB_OFFICE;
+        return this.controlPreset === 'brawler' ? SEC_GRAB_BRAWLER : SEC_GRAB_OFFICE;
       case 'dropkick':
         return SEC_DROPKICK;
       case 'headbutt':
@@ -665,7 +665,7 @@ export class InputManager {
 
   private isSprintRollComboHeld(): boolean {
     return (
-      this.controlPreset === 'party_animals' &&
+      this.controlPreset === 'brawler' &&
       this.heldKeys.has(this.keybinds.sprint) &&
       this.heldKeys.has(this.keybinds.headbutt)
     );
@@ -676,7 +676,7 @@ export class InputManager {
       return true;
     }
     if (action !== 'ult' && this.heldKeys.has(this.keybinds[action])) {
-      // In Party Animals preset, Shift + Headbutt (KeyL) performs Commando Roll instead of Headbutt
+      // In Brawler preset, Shift + Headbutt (KeyL) performs Commando Roll instead of Headbutt
       if (!(action === 'headbutt' && this.isSprintRollComboHeld())) {
         return true;
       }
@@ -691,7 +691,7 @@ export class InputManager {
 
   private matchP1PressedAction(code: string): ActionKey | null {
     if (
-      this.controlPreset === 'party_animals' &&
+      this.controlPreset === 'brawler' &&
       code === this.keybinds.headbutt &&
       this.heldKeys.has(this.keybinds.sprint)
     ) {

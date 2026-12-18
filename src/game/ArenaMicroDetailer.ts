@@ -1567,7 +1567,7 @@ function buildStadiumDetails(parent: THREE.Group, updaters: UpdaterFn[]): void {
   const ledLeft = new THREE.Mesh(
     new THREE.PlaneGeometry(10.5, 0.92),
     new THREE.MeshStandardMaterial({
-      map: getSponsorLedTexture('ANIMAL PARTY WINTER CUP', '#0f172a', '#ffd23f'),
+      map: getSponsorLedTexture('FLUFFY BRAWL WINTER CUP', '#0f172a', '#ffd23f'),
       emissive: 0xffc83d,
       emissiveIntensity: 0.35,
     })

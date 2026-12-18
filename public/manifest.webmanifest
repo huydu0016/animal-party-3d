@@ -1,7 +1,7 @@
 {
-  "name": "Animal Party — Đấu Trường Thú Bông 3D",
-  "short_name": "Animal Party",
-  "description": "Đấu trường vật lý thú bông 3D nhiều người chơi vui nhộn!",
+  "name": "Fluffy Brawl — Đại Chiến Thú Bông 3D",
+  "short_name": "Fluffy Brawl",
+  "description": "Đại chiến vật lý thú bông 3D nhiều người chơi vui nhộn!",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

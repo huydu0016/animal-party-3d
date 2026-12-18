@@ -3411,9 +3411,9 @@ export class ArenaRenderer {
     ctx.fillRect(0, 0, 512, 128);
 
     const panels: Array<{ bg: string; fg: string; label: string }> = [
-      { bg: '#e63946', fg: '#ffffff', label: 'ANIMAL CUP' },
+      { bg: '#e63946', fg: '#ffffff', label: 'FLUFFY CUP' },
       { bg: '#ffd166', fg: '#1d2738', label: 'SIÊU CÚP 3D' },
-      { bg: '#1e88e5', fg: '#ffffff', label: 'PARTY SPORTS' },
+      { bg: '#1e88e5', fg: '#ffffff', label: 'BRAWL SPORTS' },
     ];
     const pw = 512 / panels.length;
     panels.forEach((p, idx) => {
@@ -3574,7 +3574,7 @@ export class ArenaRenderer {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#ffd166';
-    ctx.fillText('ANIMAL CUP', 256, 48);
+    ctx.fillText('FLUFFY CUP', 256, 48);
     ctx.font = '800 22px "Be Vietnam Pro", system-ui, sans-serif';
     ctx.fillStyle = '#8ef9f3';
     ctx.fillText('SÂN CỎ SIÊU CÚP', 256, 88);
@@ -4878,7 +4878,7 @@ export class ArenaRenderer {
   private buildSubmarine(): void {
     const { map: deckTex, bumpMap: deckBumpTex } = this.createSteelDeckTextures();
     const chevronTex = this.createHazardChevronTexture();
-    const markTex = this.createDeckMarkTexture('AP-07');
+    const markTex = this.createDeckMarkTexture('FB-07');
     const hatchStencilTex = this.createHatchStencilTexture();
     const grateTex = this.createDrainGrateTexture();
 
@@ -4929,7 +4929,7 @@ export class ArenaRenderer {
     this.root.add(hull);
     this.floorMeshes.push(hull);
 
-    // AP-07 & Circular Escape Hatch Deck Stencils (y = 0.004)
+    // FB-07 & Circular Escape Hatch Deck Stencils (y = 0.004)
     const markMat = new THREE.MeshBasicMaterial({ map: markTex, transparent: true, depthWrite: false });
     const hatchStencilMat = new THREE.MeshBasicMaterial({
       map: hatchStencilTex,

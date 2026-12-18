@@ -2319,11 +2319,11 @@ export class GameController {
   private handleResetKeybinds(): KeybindConfig {
     this.sound.unlock();
     this.sound.playUiClick();
-    this.controlPreset = 'party_animals';
+    this.controlPreset = 'brawler';
     this.keybinds = resetKeybinds();
-    this.input.setControlPreset('party_animals');
+    this.input.setControlPreset('brawler');
     this.input.setKeybinds(this.keybinds);
-    this.ui.showInfoToast('🐾 Đã khôi phục bộ phím Party Animals Chuẩn (Gốc)!');
+    this.ui.showInfoToast('🐾 Đã khôi phục bộ phím Chuẩn Đối Kháng!');
     return { ...this.keybinds };
   }
 
@@ -2335,8 +2335,8 @@ export class GameController {
     this.input.setControlPreset(preset);
     this.input.setKeybinds(this.keybinds);
     this.ui.showInfoToast(
-      preset === 'party_animals'
-        ? '🐾 Đã bật bộ phím Party Animals Chuẩn (Gốc)!'
+      preset === 'brawler'
+        ? '🐾 Đã bật bộ phím Chuẩn Đối Kháng!'
         : '🖱️ Đã bật bộ phím Dân Văn Phòng (Chuột Phải Ôm)!'
     );
     return { ...this.keybinds };

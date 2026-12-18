@@ -134,7 +134,7 @@ async function main() {
   process.on('SIGTERM', () => cleanup(0));
   process.on('exit', () => removeShareFile());
 
-  console.log(`🚀 Đang khởi động Animal Party server tại ${LOCAL_URL}...`);
+  console.log(`🚀 Đang khởi động Fluffy Brawl server tại ${LOCAL_URL}...`);
   serverProc = spawn(process.execPath, [DIST_SERVER], {
     cwd: ROOT_DIR,
     env: { ...process.env, PORT },
@@ -189,7 +189,7 @@ async function main() {
 
     console.log('');
     console.log('==============================================================');
-    console.log('🎉 ANIMAL PARTY 3D — SẴN SÀNG CHƠI CHUNG VỚI ĐỒNG NGHIỆP! 🎉');
+    console.log('🎉 FLUFFY BRAWL 3D — SẴN SÀNG CHƠI CHUNG VỚI ĐỒNG NGHIỆP! 🎉');
     console.log('==============================================================');
     console.log(`PUBLIC_URL=${publicUrl}`);
     console.log(`🔗 Gửi link này cho mọi người: ${publicUrl}`);

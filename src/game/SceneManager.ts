@@ -2210,7 +2210,7 @@ export class SceneManager {
       ctx.font = '800 20px "Baloo 2", "Be Vietnam Pro", system-ui, sans-serif';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
-      ctx.fillText('ANIMAL PARTY 3D — KỶ NIỆM ĐẤU TRƯỜNG', padX + 6, padY + frameH + 22);
+      ctx.fillText('FLUFFY BRAWL 3D — KỶ NIỆM ĐẤU TRƯỜNG', padX + 6, padY + frameH + 22);
 
       ctx.fillStyle = '#1f2937';
       ctx.font = '900 38px "Baloo 2", "Be Vietnam Pro", system-ui, sans-serif';

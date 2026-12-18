@@ -8,7 +8,8 @@ import type {
 const CUSTOM_MAPS_STORAGE_KEY = 'ap_custom_maps_v1';
 const MAX_PIECES = 48;
 const MAX_SAVED_CUSTOM_MAPS = 12;
-const CODE_PREFIX = 'AP2-';
+const CODE_PREFIX = 'FB2-';
+const LEGACY_CODE_PREFIX = 'AP2-';
 
 const VALID_THEMES: readonly CustomMapTheme[] = ['ocean', 'lava', 'space', 'candy', 'ice'];
 const VALID_KINDS: readonly CustomMapPieceKind[] = [
@@ -199,8 +200,13 @@ export function encodeCustomMapCode(def: CustomMapDefinition): string {
 export function decodeCustomMapCode(code: string): CustomMapDefinition | null {
   if (typeof code !== 'string') return null;
   const trimmed = code.trim();
-  if (!trimmed.startsWith(CODE_PREFIX)) return null;
-  const payload = trimmed.slice(CODE_PREFIX.length);
+  const matchedPrefix = trimmed.startsWith(CODE_PREFIX)
+    ? CODE_PREFIX
+    : trimmed.startsWith(LEGACY_CODE_PREFIX)
+      ? LEGACY_CODE_PREFIX
+      : null;
+  if (!matchedPrefix) return null;
+  const payload = trimmed.slice(matchedPrefix.length);
   if (!payload) return null;
 
   const jsonStr = urlBase64ToUtf8(payload);

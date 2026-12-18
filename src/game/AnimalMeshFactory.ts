@@ -1658,7 +1658,7 @@ export class AnimalMeshFactory {
       }
     }
 
-    // Soulful Pixar / Party Animals acrylic eyes, colored irises, 3-point catchlights & brows
+    // Soulful Pixar / plush brawler acrylic eyes, colored irises, 3-point catchlights & brows
     const shadedPrimaryBrow = `#${new THREE.Color(meta.primaryColor)
       .multiplyScalar(0.76)
       .getHexString()}`;
@@ -5755,7 +5755,7 @@ export class AnimalMeshFactory {
       groundedLift = 0;
       targetSquash = 0;
     } else if (isKo) {
-      // Dramatic Party Animals KO ragdoll flop: cartwheel stretch mid-air, flat plush pancake squash & dizzy twitch on deck!
+      // Dramatic plush ragdoll KO flop: cartwheel stretch mid-air, flat plush pancake squash & dizzy twitch on deck!
       pinFeetToFloor = false;
       if (!snapshot.grounded) {
         targetY = 0.02;

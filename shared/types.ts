@@ -417,7 +417,7 @@ export interface SpectatorItemMetadata {
   name: string;
 }
 
-export type ControlPresetId = 'party_animals' | 'office';
+export type ControlPresetId = 'brawler' | 'office';
 
 export type CameraZoomPreset = 'close' | 'medium' | 'wide';
 

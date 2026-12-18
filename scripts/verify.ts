@@ -357,7 +357,7 @@ function verifyScriptedCombatAndWeapons(): void {
     Math.random = origRandom;
   }
 
-  // 1c. Official Party Animals Carry + Toss using dropkick (K / Right Click) while holding grab
+  // 1c. Brawler Carry + Toss using dropkick (K / Right Click) while holding grab
   const tossSim = new GameSimulation({
     map: 'stadium',
     targetScore: 3,
@@ -3430,7 +3430,7 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
     const htmlRes = await fetch('http://127.0.0.1:3456/');
     assert.equal(htmlRes.status, 200, 'GET / should return 200');
     const html = await htmlRes.text();
-    assert.ok(html.includes('Animal Party'), 'GET / should serve dist/client/index.html');
+    assert.ok(html.includes('Fluffy Brawl'), 'GET / should serve dist/client/index.html');
 
     const manifestRes = await fetch('http://127.0.0.1:3456/models/manifest.json');
     assert.equal(manifestRes.status, 200, 'GET /models/manifest.json should return 200');

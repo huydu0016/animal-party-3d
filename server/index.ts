@@ -223,9 +223,9 @@ wss.on('connection', (ws, req) => {
 
 server.listen(PORT, '0.0.0.0', () => {
   const ips = getLanIps();
-  console.log(`[Animal Party] Server listening on http://0.0.0.0:${PORT} (ws path /ws)`);
+  console.log(`[Fluffy Brawl] Server listening on http://0.0.0.0:${PORT} (ws path /ws)`);
   if (ips.length > 0) {
-    console.log(`[Animal Party] LAN addresses: ${ips.map((ip) => `http://${ip}:${PORT}`).join(', ')}`);
+    console.log(`[Fluffy Brawl] LAN addresses: ${ips.map((ip) => `http://${ip}:${PORT}`).join(', ')}`);
   }
 });
 
