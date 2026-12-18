@@ -271,9 +271,30 @@ interface SpeciesSkelProfile {
   soleDropGain: number;
   hasPinnaEars: boolean;
   hasJaw: boolean;
+  /** Per-species stride cadence multiplier (agile otter/corgi vs heavy stomping croc/dino) */
+  gaitCadenceScale: number;
+  /** Natural baseline forward/upright torso posture pitch (rad) */
+  stancePosturePitch: number;
+  /** Natural lateral stance hip spread (rad) */
+  stanceLegSpread: number;
+  /** Down-phase weight absorption dip & landing squash multiplier */
+  stompWeight: number;
+  /** Forward-back head bob amplitude during stride (prominent on theropod dino/croc) */
+  headBobGain: number;
+  /** Curious head-tilt & asymmetric ear perk expressiveness in living idle */
+  curiousTiltGain: number;
+  /** Overall primary skeletal spring responsiveness multiplier */
+  springOmegaScale: number;
+  /** 2nd-order ear spring natural frequency (rad/s) & damping ratio */
+  earOmega: number;
+  earZeta: number;
+  /** 2nd-order tail wave spring natural frequency (rad/s) & damping ratio */
+  tailOmega: number;
+  tailZeta: number;
 }
 
-// Calibrated per-species rest-arm droop, elbow softness, verified safe 2-leg stride & kick limits (#52), tail whip, ear bounce & sole-drop
+// Calibrated per-species rest-arm droop, elbow softness, verified safe 2-leg stride & kick limits (#52),
+// 2nd-order spring physics, 4-phase gait weight, and distinct Party-Animals / Pixar acting personality
 const SPECIES_SKEL_PROFILE: Record<AnimalId, SpeciesSkelProfile> = {
   corgi: {
     idleArmDrop: 0.94,
@@ -286,16 +307,27 @@ const SPECIES_SKEL_PROFILE: Record<AnimalId, SpeciesSkelProfile> = {
     maxSprintFemur: 1.04,
     maxKickFemur: 1.44,
     maxKneeBend: 1.15,
-    pelvisSway: 1.08,
-    strideBounce: 1.14,
-    idleSwagger: 1.02,
+    pelvisSway: 1.12,
+    strideBounce: 1.16,
+    idleSwagger: 1.04,
     tailWagScale: 0.65,
     tailBasePitch: 0,
     tailWhipBoost: 0.75,
-    earBounceScale: 1.38,
+    earBounceScale: 1.42,
     soleDropGain: 0.068,
     hasPinnaEars: true,
     hasJaw: true,
+    gaitCadenceScale: 1.08,
+    stancePosturePitch: 0.01,
+    stanceLegSpread: 0.03,
+    stompWeight: 1.04,
+    headBobGain: 0.048,
+    curiousTiltGain: 1.38,
+    springOmegaScale: 1.06,
+    earOmega: 25,
+    earZeta: 0.44,
+    tailOmega: 22,
+    tailZeta: 0.54,
   },
   croc: {
     idleArmDrop: 0.5,
@@ -308,16 +340,27 @@ const SPECIES_SKEL_PROFILE: Record<AnimalId, SpeciesSkelProfile> = {
     maxSprintFemur: 1.02,
     maxKickFemur: 1.38,
     maxKneeBend: 1.06,
-    pelvisSway: 1.18,
-    strideBounce: 0.98,
-    idleSwagger: 1.28,
-    tailWagScale: 1.42,
+    pelvisSway: 1.22,
+    strideBounce: 0.96,
+    idleSwagger: 1.3,
+    tailWagScale: 1.44,
     tailBasePitch: 0.04,
-    tailWhipBoost: 1.58,
+    tailWhipBoost: 1.62,
     earBounceScale: 0,
     soleDropGain: 0.062,
     hasPinnaEars: false,
     hasJaw: false,
+    gaitCadenceScale: 0.88,
+    stancePosturePitch: 0.045,
+    stanceLegSpread: 0.075,
+    stompWeight: 1.36,
+    headBobGain: 0.062,
+    curiousTiltGain: 0.72,
+    springOmegaScale: 0.91,
+    earOmega: 22,
+    earZeta: 0.65,
+    tailOmega: 15.5,
+    tailZeta: 0.42,
   },
   golden: {
     idleArmDrop: 0.62,
@@ -330,60 +373,93 @@ const SPECIES_SKEL_PROFILE: Record<AnimalId, SpeciesSkelProfile> = {
     maxSprintFemur: 0.98,
     maxKickFemur: 1.38,
     maxKneeBend: 1.08,
-    pelvisSway: 1.04,
-    strideBounce: 1.2,
-    idleSwagger: 1.08,
-    tailWagScale: 1.3,
-    tailBasePitch: 0.06,
-    tailWhipBoost: 1.18,
-    earBounceScale: 1.55,
+    pelvisSway: 1.06,
+    strideBounce: 1.24,
+    idleSwagger: 1.1,
+    tailWagScale: 1.34,
+    tailBasePitch: 0.08,
+    tailWhipBoost: 1.2,
+    earBounceScale: 1.62,
     soleDropGain: 0.064,
     hasPinnaEars: true,
     hasJaw: false,
+    gaitCadenceScale: 0.98,
+    stancePosturePitch: 0.025,
+    stanceLegSpread: 0.032,
+    stompWeight: 1.0,
+    headBobGain: 0.052,
+    curiousTiltGain: 1.24,
+    springOmegaScale: 1.0,
+    earOmega: 16.5,
+    earZeta: 0.38,
+    tailOmega: 21,
+    tailZeta: 0.43,
   },
   otter: {
     idleArmDrop: 0.55,
     raiseArmDrop: 0.82,
     runArmDrop: 0.48,
     guardArmDrop: 0.26,
-    idleElbow: 0.28,
-    elbowScale: 0.7,
+    idleElbow: 0.32,
+    elbowScale: 0.72,
     legSwingScale: 0.96,
     maxSprintFemur: 0.95,
     maxKickFemur: 1.38,
     maxKneeBend: 1.04,
-    pelvisSway: 1.1,
-    strideBounce: 1.1,
-    idleSwagger: 1.14,
-    tailWagScale: 1.4,
+    pelvisSway: 1.12,
+    strideBounce: 1.12,
+    idleSwagger: 1.16,
+    tailWagScale: 1.42,
     tailBasePitch: 0.03,
-    tailWhipBoost: 1.48,
-    earBounceScale: 0.8,
+    tailWhipBoost: 1.52,
+    earBounceScale: 0.82,
     soleDropGain: 0.06,
     hasPinnaEars: true,
     hasJaw: false,
+    gaitCadenceScale: 1.14,
+    stancePosturePitch: 0.055,
+    stanceLegSpread: 0.04,
+    stompWeight: 0.84,
+    headBobGain: 0.042,
+    curiousTiltGain: 1.18,
+    springOmegaScale: 1.12,
+    earOmega: 28,
+    earZeta: 0.56,
+    tailOmega: 19.5,
+    tailZeta: 0.45,
   },
   dino: {
-    idleArmDrop: 0.48,
+    idleArmDrop: 0.46,
     raiseArmDrop: 0.86,
-    runArmDrop: 0.42,
+    runArmDrop: 0.36,
     guardArmDrop: 0.2,
-    idleElbow: 0.28,
-    elbowScale: 0.4,
+    idleElbow: 0.46,
+    elbowScale: 0.42,
     legSwingScale: 0.96,
     maxSprintFemur: 0.96,
     maxKickFemur: 1.36,
     maxKneeBend: 1.04,
-    pelvisSway: 1.2,
-    strideBounce: 1.06,
-    idleSwagger: 1.24,
-    tailWagScale: 1.45,
-    tailBasePitch: 0.05,
-    tailWhipBoost: 1.62,
+    pelvisSway: 1.24,
+    strideBounce: 1.08,
+    idleSwagger: 1.26,
+    tailWagScale: 1.48,
+    tailBasePitch: 0.06,
+    tailWhipBoost: 1.66,
     earBounceScale: 0,
     soleDropGain: 0.062,
     hasPinnaEars: false,
     hasJaw: false,
+    gaitCadenceScale: 0.9,
+    stancePosturePitch: 0.105,
+    stanceLegSpread: 0.068,
+    stompWeight: 1.38,
+    headBobGain: 0.11,
+    curiousTiltGain: 0.86,
+    springOmegaScale: 0.93,
+    earOmega: 22,
+    earZeta: 0.65,
+    tailOmega: 15,
+    tailZeta: 0.43,
   },
   husky: {
     idleArmDrop: 0.52,
@@ -391,21 +467,32 @@ const SPECIES_SKEL_PROFILE: Record<AnimalId, SpeciesSkelProfile> = {
     runArmDrop: 0.44,
     guardArmDrop: 0.22,
     idleElbow: 0.28,
-    elbowScale: 0.8,
+    elbowScale: 0.82,
     legSwingScale: 1.0,
     maxSprintFemur: 1.0,
     maxKickFemur: 1.4,
     maxKneeBend: 1.14,
-    pelvisSway: 1.12,
-    strideBounce: 1.24,
-    idleSwagger: 1.2,
-    tailWagScale: 1.28,
-    tailBasePitch: 0.06,
-    tailWhipBoost: 1.22,
-    earBounceScale: 1.42,
+    pelvisSway: 1.15,
+    strideBounce: 1.26,
+    idleSwagger: 1.24,
+    tailWagScale: 1.32,
+    tailBasePitch: 0.07,
+    tailWhipBoost: 1.26,
+    earBounceScale: 1.48,
     soleDropGain: 0.065,
     hasPinnaEars: true,
     hasJaw: false,
+    gaitCadenceScale: 1.03,
+    stancePosturePitch: -0.015,
+    stanceLegSpread: 0.026,
+    stompWeight: 0.9,
+    headBobGain: 0.045,
+    curiousTiltGain: 1.56,
+    springOmegaScale: 1.04,
+    earOmega: 24,
+    earZeta: 0.44,
+    tailOmega: 22,
+    tailZeta: 0.45,
   },
 };
 
@@ -437,20 +524,23 @@ function computeFlushGlbContainerY(
  * and adding 0.000m in straight-legged neutral idle stances.
  */
 function computeCustomSkeletalSoleDrop(s: CustomSkeletalPoseState, gain = 0.062): number {
-  const legDrop = (swing: number, knee: number, spread: number): number => {
-    // High forward/side kick lifts the foot well above the sole plane -> zero downward protrusion
-    if (swing < -0.5 && knee < 0.35) return 0;
-    const sum = Math.min(1.05, Math.abs(swing + knee));
+  const legDrop = (swing: number, knee: number, spread: number, ankle: number): number => {
+    // High forward/side kick or deeply chambered swing-through knee lifts the foot well above the sole plane
+    if (swing < -0.52 && knee < 0.36) return 0;
+    if (swing < -0.18 && knee > 0.62) return 0;
+    const sum = Math.min(1.06, Math.abs(swing + knee + Math.max(0, ankle) * 0.45));
     const liftFromSwing =
       1 -
       Math.cos(Math.min(1.25, Math.abs(swing))) * Math.cos(Math.min(0.85, Math.abs(spread)));
-    return Math.max(0, gain * Math.sin(sum) - gain * liftFromSwing * 1.15);
+    // Slight knee flexion in standing weight-shift / absorption shortens leg height rather than protruding below sole
+    const crouchShorten = Math.abs(swing) < 0.14 ? Math.max(0, knee) * 0.55 : 0;
+    return Math.max(0, gain * Math.sin(Math.max(0, sum - crouchShorten)) - gain * liftFromSwing * 1.15);
   };
-  const pelvisDrop = Math.abs(s.pelvisRoll) * 0.13;
+  const pelvisDrop = Math.abs(s.pelvisRoll) * 0.125;
   return (
     Math.max(
-      legDrop(s.lLegSwing, s.lKnee, s.lLegSpread),
-      legDrop(s.rLegSwing, s.rKnee, s.rLegSpread)
+      legDrop(s.lLegSwing, s.lKnee, s.lLegSpread, s.lAnkle),
+      legDrop(s.rLegSwing, s.rKnee, s.rLegSpread, s.rAnkle)
     ) + pelvisDrop
   );
 }
@@ -467,6 +557,16 @@ export interface CustomSkeletalPoseState {
   rArmSpread: number;
   lElbow: number;
   rElbow: number;
+  lWristFlex: number;
+  rWristFlex: number;
+  lWristDrop: number;
+  rWristDrop: number;
+  lShoulderShrug: number;
+  rShoulderShrug: number;
+  lShoulderProtract: number;
+  rShoulderProtract: number;
+  lFistCurl: number;
+  rFistCurl: number;
   lLegSwing: number;
   rLegSwing: number;
   lLegSpread: number;
@@ -480,15 +580,28 @@ export interface CustomSkeletalPoseState {
   spinePitch: number;
   spineYaw: number;
   spineRoll: number;
+  spineMidPitch: number;
+  spineMidYaw: number;
+  spineMidRoll: number;
   headPitch: number;
   headYaw: number;
   headRoll: number;
   earFlop: number;
+  lEarPitch: number;
+  rEarPitch: number;
+  lEarRoll: number;
+  rEarRoll: number;
+  lEarTipPitch: number;
+  rEarTipPitch: number;
   jawOpen: number;
+  tonguePitch: number;
+  tongueWag: number;
   collarSwingX: number;
   collarSwingZ: number;
   tailWagY: number;
   tailWagX: number;
+  tailTipWagY: number;
+  tailTipWagX: number;
   weaponRotX: number;
   weaponRotY: number;
   weaponRotZ: number;
@@ -497,7 +610,7 @@ export interface CustomSkeletalPoseState {
 function createDefaultCustomSkeletalState(animal: AnimalId = 'corgi'): CustomSkeletalPoseState {
   const p = SPECIES_SKEL_PROFILE[animal] ?? SPECIES_SKEL_PROFILE.corgi;
   return {
-    pelvisPitch: 0,
+    pelvisPitch: p.stancePosturePitch * 0.25,
     pelvisYaw: 0,
     pelvisRoll: 0,
     lArmDrop: -p.idleArmDrop,
@@ -508,6 +621,80 @@ function createDefaultCustomSkeletalState(animal: AnimalId = 'corgi'): CustomSke
     rArmSpread: 0,
     lElbow: -p.idleElbow,
     rElbow: p.idleElbow,
+    lWristFlex: -0.05,
+    rWristFlex: 0.05,
+    lWristDrop: 0,
+    rWristDrop: 0,
+    lShoulderShrug: 0,
+    rShoulderShrug: 0,
+    lShoulderProtract: 0,
+    rShoulderProtract: 0,
+    lFistCurl: 0.18,
+    rFistCurl: 0.18,
+    lLegSwing: 0,
+    rLegSwing: 0,
+    lLegSpread: p.stanceLegSpread,
+    rLegSpread: -p.stanceLegSpread,
+    lLegYaw: 0,
+    rLegYaw: 0,
+    lKnee: 0,
+    rKnee: 0,
+    lAnkle: 0,
+    rAnkle: 0,
+    spinePitch: p.stancePosturePitch * 0.75,
+    spineYaw: 0,
+    spineRoll: 0,
+    spineMidPitch: p.stancePosturePitch * 0.75,
+    spineMidYaw: 0,
+    spineMidRoll: 0,
+    headPitch: -p.stancePosturePitch * 0.45,
+    headYaw: 0,
+    headRoll: 0,
+    earFlop: 0,
+    lEarPitch: 0,
+    rEarPitch: 0,
+    lEarRoll: 0,
+    rEarRoll: 0,
+    lEarTipPitch: 0,
+    rEarTipPitch: 0,
+    jawOpen: 0.02,
+    tonguePitch: 0,
+    tongueWag: 0,
+    collarSwingX: 0,
+    collarSwingZ: 0,
+    tailWagY: 0,
+    tailWagX: p.tailBasePitch,
+    tailTipWagY: 0,
+    tailTipWagX: p.tailBasePitch,
+    weaponRotX: 0,
+    weaponRotY: 0,
+    weaponRotZ: 0,
+  };
+}
+
+function createZeroCustomSkeletalVelocity(): CustomSkeletalPoseState {
+  return {
+    pelvisPitch: 0,
+    pelvisYaw: 0,
+    pelvisRoll: 0,
+    lArmDrop: 0,
+    rArmDrop: 0,
+    lArmSwing: 0,
+    rArmSwing: 0,
+    lArmSpread: 0,
+    rArmSpread: 0,
+    lElbow: 0,
+    rElbow: 0,
+    lWristFlex: 0,
+    rWristFlex: 0,
+    lWristDrop: 0,
+    rWristDrop: 0,
+    lShoulderShrug: 0,
+    rShoulderShrug: 0,
+    lShoulderProtract: 0,
+    rShoulderProtract: 0,
+    lFistCurl: 0,
+    rFistCurl: 0,
     lLegSwing: 0,
     rLegSwing: 0,
     lLegSpread: 0,
@@ -521,19 +708,469 @@ function createDefaultCustomSkeletalState(animal: AnimalId = 'corgi'): CustomSke
     spinePitch: 0,
     spineYaw: 0,
     spineRoll: 0,
+    spineMidPitch: 0,
+    spineMidYaw: 0,
+    spineMidRoll: 0,
     headPitch: 0,
     headYaw: 0,
     headRoll: 0,
     earFlop: 0,
-    jawOpen: 0.02,
+    lEarPitch: 0,
+    rEarPitch: 0,
+    lEarRoll: 0,
+    rEarRoll: 0,
+    lEarTipPitch: 0,
+    rEarTipPitch: 0,
+    jawOpen: 0,
+    tonguePitch: 0,
+    tongueWag: 0,
     collarSwingX: 0,
     collarSwingZ: 0,
     tailWagY: 0,
-    tailWagX: p.tailBasePitch,
+    tailWagX: 0,
+    tailTipWagY: 0,
+    tailTipWagX: 0,
     weaponRotX: 0,
     weaponRotY: 0,
     weaponRotZ: 0,
   };
+}
+
+// =============================================================================
+// AAA 12-PRINCIPLES TIMING CURVES, 2ND-ORDER IMPLICIT SPRING INTEGRATOR &
+// 4-PHASE BIPEDAL GAIT / ORGANIC IDLE EVALUATORS (ZERO-GC HOT LOOP)
+// =============================================================================
+
+let SCRATCH_SPRING_VAL = 0;
+let SCRATCH_SPRING_VEL = 0;
+
+/**
+ * Unconditionally stable 2nd-order damped harmonic spring step (sub-stepped for larger dt so
+ * underdamped zeta < 1 preserves crisp overshoot & plush settle across 30/60/144/240 Hz).
+ * Writes result into SCRATCH_SPRING_VAL and SCRATCH_SPRING_VEL with zero heap allocations.
+ */
+function stepSpring1D(
+  cur: number,
+  vel: number,
+  target: number,
+  omega: number,
+  zeta: number,
+  dt: number
+): void {
+  const clampedDt = Math.min(Math.max(dt, 1 / 480), 0.08);
+  const steps = clampedDt > 0.02 ? 2 : 1;
+  const h = clampedDt / steps;
+  let x = cur;
+  let v = vel;
+  const oo = omega * omega;
+  const f = 1 + 2 * h * zeta * omega;
+  const hoo = h * oo;
+  const hhoo = h * hoo;
+  const detInv = 1 / (f + hhoo);
+  for (let i = 0; i < steps; i++) {
+    const detX = f * x + h * v + hhoo * target;
+    const detV = v + hoo * (target - x);
+    x = detX * detInv;
+    v = detV * detInv;
+  }
+  SCRATCH_SPRING_VAL = x;
+  SCRATCH_SPRING_VEL = v;
+}
+
+function wrapAnglePi(a: number): number {
+  let r = (a + Math.PI) % (Math.PI * 2);
+  if (r < 0) r += Math.PI * 2;
+  return r - Math.PI;
+}
+
+function easeInQuad(u: number): number {
+  const t = THREE.MathUtils.clamp(u, 0, 1);
+  return t * t;
+}
+
+function easeOutCubic(u: number): number {
+  const t = 1 - THREE.MathUtils.clamp(u, 0, 1);
+  return 1 - t * t * t;
+}
+
+function easeOutQuint(u: number): number {
+  const t = 1 - THREE.MathUtils.clamp(u, 0, 1);
+  const t2 = t * t;
+  return 1 - t2 * t2 * t;
+}
+
+function easeInOutCubic(u: number): number {
+  const t = THREE.MathUtils.clamp(u, 0, 1);
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) * 0.5;
+}
+
+interface JoyfulHopSample {
+  air: number;
+  cushion: number;
+  altSway: number;
+  yawGroove: number;
+}
+
+const SCRATCH_HOP: JoyfulHopSample = {
+  air: 0,
+  cushion: 0,
+  altSway: 0,
+  yawGroove: 0,
+};
+
+/**
+ * C1-continuous 2-phase Pixar/Party-Animals victory hop:
+ * - Grounded stance cushion (sin <= 0): feet stay 100% planted (air = 0) while knees & plush body compress
+ * - Airborne hang-time arc (sin > 0): Hermite-shaped float plateau at apex with zero takeoff/touchdown cusp
+ */
+function evaluateJoyfulHop(theta: number): JoyfulHopSample {
+  const raw = Math.sin(theta);
+  if (raw > 0) {
+    SCRATCH_HOP.air = raw * raw * (3 - 2 * raw);
+    SCRATCH_HOP.cushion = 0;
+  } else {
+    const c = -raw;
+    SCRATCH_HOP.air = 0;
+    SCRATCH_HOP.cushion = c * c * (3 - 2 * c);
+  }
+  SCRATCH_HOP.altSway = Math.sin(theta * 0.5);
+  SCRATCH_HOP.yawGroove = Math.cos(theta * 0.5);
+  return SCRATCH_HOP;
+}
+
+/**
+ * 12-Principles 4-Stage Martial Arts Curve (C1-smooth):
+ * 1. [0, windEnd]       Anticipation coil -> -antiAmp
+ * 2. [windEnd, snapEnd] Explosive quintic whip -> 1 + overshoot
+ * 3. [snapEnd, holdEnd] Crisp apex impact hold / hit-stop silhouette -> 1.0
+ * 4. [holdEnd, 1.0]     Cushioned S-curve recovery -> 0.0
+ */
+function strikeCurve4Stage(
+  p: number,
+  windEnd: number,
+  snapEnd: number,
+  holdEnd: number,
+  antiAmp = 0.16,
+  overshoot = 0.08
+): number {
+  const t = THREE.MathUtils.clamp(p, 0, 1);
+  if (windEnd > 1e-4 && t < windEnd) {
+    const u = t / windEnd;
+    return -antiAmp * Math.sin(u * Math.PI * 0.5);
+  }
+  if (t < snapEnd) {
+    const u = (t - windEnd) / Math.max(1e-4, snapEnd - windEnd);
+    // C1-smooth explosive S-whip: 0 slope leaving the coil (zero C0 snap!), blistering peak
+    // velocity right through the strike zone (u ~ 0.45), and cubic cushion into apex overshoot!
+    const inv = 1 - u * u;
+    const whip = 1 - inv * inv * inv;
+    return THREE.MathUtils.lerp(-antiAmp, 1 + overshoot, whip);
+  }
+  if (t < holdEnd) {
+    const u = (t - snapEnd) / Math.max(1e-4, holdEnd - snapEnd);
+    return THREE.MathUtils.lerp(1 + overshoot, 1.0, easeOutCubic(u));
+  }
+  const u = (t - holdEnd) / Math.max(1e-4, 1 - holdEnd);
+  return 1 - easeInOutCubic(u);
+}
+
+interface FourPhaseGaitSample {
+  lLegSwing: number;
+  rLegSwing: number;
+  lKnee: number;
+  rKnee: number;
+  lAnkle: number;
+  rAnkle: number;
+  lLegSpread: number;
+  rLegSpread: number;
+  pelvisYaw: number;
+  pelvisRoll: number;
+  pelvisPitch: number;
+  spineYaw: number;
+  spineRoll: number;
+  lArmSwing: number;
+  rArmSwing: number;
+  lElbow: number;
+  rElbow: number;
+  lWristFlex: number;
+  rWristFlex: number;
+  gaitLift: number;
+  gaitSquash: number;
+  bodySwayZ: number;
+  headBobPitch: number;
+}
+
+const SCRATCH_GAIT: FourPhaseGaitSample = {
+  lLegSwing: 0,
+  rLegSwing: 0,
+  lKnee: 0,
+  rKnee: 0,
+  lAnkle: 0,
+  rAnkle: 0,
+  lLegSpread: 0,
+  rLegSpread: 0,
+  pelvisYaw: 0,
+  pelvisRoll: 0,
+  pelvisPitch: 0,
+  spineYaw: 0,
+  spineRoll: 0,
+  lArmSwing: 0,
+  rArmSwing: 0,
+  lElbow: 0,
+  rElbow: 0,
+  lWristFlex: 0,
+  rWristFlex: 0,
+  gaitLift: 0,
+  gaitSquash: 0,
+  bodySwayZ: 0,
+  headBobPitch: 0,
+};
+
+/**
+ * Evaluates a true Disney/Party-Animals 4-Phase Bipedal Gait Cycle (Contact -> Down -> Passing -> Up):
+ * - phi = 0:      Left Passing (left high-knee swinging forward, right stance pushing through vertical)
+ * - phi = PI/4:   Up / Push-off Peak (right ankle pushes off -> PEAK vertical lift & slight flight stretch)
+ * - phi = PI/2:   Left Contact (left heel/paw strikes forward -amp, right leg extended back +amp)
+ * - phi = 3*PI/4: Left Down / Absorption (lowest pelvis dip, cushioned stance knee flexion, plush stomp squash, lateral hip load)
+ * - phi = PI:     Right Passing (symmetric half-cycle)
+ */
+function evaluateFourPhaseGait(
+  phase: number,
+  runIntensity: number,
+  isSprinting: boolean,
+  prof: SpeciesSkelProfile,
+  isHuskyPrance: boolean
+): FourPhaseGaitSample {
+  const g = SCRATCH_GAIT;
+  const runClamped = THREE.MathUtils.clamp(runIntensity, 0, 1.15);
+  const legAmp = THREE.MathUtils.lerp(0.58, prof.maxSprintFemur, THREE.MathUtils.clamp(runClamped, 0, 1));
+  const armAmp = (isSprinting ? 0.98 : 0.72) * (isHuskyPrance ? 1.14 : 1.0);
+
+  const s1 = Math.sin(phase);
+  const c1 = Math.cos(phase);
+  const s2 = Math.sin(phase * 2);
+  const c2 = Math.cos(phase * 2);
+
+  // Asymmetric femur swing: stance sweeps back with steady ground traction while swing whips forward briskly
+  const lThighWave = -s1 - 0.11 * c2;
+  const rThighWave = s1 - 0.11 * c2;
+  g.lLegSwing = THREE.MathUtils.clamp(lThighWave * legAmp, -prof.maxSprintFemur * 1.03, prof.maxSprintFemur * 0.96);
+  g.rLegSwing = THREE.MathUtils.clamp(rThighWave * legAmp, -prof.maxSprintFemur * 1.03, prof.maxSprintFemur * 0.96);
+
+  // Two-humped biomechanical knee flexion per leg:
+  // 1) High-knee swing-through chamber peaking slightly ahead of Passing (cos(phi + 0.28) > 0)
+  // 2) Cushioned weight-absorption knee bend during Down/Recoil right after Contact (phi ~ 3*PI/4)
+  const computeLegKnee = (phi: number): number => {
+    const swingChamber = Math.pow(Math.max(0, Math.cos(phi + 0.28)), 1.55);
+    const downCushion = Math.pow(Math.max(0, Math.sin(phi - Math.PI * 0.25)), 2.2) * Math.max(0, -Math.cos(phi));
+    const chamberAmp = (isSprinting ? 1.02 : 0.76) * (isHuskyPrance ? 1.08 : 1.0) * prof.legSwingScale;
+    const absorbAmp = (0.24 + 0.08 * prof.stompWeight) * Math.min(1, runClamped);
+    return Math.min(prof.maxKneeBend, swingChamber * chamberAmp + downCushion * absorbAmp + 0.03);
+  };
+  g.lKnee = computeLegKnee(phase);
+  g.rKnee = computeLegKnee(phase + Math.PI);
+
+  // Ankle / Corgi rig_tibia_02 foot articulation:
+  // Dorsiflexion (-0.20 toe-up) reaching into Contact (phi ~ PI/2), flat (0) in Down, plantarflexion (+0.26 toe-off) at Push-off (phi ~ 5*PI/4)
+  const computeAnkle = (phi: number): number => {
+    const toeUp = -Math.pow(Math.max(0, Math.sin(phi - 0.15)), 1.6) * 0.2;
+    const toeOff = Math.pow(Math.max(0, -Math.sin(phi - 0.35)), 1.5) * 0.27;
+    return (toeUp + toeOff) * Math.min(1, runClamped);
+  };
+  g.lAnkle = computeAnkle(phase);
+  g.rAnkle = computeAnkle(phase + Math.PI);
+
+  // Subtle lateral swing-foot clearance flare + baseline species hip stance width
+  g.lLegSpread = prof.stanceLegSpread + Math.max(0, c1) * 0.065;
+  g.rLegSpread = -prof.stanceLegSpread - Math.max(0, -c1) * 0.065;
+
+  // Vertical 4-phase bounce:
+  // - Throughout Contact -> Down/Absorption -> Passing (s2 <= 0), planted stance foot stays 100% FLUSH on the floor (gaitLift = 0.000m)!
+  // - During Passing -> Up/Push-off -> Flight (s2 > 0), stance ankle pushes off launching into crisp sprint flight / walk toe-rise!
+  const flightWave = Math.max(0, s2);
+  const shapedFlight = isSprinting
+    ? Math.pow(flightWave, 0.82)
+    : Math.pow(flightWave, 1.25);
+  const liftAmp = (isSprinting ? 0.118 : 0.026) * prof.strideBounce * Math.min(1.08, runClamped);
+  g.gaitLift = shapedFlight * liftAmp;
+  const bounceNorm = 0.5 + 0.5 * s2;
+
+  // Plush squash synced to Down/Absorption (-squash on foot impact absorption, +stretch on Push-off flight)
+  g.gaitSquash = (s2 * 0.085 - Math.max(0, -s2) * 0.045 * prof.stompWeight) * Math.min(1, runClamped);
+
+  // Lateral weight shift onto planted foot (at phi = 3*PI/4 Left Down, sin(phi - PI/4) = +1 -> lean Left: rz < 0)
+  const supportLeft = Math.sin(phase - Math.PI * 0.25);
+  g.bodySwayZ = -supportLeft * (isSprinting ? 0.135 : 0.095) * prof.pelvisSway;
+
+  // Contrapposto hip tilt & counter-rotating pelvis vs thorax twist:
+  // When Left leg is forward (s1 = +1), Left hip rotates forward (pelvisYaw < 0) & Right shoulder counter-rotates forward (spineYaw > 0)
+  g.pelvisYaw = -s1 * (isSprinting ? 0.26 : 0.19) * prof.pelvisSway * Math.min(1.1, runClamped);
+  g.pelvisRoll = supportLeft * 0.105 * prof.pelvisSway * Math.min(1.1, runClamped);
+  g.pelvisPitch = (0.05 + (1 - bounceNorm) * 0.04) * Math.min(1.1, runClamped);
+
+  g.spineYaw = s1 * (isSprinting ? 0.36 : 0.24) * Math.min(1.1, runClamped);
+  g.spineRoll = -supportLeft * 0.085 * prof.pelvisSway * Math.min(1.1, runClamped);
+
+  // Opposite-phase counter-pumping arms (Left leg forward s1=+1 -> Right arm forward rArmSwing>0, Left arm back lArmSwing>0)
+  // With natural slight phase lag behind legs (-0.18 rad) and dynamic elbow flexion on the upward forward pump!
+  const armWave = Math.sin(phase - 0.18);
+  g.lArmSwing = -0.14 + armWave * armAmp;
+  g.rArmSwing = 0.14 + armWave * armAmp;
+  const lFwdPump = Math.max(0, -armWave);
+  const rFwdPump = Math.max(0, armWave);
+  g.lElbow = -(0.46 + lFwdPump * (isSprinting ? 0.56 : 0.38));
+  g.rElbow = 0.46 + rFwdPump * (isSprinting ? 0.56 : 0.38);
+
+  // Trailing wrist drag/flick (lags arm velocity cos(phase - 0.35))
+  const wristWave = Math.cos(phase - 0.35);
+  g.lWristFlex = -0.08 - wristWave * 0.26 * Math.min(1, runClamped);
+  g.rWristFlex = 0.08 - wristWave * 0.26 * Math.min(1, runClamped);
+
+  // Rhythmic forward-back stride head-bob (2x stride frequency, pronounced on Dino/Croc!)
+  g.headBobPitch = -s2 * prof.headBobGain * Math.min(1.1, runClamped);
+
+  return g;
+}
+
+interface OrganicIdleSample {
+  breath: number;
+  weightShift: number;
+  bodyLift: number;
+  bodySquash: number;
+  pelvisRoll: number;
+  pelvisYaw: number;
+  lKnee: number;
+  rKnee: number;
+  spinePitch: number;
+  spineYaw: number;
+  spineRoll: number;
+  headPitch: number;
+  headYaw: number;
+  headRoll: number;
+  lEarPitch: number;
+  rEarPitch: number;
+  lEarRoll: number;
+  rEarRoll: number;
+  tailWagY: number;
+  tailWagX: number;
+}
+
+const SCRATCH_IDLE: OrganicIdleSample = {
+  breath: 0,
+  weightShift: 0,
+  bodyLift: 0,
+  bodySquash: 0,
+  pelvisRoll: 0,
+  pelvisYaw: 0,
+  lKnee: 0,
+  rKnee: 0,
+  spinePitch: 0,
+  spineYaw: 0,
+  spineRoll: 0,
+  headPitch: 0,
+  headYaw: 0,
+  headRoll: 0,
+  lEarPitch: 0,
+  rEarPitch: 0,
+  lEarRoll: 0,
+  rEarRoll: 0,
+  tailWagY: 0,
+  tailWagX: 0,
+};
+
+/**
+ * Multi-harmonic non-repeating organic living idle:
+ * - Asymmetric diaphragmatic breathing (quicker fuller chest inhale, cushioned relaxed exhale)
+ * - Slow contrapposto weight shifting from left foot to right foot with knee softening
+ * - Occasional curious micro-glances, head tilts & spontaneous asymmetric ear twitches
+ */
+function evaluateOrganicIdle(
+  time: number,
+  idPhase: number,
+  animal: AnimalId,
+  prof: SpeciesSkelProfile
+): OrganicIdleSample {
+  const out = SCRATCH_IDLE;
+
+  // 1. Multi-harmonic asymmetric diaphragmatic breathing (incommensurate frequencies avoid metronome loops)
+  const bPhase = time * 2.25 + idPhase;
+  const rawBreath =
+    0.64 * Math.sin(bPhase) +
+    0.22 * Math.sin(bPhase * 2 - 0.55) +
+    0.2 * Math.sin(time * 1.41 + idPhase * 1.63);
+  out.breath = rawBreath;
+  out.bodyLift = rawBreath * 0.014;
+  out.bodySquash = rawBreath * 0.028;
+
+  // 2. Slow contrapposto hip weight-shift (tanh plateau settles naturally onto one foot, then shifts across)
+  const shiftSignal =
+    Math.sin(time * 0.79 + idPhase * 0.9) + 0.38 * Math.sin(time * 1.31 + idPhase * 1.7);
+  const shift = Math.tanh(shiftSignal * 1.25); // -1 = resting on Right leg, +1 = resting on Left leg
+  out.weightShift = shift;
+  out.pelvisRoll = shift * 0.048 * prof.idleSwagger;
+  out.pelvisYaw = Math.sin(time * 0.67 + idPhase) * 0.055 * prof.idleSwagger;
+  // Relaxed (unloaded) leg softens its knee slightly while supporting leg stays straight
+  out.lKnee = Math.max(0, -shift) * 0.105;
+  out.rKnee = Math.max(0, shift) * 0.105;
+
+  // 3. Chest expansion & contrapposto spine counter-curve
+  out.spinePitch = prof.stancePosturePitch * 0.75 - rawBreath * 0.026;
+  out.spineRoll = -shift * 0.042 * prof.idleSwagger;
+  out.spineYaw = Math.sin(time * 0.93 + idPhase * 1.2) * 0.068 * prof.idleSwagger - out.pelvisYaw * 0.45;
+
+  // 4. Curious attention glances & cheeky head tilts (held plateaus rather than constant pendulum sweep)
+  const lookSignal =
+    Math.sin(time * 0.61 + idPhase * 1.4) + 0.45 * Math.sin(time * 1.49 + idPhase * 2.3);
+  const lookPlateau = Math.tanh(lookSignal * 1.4);
+  const nodWave = Math.sin(time * 1.13 + idPhase * 0.8) * 0.5 + Math.sin(time * 1.97 + idPhase) * 0.5;
+  const tiltWave = Math.tanh(Math.sin(time * 0.73 + idPhase * 2.1) * 1.6);
+
+  out.headPitch = -prof.stancePosturePitch * 0.45 + rawBreath * 0.018 + nodWave * 0.036;
+  out.headYaw = lookPlateau * 0.135 * prof.idleSwagger;
+  out.headRoll =
+    (tiltWave * 0.062 + (animal === 'husky' || animal === 'corgi' ? tiltWave * 0.048 : 0)) *
+    prof.curiousTiltGain;
+
+  // 5. Spontaneous asymmetric ear micro-twitches & curious ear perks
+  const twitchL = Math.pow(Math.max(0, Math.sin(time * 1.87 + idPhase * 2.9)), 14) * 0.22;
+  const twitchR = Math.pow(Math.max(0, Math.sin(time * 2.23 + idPhase * 1.7 + 1.9)), 16) * 0.22;
+  const baseEarBreath = Math.sin(bPhase - 0.55) * 0.055;
+  const earScale = Math.max(0.65, prof.earBounceScale);
+  out.lEarPitch = (baseEarBreath - twitchL + tiltWave * 0.045) * earScale;
+  out.rEarPitch = (baseEarBreath - twitchR - tiltWave * 0.045) * earScale;
+  out.lEarRoll = (-0.03 - twitchL * 0.45 + Math.max(0, lookPlateau) * 0.08) * prof.curiousTiltGain;
+  out.rEarRoll = (0.03 + twitchR * 0.45 + Math.min(0, lookPlateau) * 0.08) * prof.curiousTiltGain;
+
+  // 6. Organic multi-harmonic tail sway (cheerful irregular wag for dogs/otter, slow weighty sweep for croc/dino)
+  const isReptile = animal === 'croc' || animal === 'dino';
+  const wagFreq = isReptile ? 2.15 : 4.15;
+  const wagMod = 0.68 + 0.32 * Math.sin(time * 0.71 + idPhase * 1.5);
+  out.tailWagY =
+    (Math.sin(time * wagFreq + idPhase) * 0.24 +
+      Math.sin(time * (wagFreq * 0.53) + idPhase * 1.9) * 0.08) *
+    wagMod *
+    prof.tailWagScale;
+  out.tailWagX = prof.tailBasePitch + rawBreath * 0.035 + wagMod * 0.03;
+
+  return out;
+}
+
+/**
+ * Deterministic irregular blink cadence (2.4s..4.9s intervals + occasional natural double-blink)
+ * so characters never blink like synchronized metronomes.
+ */
+function isOrganicBlinkActive(time: number, blinkOffset: number): boolean {
+  const t = time + blinkOffset * 1.37;
+  // Warp time slightly with a slow smooth modulation so inter-blink intervals vary organically (2.5s..4.6s)
+  const warped = t + Math.sin(t * 0.43 + blinkOffset) * 0.72 + Math.sin(t * 0.19) * 0.45;
+  const cycleIdx = Math.floor(warped / 3.45);
+  const localT = warped - cycleIdx * 3.45;
+  if (localT >= 0 && localT < 0.13) return true;
+  // Every ~3rd cycle, add a natural quick second flutter-blink!
+  if (((cycleIdx * 7 + Math.round(blinkOffset * 3)) % 3) === 0 && localT >= 0.24 && localT < 0.35) {
+    return true;
+  }
+  return false;
 }
 
 const SCRATCH_CHAR_EULER = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -671,6 +1308,7 @@ export interface AnimalRig {
   customGlbFit: CustomGlbFitMeta | null;
   customExtras: CustomRigExtras | null;
   customSkelState: CustomSkeletalPoseState;
+  customSkelVel: CustomSkeletalPoseState;
   customXrayDimmed: boolean;
   customBaseHeadPivotPos: THREE.Vector3;
   customBaseScarfPos: THREE.Vector3;
@@ -687,6 +1325,12 @@ export interface AnimalRig {
   curCustomRotY: number;
   curCustomRotZ: number;
   curCustomSquash: number;
+  customVelY: number;
+  customVelZ: number;
+  customRotVelX: number;
+  customRotVelY: number;
+  customRotVelZ: number;
+  customSquashVel: number;
   // Spring & smooth exponential damping joint state
   earAngle: number;
   earVel: number;
@@ -699,14 +1343,31 @@ export interface AnimalRig {
   curBodyRotX: number;
   curBodyRotY: number;
   curBodyRotZ: number;
+  bodyVelY: number;
+  bodyRotVelX: number;
+  bodyRotVelY: number;
+  bodyRotVelZ: number;
   curScarfX: number;
   curScarfZ: number;
+  scarfVelX: number;
+  scarfVelZ: number;
   curCapeX: number;
   curCapeZ: number;
+  capeVelX: number;
+  capeVelZ: number;
   curWingFlap: number;
+  wingFlapVel: number;
   curSizeScale: number;
   curChillProgress: number;
   appliedChillQuant: number;
+  // Locomotion angular banking & linear acceleration inertia state
+  hasPrevFacing: boolean;
+  prevFacing: number;
+  curYawRate: number;
+  prevLocalFwdSpeed: number;
+  curFwdAccel: number;
+  curLateralAccel: number;
+  prevMenuMove: MenuPreviewMove;
   // 2nd-order spring active ragdoll velocity & angular momentum memory
   hasPrevWorldPos: boolean;
   prevWorldX: number;
@@ -1371,6 +2032,7 @@ export class AnimalMeshFactory {
       customGlbFit: null,
       customExtras: null,
       customSkelState: createDefaultCustomSkeletalState(animal),
+      customSkelVel: createZeroCustomSkeletalVelocity(),
       customXrayDimmed: false,
       customBaseHeadPivotPos: new THREE.Vector3(
         preset.headPivot[0],
@@ -1403,6 +2065,12 @@ export class AnimalMeshFactory {
       curCustomRotY: 0,
       curCustomRotZ: 0,
       curCustomSquash: 0,
+      customVelY: 0,
+      customVelZ: 0,
+      customRotVelX: 0,
+      customRotVelY: 0,
+      customRotVelZ: 0,
+      customSquashVel: 0,
       earAngle: 0,
       earVel: 0,
       squash: 0,
@@ -1414,14 +2082,30 @@ export class AnimalMeshFactory {
       curBodyRotX: 0,
       curBodyRotY: 0,
       curBodyRotZ: 0,
+      bodyVelY: 0,
+      bodyRotVelX: 0,
+      bodyRotVelY: 0,
+      bodyRotVelZ: 0,
       curScarfX: 0.16,
       curScarfZ: 0,
+      scarfVelX: 0,
+      scarfVelZ: 0,
       curCapeX: 0.12,
       curCapeZ: 0,
+      capeVelX: 0,
+      capeVelZ: 0,
       curWingFlap: 0,
+      wingFlapVel: 0,
       curSizeScale: 1,
       curChillProgress: 0,
       appliedChillQuant: 0,
+      hasPrevFacing: false,
+      prevFacing: 0,
+      curYawRate: 0,
+      prevLocalFwdSpeed: 0,
+      curFwdAccel: 0,
+      curLateralAccel: 0,
+      prevMenuMove: 'idle',
       hasPrevWorldPos: false,
       prevWorldX: 0,
       prevWorldY: 0,
@@ -2071,6 +2755,7 @@ export class AnimalMeshFactory {
 
     rig.customExtras = inst.extras ?? null;
     rig.customSkelState = createDefaultCustomSkeletalState(rig.animal);
+    rig.customSkelVel = createZeroCustomSkeletalVelocity();
     rig.customXrayDimmed = false;
 
     const preset = CUSTOM_GLB_SPECIES_ANCHORS[rig.animal];
@@ -2094,6 +2779,12 @@ export class AnimalMeshFactory {
     rig.curCustomRotY = 0;
     rig.curCustomRotZ = 0;
     rig.curCustomSquash = 0;
+    rig.customVelY = 0;
+    rig.customVelZ = 0;
+    rig.customRotVelX = 0;
+    rig.customRotVelY = 0;
+    rig.customRotVelZ = 0;
+    rig.customSquashVel = 0;
     rig.customModelContainer.position.set(0, 0.034, 0);
     rig.customModelContainer.rotation.set(0, 0, 0);
     rig.customModelContainer.scale.set(1, 1, 1);
@@ -2461,6 +3152,33 @@ export class AnimalMeshFactory {
       rig.ragTorsoVelZ += impZ;
       rig.ragHeadVelX += impX * 1.42 + impY;
       rig.ragHeadVelZ += impZ * 1.42;
+
+      // Smoothed locomotion kinematics: turn angular velocity (curYawRate) & forward/lateral acceleration
+      const localFwdSpeed = snapshot.vx * sinY + snapshot.vz * cosY;
+      if (!rig.hasPrevFacing) {
+        rig.hasPrevFacing = true;
+        rig.prevFacing = facing;
+        rig.prevLocalFwdSpeed = localFwdSpeed;
+      } else {
+        const rawYawDiff = wrapAnglePi(facing - rig.prevFacing);
+        const rawYawRate = THREE.MathUtils.clamp(rawYawDiff / simDt, -14, 14);
+        rig.prevFacing = facing;
+        rig.curYawRate = dampVal(rig.curYawRate, rawYawRate, 14, simDt);
+
+        const rawFwdAcc = THREE.MathUtils.clamp(
+          (localFwdSpeed - rig.prevLocalFwdSpeed) / simDt,
+          -26,
+          26
+        );
+        rig.prevLocalFwdSpeed = localFwdSpeed;
+        rig.curFwdAccel = dampVal(rig.curFwdAccel, rawFwdAcc, 12, simDt);
+        rig.curLateralAccel = dampVal(
+          rig.curLateralAccel,
+          THREE.MathUtils.clamp(localRightDv / simDt, -24, 24),
+          12,
+          simDt
+        );
+      }
     }
 
     const torsoAccX = -rig.ragTorsoAngleX * 135 - rig.ragTorsoVelX * 10.8;
@@ -2663,13 +3381,22 @@ export class AnimalMeshFactory {
       (snapshot.animal === 'croc' || snapshot.animal === 'otter');
 
     if ((snapshot.action !== 'punch' || rig.punchVariant !== 'haymaker') && !isUltSpinY) {
-      rig.curBodyRotY = Math.atan2(Math.sin(rig.curBodyRotY), Math.cos(rig.curBodyRotY));
+      if (
+        (rig.prevAction === 'punch' && rig.punchVariant === 'haymaker') ||
+        rig.prevAction === 'ultimate'
+      ) {
+        rig.bodyRotVelY *= 0.2;
+      }
+      rig.curBodyRotY = wrapAnglePi(rig.curBodyRotY);
     }
     if (snapshot.action === 'dodge' && rig.prevAction !== 'dodge') {
       const initDodge = snapshot.dodgeTimer ?? snapshot.actionTimer;
       rig.dodgeDuration = Math.max(0.24, initDodge > 0.05 ? initDodge : 0.32);
     } else if (snapshot.action !== 'dodge') {
-      rig.curBodyRotX = Math.atan2(Math.sin(rig.curBodyRotX), Math.cos(rig.curBodyRotX));
+      if (rig.prevAction === 'dodge') {
+        rig.bodyRotVelX *= 0.2;
+      }
+      rig.curBodyRotX = wrapAnglePi(rig.curBodyRotX);
     }
 
     const squashForce = -rig.squash * 132 - rig.squashVel * 14.5;
@@ -3068,10 +3795,14 @@ export class AnimalMeshFactory {
       tMat.color.setHex(rig.activeTeam === 'red' ? 0xff4757 : 0x2e86ff);
     }
 
+    const prof = SPECIES_SKEL_PROFILE[rig.animal] ?? SPECIES_SKEL_PROFILE.corgi;
     const horizSpeed = Math.hypot(snapshot.vx, snapshot.vz);
     const isMoving = horizSpeed > 0.65 && !isFrozen;
     if (isMoving && snapshot.grounded) {
-      rig.walkPhase += dt * (6.2 + horizSpeed * 1.38);
+      rig.walkPhase += dt * (5.9 + horizSpeed * 1.42) * prof.gaitCadenceScale;
+    } else if (!isFrozen && snapshot.grounded) {
+      rig.curYawRate = dampVal(rig.curYawRate, 0, 10, dt);
+      rig.curFwdAccel = dampVal(rig.curFwdAccel, 0, 10, dt);
     }
 
     if (snapshot.action !== 'ko') {
@@ -3087,6 +3818,7 @@ export class AnimalMeshFactory {
     let bodyRotY = 0;
 
     const swing = Math.sin(rig.walkPhase);
+    const idPhase = (rig.blinkOffset ?? 0) * 1.7;
 
     if (isCarried) {
       const grabPart = snapshot.grabPart ?? 'body';
@@ -3125,175 +3857,200 @@ export class AnimalMeshFactory {
 
       switch (effectiveAction) {
         case 'idle': {
-          bodyPosY = -0.06 + Math.sin(time * 3.2) * 0.02;
+          const idleSample = evaluateOrganicIdle(time, idPhase, rig.animal, prof);
+          const brakeLean = THREE.MathUtils.clamp(rig.curFwdAccel * 0.011, -0.14, 0.1);
+          bodyPosY = -0.06 + idleSample.bodyLift;
+          bodyRotX += brakeLean;
+          bodyRotZ += -idleSample.weightShift * 0.022;
           break;
         }
         case 'run': {
-          const isSprinting = horizSpeed > 6.5 && snapshot.grounded;
-          const prof = SPECIES_SKEL_PROFILE[rig.animal] ?? SPECIES_SKEL_PROFILE.corgi;
-          bodyPosY = -0.06 + Math.abs(swing) * (isSprinting ? 0.095 : 0.072) * prof.strideBounce;
-          bodyRotZ += swing * (isSprinting ? 0.14 : 0.1) * prof.pelvisSway;
-          bodyRotX += weapon === 'mallet' ? -0.1 : isSprinting ? 0.22 : 0.11;
+          const isSprinting = horizSpeed > 6.3 && snapshot.grounded;
+          const runT = THREE.MathUtils.clamp((horizSpeed - 0.5) / 7.2, 0.32, 1.12);
+          const gait = evaluateFourPhaseGait(
+            rig.walkPhase,
+            runT,
+            isSprinting,
+            prof,
+            rig.animal === 'husky'
+          );
+          const speedRatio = THREE.MathUtils.clamp(horizSpeed / 8.0, 0.15, 1.15);
+          // Turn banking into curves + dynamic forward acceleration / braking lean
+          const turnBankZ = THREE.MathUtils.clamp(
+            -rig.curYawRate * speedRatio * 0.034,
+            -0.24,
+            0.24
+          );
+          const accelLeanX = THREE.MathUtils.clamp(rig.curFwdAccel * 0.012, -0.16, 0.15);
+          bodyPosY = -0.06 + gait.gaitLift * 0.55;
+          bodyRotZ += gait.bodySwayZ * 0.65 + turnBankZ;
+          bodyRotX +=
+            (weapon === 'mallet' ? -0.08 : isSprinting ? 0.2 : 0.1) +
+            prof.stancePosturePitch * 0.5 +
+            accelLeanX;
           break;
         }
         case 'punch': {
-          const progress = 1 - THREE.MathUtils.clamp(snapshot.actionTimer / Math.max(0.18, rig.punchDuration), 0, 1);
+          const progress =
+            1 -
+            THREE.MathUtils.clamp(
+              snapshot.actionTimer / Math.max(0.18, rig.punchDuration),
+              0,
+              1
+            );
           if (rig.punchVariant === 'haymaker') {
-            // Heavy Charged Knockout Smash: coiled windup -> 360° tornado smash -> settle
-            if (progress < 0.24) {
-              const u = progress / 0.24;
-              bodyPosY = THREE.MathUtils.lerp(-0.06, -0.16, u);
-              bodyRotX += 0.24 * u;
-              bodyRotY = THREE.MathUtils.lerp(0, -0.88, u);
-            } else if (progress < 0.72) {
-              const u = (progress - 0.24) / 0.48;
-              bodyPosY = THREE.MathUtils.lerp(-0.16, 0.12, Math.sin(u * Math.PI));
-              bodyRotX += THREE.MathUtils.lerp(0.24, -0.22, u);
-              bodyRotY = THREE.MathUtils.lerp(-0.88, Math.PI * 2 + 0.45, u);
+            // Heavy Charged Knockout Smash: deep tense coil -> explosive 360° tornado whip with overshoot -> cushioned settle
+            if (progress < 0.22) {
+              const u = easeInQuad(progress / 0.22);
+              bodyPosY = THREE.MathUtils.lerp(-0.06, -0.18, u);
+              bodyRotX += 0.22 * u;
+              bodyRotY = THREE.MathUtils.lerp(0, -0.96, u);
+            } else if (progress < 0.68) {
+              const u = easeOutQuint((progress - 0.22) / 0.46);
+              bodyPosY = THREE.MathUtils.lerp(-0.16, 0.14, Math.sin(u * Math.PI));
+              bodyRotX += THREE.MathUtils.lerp(0.22, -0.2, u);
+              bodyRotY = THREE.MathUtils.lerp(-0.96, Math.PI * 2 + 0.52, u);
             } else {
-              const u = (progress - 0.72) / 0.28;
-              bodyPosY = THREE.MathUtils.lerp(0.02, -0.06, u);
-              bodyRotY = THREE.MathUtils.lerp(Math.PI * 2 + 0.45, Math.PI * 2, u);
+              const u = easeInOutCubic((progress - 0.68) / 0.32);
+              bodyPosY = THREE.MathUtils.lerp(0.03, -0.06, u);
+              bodyRotX += THREE.MathUtils.lerp(-0.14, 0, u);
+              bodyRotY = THREE.MathUtils.lerp(Math.PI * 2 + 0.52, Math.PI * 2, u);
             }
           } else if (rig.punchVariant === 'uppercut' && !weapon) {
-            // Rising Uppercut Combo Finisher (moveVariant: 2): deep crouch dip -> explosive skyward launch -> settle
-            if (progress < 0.26) {
-              const u = progress / 0.26;
-              bodyPosY = THREE.MathUtils.lerp(-0.06, -0.17, u);
-              bodyRotX += 0.26 * u;
-              bodyRotY = THREE.MathUtils.lerp(0, -0.52, u);
-            } else if (progress < 0.68) {
-              const u = (progress - 0.26) / 0.42;
+            // Rising Uppercut Combo Finisher (moveVariant: 2): deep squat coil -> explosive skyward launch -> apex hang -> settle
+            if (progress < 0.24) {
+              const u = easeInQuad(progress / 0.24);
+              bodyPosY = THREE.MathUtils.lerp(-0.06, -0.18, u);
+              bodyRotX += 0.28 * u;
+              bodyRotY = THREE.MathUtils.lerp(0, -0.56, u);
+            } else if (progress < 0.66) {
+              const u = (progress - 0.24) / 0.42;
+              const whip = easeOutQuint(Math.min(1, u / 0.55));
               const arch = Math.sin(u * Math.PI);
-              bodyPosY = THREE.MathUtils.lerp(-0.14, 0.14, arch);
-              bodyRotX += THREE.MathUtils.lerp(0.22, -0.28, u);
-              bodyRotY = THREE.MathUtils.lerp(-0.52, 0.56, u);
-              bodyRotZ += -0.14 * arch;
+              bodyPosY = THREE.MathUtils.lerp(-0.16, 0.16, arch);
+              bodyRotX += THREE.MathUtils.lerp(0.24, -0.3, whip);
+              bodyRotY = THREE.MathUtils.lerp(-0.56, 0.62, whip);
+              bodyRotZ += -0.15 * arch;
             } else {
-              const u = (progress - 0.68) / 0.32;
+              const u = easeInOutCubic((progress - 0.66) / 0.34);
               bodyPosY = THREE.MathUtils.lerp(0.04, -0.06, u);
-              bodyRotX += THREE.MathUtils.lerp(-0.24, 0, u);
-              bodyRotY = THREE.MathUtils.lerp(0.56, 0, u);
+              bodyRotX += THREE.MathUtils.lerp(-0.26, 0, u);
+              bodyRotY = THREE.MathUtils.lerp(0.62, 0, u);
             }
           } else if (rig.punchVariant === 'hook' && !weapon) {
-            // Right Power Cross (moveVariant: 1): snappy windup -> full-hip whip cross -> recover
-            if (progress < 0.22) {
-              const u = progress / 0.22;
-              bodyPosY = THREE.MathUtils.lerp(-0.06, -0.1, u);
-              bodyRotY = THREE.MathUtils.lerp(0, -0.48, u);
-            } else if (progress < 0.64) {
-              const u = (progress - 0.22) / 0.42;
-              bodyPosY = THREE.MathUtils.lerp(-0.1, -0.03, Math.sin(u * Math.PI));
-              bodyRotY = THREE.MathUtils.lerp(-0.48, 0.62, u);
-              bodyRotX += 0.24 * Math.sin(u * Math.PI);
-            } else {
-              const u = (progress - 0.64) / 0.36;
-              bodyRotY = THREE.MathUtils.lerp(0.62, 0, u);
-              bodyRotX += THREE.MathUtils.lerp(0.14, 0, u);
-            }
+            // Right Power Cross (moveVariant: 1): coiled back-hip load -> explosive rotational cross -> impact hold -> settle
+            const crossCurve = strikeCurve4Stage(progress, 0.18, 0.44, 0.62, 0.42, 0.09);
+            bodyPosY = -0.06 - Math.max(0, -crossCurve) * 0.11 + Math.max(0, crossCurve) * 0.03;
+            bodyRotY = crossCurve * 0.64;
+            bodyRotX += Math.max(0, crossCurve) * 0.24;
           } else if (rig.punchVariant === 'throw') {
-            bodyRotX += progress < 0.42
-              ? THREE.MathUtils.lerp(-0.12, 0.38, progress / 0.42)
-              : THREE.MathUtils.lerp(0.38, 0.04, (progress - 0.42) / 0.58);
+            const tossCurve = strikeCurve4Stage(progress, 0.18, 0.44, 0.6, 0.35, 0.08);
+            bodyRotX += tossCurve * 0.4;
           } else if (weapon === 'bat' || weapon === 'nunchucks') {
             const p = progress;
             const mv = rig.activeMoveVariant;
+            const sweep = strikeCurve4Stage(p, 0.2, 0.48, 0.66, 0.62, 0.1);
             if (mv === 1) {
-              // Backhand reverse sweep
-              bodyRotY = p < 0.22
-                ? THREE.MathUtils.lerp(0.35, 0.85, p / 0.22)
-                : p < 0.68
-                ? THREE.MathUtils.lerp(0.85, -1.15, (p - 0.22) / 0.46)
-                : THREE.MathUtils.lerp(-1.15, 0, (p - 0.68) / 0.32);
+              // Backhand reverse whip
+              bodyRotY = -sweep * 1.15;
+              bodyRotX += Math.max(0, sweep) * 0.16;
             } else if (mv === 2) {
               // Grand-slam overhead smash finisher
-              bodyPosY = -0.06 + Math.sin(p * Math.PI) * 0.14;
-              bodyRotX += p < 0.34 ? -0.26 * (p / 0.34) : THREE.MathUtils.lerp(-0.26, 0.42, (p - 0.34) / 0.66);
-              bodyRotY = THREE.MathUtils.lerp(-0.55, 0.72, p);
+              const arc = Math.sin(p * Math.PI);
+              bodyPosY = -0.06 + arc * 0.15;
+              bodyRotX += sweep * 0.42;
+              bodyRotY = sweep * 0.68;
             } else {
               // Forehand homerun sweep
-              bodyRotY = p < 0.22
-                ? THREE.MathUtils.lerp(-0.4, -0.82, p / 0.22)
-                : p < 0.68
-                ? THREE.MathUtils.lerp(-0.82, 1.25, (p - 0.22) / 0.46)
-                : THREE.MathUtils.lerp(1.25, -0.4, (p - 0.68) / 0.32);
+              bodyRotY = sweep * 1.22;
+              bodyRotX += Math.max(0, sweep) * 0.18;
             }
           } else if (weapon === 'pan' || weapon === 'mallet' || weapon === 'shovel') {
             const p = progress;
             const mv = rig.activeMoveVariant;
+            const bonk = strikeCurve4Stage(p, 0.22, 0.5, 0.68, 0.55, 0.1);
             if (mv === 1) {
-              bodyRotY = p < 0.25 ? -0.45 * (p / 0.25) : THREE.MathUtils.lerp(-0.45, 0.68, (p - 0.25) / 0.75);
-              bodyRotX += Math.sin(p * Math.PI) * 0.2;
+              bodyRotY = bonk * 0.68;
+              bodyRotX += Math.max(0, bonk) * 0.22;
             } else if (mv === 2) {
               bodyPosY = -0.06 + Math.sin(p * Math.PI) * 0.16;
-              bodyRotX += p < 0.35 ? -0.24 * (p / 0.35) : THREE.MathUtils.lerp(-0.24, 0.44, (p - 0.35) / 0.65);
+              bodyRotX += bonk * 0.44;
             } else {
-              bodyRotX += Math.sin(p * Math.PI) * 0.24;
+              bodyRotX += bonk * 0.28;
             }
           } else {
-            // Left Snap Jab (moveVariant: 0) or firearm recoil
-            const snap = progress < 0.22 ? progress / 0.22 : progress < 0.56 ? 1 : 1 - (progress - 0.56) / 0.44;
-            bodyRotX += snap * 0.16;
-            bodyRotY = !weapon ? -0.34 * snap : 0;
+            // Left Snap Jab (moveVariant: 0) or firearm recoil: razor-fast snap + brief apex hold
+            const isLeft = snapshot.punchHand === 'left' && !weapon;
+            const snap = strikeCurve4Stage(progress, 0.1, 0.3, 0.52, 0.18, 0.08);
+            bodyRotX += Math.max(0, snap) * 0.18;
+            bodyRotY = !weapon ? (isLeft ? -0.36 : 0.36) * snap : 0;
           }
           break;
         }
         case 'dropkick': {
           const kv = rig.dropkickVariant;
-          const progress = 1 - THREE.MathUtils.clamp(snapshot.actionTimer / Math.max(0.24, rig.dropkickDuration), 0, 1);
+          const progress =
+            1 -
+            THREE.MathUtils.clamp(
+              snapshot.actionTimer / Math.max(0.24, rig.dropkickDuration),
+              0,
+              1
+            );
           if (kv === 0) {
-            // Variant 0: FRONT SNAP KICK (ĐÁ THẲNG!) — upright grounded lean-back balance (overrides raw tiltX)
-            const kickArc = progress < 0.22 ? progress / 0.22 : progress < 0.68 ? 1 : 1 - (progress - 0.68) / 0.32;
+            // Variant 0: FRONT SNAP KICK (ĐÁ THẲNG!) — 4-beat upright martial-arts balance counter-lean
+            const kickEnv =
+              progress < 0.2
+                ? easeOutCubic(progress / 0.2) * 0.55
+                : progress < 0.38
+                ? THREE.MathUtils.lerp(0.55, 1.06, easeOutQuint((progress - 0.2) / 0.18))
+                : progress < 0.58
+                ? THREE.MathUtils.lerp(1.06, 1.0, (progress - 0.38) / 0.2)
+                : 1 - easeInOutCubic((progress - 0.58) / 0.42);
             bodyPosY = -0.06;
-            bodyRotX = -0.12 * kickArc;
-            bodyRotZ = rig.kickLegSide * 0.06 * kickArc;
-            bodyRotY = rig.kickLegSide * 0.14 * kickArc;
+            bodyRotX = -0.15 * kickEnv;
+            bodyRotZ = rig.kickLegSide * 0.08 * kickEnv;
+            bodyRotY = rig.kickLegSide * 0.18 * kickEnv;
           } else if (kv === 1) {
-            // Variant 1: SPINNING ROUNDHOUSE KICK (ĐÁ XOAY!) — snapshot.spinY drives 360° root spin (do NOT double-spin bodyRotY!)
-            const kickArc = progress < 0.18 ? progress / 0.18 : progress < 0.76 ? 1 : 1 - (progress - 0.76) / 0.24;
-            bodyPosY = -0.05 + kickArc * 0.04;
-            bodyRotX = -0.12 * kickArc;
-            bodyRotZ = -0.28 * kickArc;
+            // Variant 1: SPINNING ROUNDHOUSE KICK (ĐÁ XOAY!) — coiled windup -> side-tilt whip (root spinY drives 360°)
+            const kickEnv = strikeCurve4Stage(progress, 0.14, 0.36, 0.68, 0.18, 0.07);
+            const posEnv = Math.max(0, kickEnv);
+            bodyPosY = -0.06 - Math.max(0, -kickEnv) * 0.12 + posEnv * 0.05;
+            bodyRotX = -0.14 * posEnv;
+            bodyRotZ = -0.3 * posEnv;
             bodyRotY = 0;
           } else {
-            // Variant 2: SONG PHI CƯỚC! (Flying Double-Leg Dropkick!) — flat horizontal supine twin-leg missile (NEVER stacks with snapshot.tiltX!)
-            if (progress < 0.15) {
-              const u = progress / 0.15;
-              bodyPosY = THREE.MathUtils.lerp(-0.04, 0.2, u);
-              bodyRotX = THREE.MathUtils.lerp(0, -0.48, u);
+            // Variant 2: SONG PHI CƯỚC! (Flying Double-Leg Dropkick!) — 4-beat squat -> tucked launch -> supine twin missile -> bouncy landing
+            if (progress < 0.1) {
+              const u = easeInQuad(progress / 0.1);
+              bodyPosY = THREE.MathUtils.lerp(-0.06, -0.14, u);
+              bodyRotX = THREE.MathUtils.lerp(0, 0.16, u);
               bodyRotZ = 0;
-            } else if (progress < 0.76) {
-              const u = Math.min(1, (progress - 0.15) / 0.11);
-              const glide = Math.sin(((progress - 0.15) / 0.61) * Math.PI);
-              bodyPosY = 0.18 + glide * 0.08;
-              bodyRotX = THREE.MathUtils.lerp(-0.48, -1.1, u);
-              bodyRotZ = glide * 0.05;
+            } else if (progress < 0.24) {
+              const u = easeOutQuint((progress - 0.1) / 0.14);
+              bodyPosY = THREE.MathUtils.lerp(-0.14, 0.22, u);
+              bodyRotX = THREE.MathUtils.lerp(0.16, -0.94, u);
+              bodyRotZ = 0;
+            } else if (progress < 0.74) {
+              const hangU = (progress - 0.24) / 0.5;
+              const glide = Math.sin(hangU * Math.PI);
+              bodyPosY = 0.2 + glide * 0.07;
+              bodyRotX = -0.94 - glide * 0.04;
+              bodyRotZ = glide * 0.04;
             } else {
-              const u = (progress - 0.76) / 0.24;
-              bodyPosY = THREE.MathUtils.lerp(0.14, -0.14, u);
-              bodyRotX = THREE.MathUtils.lerp(-1.1, 0.26, u);
+              const u = easeInOutCubic((progress - 0.74) / 0.26);
+              bodyPosY = THREE.MathUtils.lerp(0.16, -0.15, u);
+              bodyRotX = THREE.MathUtils.lerp(-0.94, 0.22, u);
               bodyRotZ = 0;
             }
           }
           break;
         }
         case 'headbutt': {
-          // Full horizontal diving torpedo headbutt ram!
+          // Coiled ram anticipation -> explosive horizontal torpedo headbutt -> cushioned landing
           const progress = 1 - THREE.MathUtils.clamp(snapshot.actionTimer / 0.34, 0, 1);
-          if (progress < 0.24) {
-            const u = progress / 0.24;
-            bodyPosY = THREE.MathUtils.lerp(-0.06, -0.14, u);
-            bodyRotX = THREE.MathUtils.lerp(0, -0.38, u);
-          } else if (progress < 0.68) {
-            const u = Math.min(1, (progress - 0.24) / 0.18);
-            const glide = Math.sin(((progress - 0.24) / 0.44) * Math.PI);
-            bodyPosY = -0.02 + glide * 0.12;
-            bodyRotX = THREE.MathUtils.lerp(-0.38, 0.96, u);
-          } else {
-            const u = (progress - 0.68) / 0.32;
-            bodyPosY = THREE.MathUtils.lerp(0.02, -0.06, u);
-            bodyRotX = THREE.MathUtils.lerp(0.96, 0.04, u);
-          }
+          const ram = strikeCurve4Stage(progress, 0.22, 0.44, 0.66, 0.42, 0.08);
+          bodyPosY = -0.06 - Math.max(0, -ram) * 0.16 + Math.max(0, ram) * 0.09;
+          bodyRotX = ram * 0.96;
           break;
         }
         case 'grabbing': {
@@ -3516,14 +4273,18 @@ export class AnimalMeshFactory {
 
     rig.bodyPivot.visible = true;
 
-    const flutterSpeed = isFrozen ? 0 : 4.5 + horizSpeed * 1.4;
+    const flutterSpeed = isFrozen ? 0 : 4.2 + horizSpeed * 1.35;
     const flutterAmp = isFrozen
       ? 0.04
-      : Math.min(0.65, 0.08 + horizSpeed * 0.065 + (snapshot.grounded ? 0 : 0.16));
-    const targetScarfX = 0.18 + flutterAmp * 0.75 + Math.sin(time * flutterSpeed) * flutterAmp * 0.45;
-    const targetScarfZ = Math.cos(time * flutterSpeed * 0.85) * flutterAmp * 0.4;
-    const targetCapeX = 0.14 + flutterAmp * 0.95 + Math.sin(time * (flutterSpeed + 1.5)) * flutterAmp * 0.35;
-    const targetCapeZ = Math.sin(time * flutterSpeed * 0.7) * flutterAmp * 0.22;
+      : Math.min(0.72, 0.08 + horizSpeed * 0.068 + (snapshot.grounded ? 0 : 0.18));
+    const fallBillow = snapshot.grounded ? 0 : THREE.MathUtils.clamp(-snapshot.vy * 0.045, -0.14, 0.36);
+    const spinFlareZ = THREE.MathUtils.clamp(-rig.curYawRate * 0.048, -0.45, 0.45);
+    const targetScarfX =
+      0.18 + flutterAmp * 0.75 + fallBillow + Math.sin(time * flutterSpeed) * flutterAmp * 0.42;
+    const targetScarfZ = spinFlareZ + Math.cos(time * flutterSpeed * 0.85) * flutterAmp * 0.36;
+    const targetCapeX =
+      0.14 + flutterAmp * 0.95 + fallBillow * 1.15 + Math.sin(time * (flutterSpeed + 1.4)) * flutterAmp * 0.32;
+    const targetCapeZ = spinFlareZ * 1.1 + Math.sin(time * flutterSpeed * 0.7) * flutterAmp * 0.22;
 
     const isStrike =
       snapshot.action === 'punch' ||
@@ -3534,7 +4295,7 @@ export class AnimalMeshFactory {
       isUltActive ||
       isShocked ||
       isFrozen;
-    const dampSpeed = snapshot.action === 'dodge' ? 30 : isStrike ? 26 : 14;
+    const dampSpeed = snapshot.action === 'dodge' ? 36 : isStrike ? 32 : 20;
 
     this.applyDampedJoints(
       rig,
@@ -3797,12 +4558,18 @@ export class AnimalMeshFactory {
     const activeMove: MenuPreviewMove = previewMove ?? (celebrate ? 'celebrate' : 'idle');
     const prof = SPECIES_SKEL_PROFILE[rig.animal] ?? SPECIES_SKEL_PROFILE.corgi;
     const t = Math.max(0, previewElapsed);
+    const idPhase = (rig.blinkOffset ?? 0) * 1.7;
 
-    // Prevent backward 360° unwind after exiting Spinning Roundhouse preview
+    // Prevent backward 360° unwind & clamp angular spring velocity when exiting Spinning Roundhouse preview
     if (activeMove !== 'roundhouse') {
-      rig.curBodyRotY = Math.atan2(Math.sin(rig.curBodyRotY), Math.cos(rig.curBodyRotY));
-      rig.curCustomRotY = Math.atan2(Math.sin(rig.curCustomRotY), Math.cos(rig.curCustomRotY));
+      if (rig.prevMenuMove === 'roundhouse') {
+        rig.bodyRotVelY *= 0.2;
+        rig.customRotVelY *= 0.2;
+      }
+      rig.curBodyRotY = wrapAnglePi(rig.curBodyRotY);
+      rig.curCustomRotY = wrapAnglePi(rig.curCustomRotY);
     }
+    rig.prevMenuMove = activeMove;
 
     let bodyY = -0.06;
     let sxz = 1;
@@ -3811,191 +4578,237 @@ export class AnimalMeshFactory {
     let bodyRotY = 0;
     let bodyRotZ = 0;
     let scarfX = 0.16;
+    let scarfZ = 0;
     let capeX = 0.12;
+    let capeZ = 0;
     let menuLift = 0;
     let targetZ = 0;
     let targetRotX = 0;
     let targetRotY = 0;
     let targetRotZ = 0;
     let targetSq = 0;
-    let dampSpd = 15;
+    let dampSpd = 20;
     let wingTarget = Math.sin(time * 3.2) * 0.14;
     let festiveHeadAmp = 0.2;
     let festiveEarTarget = Math.sin(time * 2.8) * 0.06;
 
     if (activeMove === 'punch_combo') {
-      // 3-Hit Martial Arts Combo Showcase (1.35s): Left Snap Jab -> Right Power Cross -> Rising Uppercut!
-      dampSpd = 24;
-      const easeOut = t > 1.22 ? Math.max(0, 1 - (t - 1.22) / 0.13) : 1;
-      if (t < 0.38) {
-        const p = t / 0.38;
-        const snap = p < 0.24 ? p / 0.24 : p < 0.58 ? 1 : 1 - (p - 0.58) / 0.42;
-        bodyRotX = 0.16 * snap;
-        bodyRotY = -0.34 * snap;
-        targetZ = 0.24 * snap;
-        targetRotX = 0.22 * snap;
-        targetRotY = -0.36 * snap;
-        targetSq = 0.1 * snap;
-      } else if (t < 0.78) {
-        const p = (t - 0.38) / 0.4;
-        if (p < 0.22) {
-          const u = p / 0.22;
-          bodyY = THREE.MathUtils.lerp(-0.06, -0.1, u);
-          bodyRotY = THREE.MathUtils.lerp(0, -0.46, u);
-        } else {
-          const u = Math.min(1, (p - 0.22) / 0.44);
-          const arc = Math.sin(u * Math.PI);
-          bodyRotY = THREE.MathUtils.lerp(-0.46, 0.58, u);
-          bodyRotX = 0.22 * arc;
-          targetZ = 0.28 * arc;
-          targetRotX = 0.26 * arc;
-          targetRotY = 0.44 * arc;
-          targetSq = 0.12 * arc;
-        }
+      // 3-Hit Martial Arts Combo Showcase (1.35s, synced to SceneManager VFX @ 0.14s, 0.48s, 0.86s!)
+      dampSpd = 34;
+      if (t < 0.34) {
+        // Beat 1: Razor-fast Left Snap Jab (impact peak @ 0.14s)
+        const p = t / 0.34;
+        const snap = strikeCurve4Stage(p, 0.14, 0.38, 0.62, 0.18, 0.08);
+        const pos = Math.max(0, snap);
+        bodyRotX = 0.16 * pos;
+        bodyRotY = -0.36 * snap;
+        targetZ = 0.24 * pos - Math.max(0, -snap) * 0.05;
+        targetRotX = 0.2 * pos;
+        targetRotY = -0.38 * snap;
+        targetSq = 0.11 * pos - Math.max(0, -snap) * 0.06;
+        scarfZ = 0.18 * snap;
+        capeZ = 0.22 * snap;
+      } else if (t < 0.74) {
+        // Beat 2: Heavy Rotational Right Power Cross (impact peak @ 0.48s)
+        const p = (t - 0.34) / 0.4;
+        const cross = strikeCurve4Stage(p, 0.2, 0.38, 0.62, 0.45, 0.1);
+        const pos = Math.max(0, cross);
+        const coil = Math.max(0, -cross);
+        bodyY = -0.06 - coil * 0.1 + pos * 0.03;
+        bodyRotY = cross * 0.62;
+        bodyRotX = pos * 0.24 - coil * 0.08;
+        targetZ = pos * 0.3 - coil * 0.09;
+        targetRotX = pos * 0.24 - coil * 0.08;
+        targetRotY = cross * 0.46;
+        targetSq = pos * 0.13 - coil * 0.11;
+        scarfZ = -0.26 * cross;
+        capeZ = -0.32 * cross;
       } else {
-        const p = Math.min(1, (t - 0.78) / 0.48);
-        if (p < 0.28) {
-          const u = p / 0.28;
-          bodyY = THREE.MathUtils.lerp(-0.06, -0.17, u);
-          bodyRotX = 0.24 * u;
-          bodyRotY = THREE.MathUtils.lerp(0, -0.48, u);
-          targetSq = -0.16 * u;
+        // Beat 3: Deep Squat Coil -> Explosive Skyward Rising Uppercut (impact @ 0.86s) -> Cushioned Settle
+        const p = THREE.MathUtils.clamp((t - 0.74) / 0.61, 0, 1);
+        if (p < 0.16) {
+          const u = easeInQuad(p / 0.16);
+          bodyY = THREE.MathUtils.lerp(-0.06, -0.18, u);
+          bodyRotX = 0.26 * u;
+          bodyRotY = -0.52 * u;
+          targetZ = -0.07 * u;
+          targetSq = -0.18 * u;
+        } else if (p < 0.64) {
+          const u = (p - 0.16) / 0.48;
+          const whip = easeOutQuint(Math.min(1, u / 0.42));
+          const airArc = Math.sin(u * Math.PI);
+          bodyY = THREE.MathUtils.lerp(-0.14, 0.16, airArc);
+          bodyRotX = THREE.MathUtils.lerp(0.22, -0.3, whip);
+          bodyRotY = THREE.MathUtils.lerp(-0.52, 0.56, whip);
+          bodyRotZ = -0.15 * airArc;
+          menuLift = 0.21 * airArc;
+          targetZ = 0.22 * airArc;
+          targetRotX = -0.18 * airArc;
+          targetRotY = 0.34 * whip * (1 - u * 0.25);
+          targetSq = 0.22 * airArc;
         } else {
-          const u = Math.min(1, (p - 0.28) / 0.46);
-          const arch = Math.sin(u * Math.PI) * easeOut;
-          bodyY = THREE.MathUtils.lerp(-0.14, 0.15, arch);
-          bodyRotX = THREE.MathUtils.lerp(0.2, -0.28, u) * easeOut;
-          bodyRotY = THREE.MathUtils.lerp(-0.48, 0.52, u) * easeOut;
-          bodyRotZ = -0.14 * arch;
-          menuLift = 0.18 * arch;
-          targetZ = 0.2 * arch;
-          targetRotX = -0.16 * arch;
-          targetRotY = 0.32 * arch;
-          targetSq = 0.2 * arch;
+          const u = easeInOutCubic((p - 0.64) / 0.36);
+          const landDip = Math.sin(u * Math.PI);
+          bodyY = THREE.MathUtils.lerp(0.02, -0.06, u) - landDip * 0.04;
+          bodyRotX = THREE.MathUtils.lerp(-0.24, 0, u);
+          bodyRotY = THREE.MathUtils.lerp(0.46, 0, u);
+          targetRotY = THREE.MathUtils.lerp(0.24, 0, u);
+          targetSq = -0.12 * landDip;
         }
       }
-      scarfX = 0.46;
-      capeX = 0.56;
+      scarfX = 0.48;
+      capeX = 0.58;
       wingTarget = Math.sin(time * 16) * 0.34;
       festiveHeadAmp = 0.85;
       festiveEarTarget = 0.22;
     } else if (activeMove === 'dropkick') {
-      // Iconic SONG PHI CƯỚC! Showcase (1.15s): spring launch -> horizontal twin-leg flying dropkick -> bouncy land!
-      dampSpd = 24;
+      // Iconic 4-Beat SONG PHI CƯỚC! Showcase (1.15s, synced to VFX @ 0.10s launch, 0.34s twin-leg missile, 0.84s bounce land!)
+      dampSpd = 32;
       const p = THREE.MathUtils.clamp(t / 1.15, 0, 1);
-      if (p < 0.16) {
-        const u = p / 0.16;
-        bodyY = THREE.MathUtils.lerp(-0.06, 0.18, u);
-        bodyRotX = THREE.MathUtils.lerp(0, -0.48, u);
-        menuLift = u * 0.34;
-        targetSq = -0.14 * (1 - u) + 0.16 * u;
-      } else if (p < 0.78) {
-        const u = Math.min(1, (p - 0.16) / 0.11);
-        const glide = Math.sin(((p - 0.16) / 0.62) * Math.PI);
-        bodyY = 0.18 + glide * 0.08;
-        bodyRotX = THREE.MathUtils.lerp(-0.48, -1.1, u);
-        bodyRotZ = glide * 0.05;
-        menuLift = 0.36 + glide * 0.16;
-        targetZ = 0.16 * u;
-        targetRotX = -0.06 * u;
-        targetSq = 0.18;
+      if (p < 0.09) {
+        // Beat 1: Snappy squat anticipation
+        const u = easeInQuad(p / 0.09);
+        bodyY = THREE.MathUtils.lerp(-0.06, -0.16, u);
+        bodyRotX = 0.18 * u;
+        menuLift = 0;
+        targetZ = -0.05 * u;
+        targetSq = -0.2 * u;
+      } else if (p < 0.26) {
+        // Beat 2: Explosive tucked launch whipping cleanly supine horizontal!
+        const u = easeOutQuint((p - 0.09) / 0.17);
+        bodyY = THREE.MathUtils.lerp(-0.14, 0.2, u);
+        bodyRotX = THREE.MathUtils.lerp(0.18, -0.94, u);
+        menuLift = 0.42 * easeOutCubic((p - 0.09) / 0.17);
+        targetZ = THREE.MathUtils.lerp(-0.05, 0.18, u);
+        targetRotX = -0.08 * u;
+        targetSq = THREE.MathUtils.lerp(-0.16, 0.2, u);
+      } else if (p < 0.71) {
+        // Beat 3: Dramatic supine midair hang firing BOTH legs horizontally forward!
+        const hangU = (p - 0.26) / 0.45;
+        const hangArc = Math.sin(hangU * Math.PI);
+        bodyY = 0.2 + hangArc * 0.07;
+        bodyRotX = -0.94 - hangArc * 0.04;
+        bodyRotZ = hangArc * 0.04;
+        menuLift = 0.42 + hangArc * 0.14 - Math.pow(hangU, 2.4) * 0.24;
+        targetZ = 0.18 + hangArc * 0.04;
+        targetRotX = -0.08;
+        targetSq = 0.18 - hangU * 0.05;
+      } else if (p < 0.86) {
+        // Beat 4a: Comical bouncy hip/back landing squash (@ 0.84s)!
+        const u = easeInQuad((p - 0.71) / 0.15);
+        bodyY = THREE.MathUtils.lerp(0.12, -0.14, u);
+        bodyRotX = THREE.MathUtils.lerp(-0.92, -0.28, u);
+        menuLift = (1 - u) * 0.18;
+        targetZ = THREE.MathUtils.lerp(0.16, 0.02, u);
+        targetRotX = THREE.MathUtils.lerp(-0.08, 0.08, u);
+        targetSq = THREE.MathUtils.lerp(0.08, -0.24, u);
       } else {
-        const u = (p - 0.78) / 0.22;
-        const bounce = Math.sin(u * Math.PI);
-        bodyY = THREE.MathUtils.lerp(0.14, -0.06, u);
-        bodyRotX = THREE.MathUtils.lerp(-1.1, 0, u);
-        menuLift = (1 - u) * 0.28 + bounce * 0.04;
-        targetZ = (1 - u) * 0.14;
-        targetRotX = (1 - u) * -0.06;
-        targetSq = -0.18 * bounce;
+        // Beat 4b: Energetic kip-up spring recovery back to fighting stance!
+        const u = easeOutCubic((p - 0.86) / 0.14);
+        const pop = Math.sin(u * Math.PI);
+        bodyY = THREE.MathUtils.lerp(-0.14, -0.06, u) + pop * 0.05;
+        bodyRotX = THREE.MathUtils.lerp(-0.28, 0, u);
+        menuLift = pop * 0.07;
+        targetRotX = THREE.MathUtils.lerp(0.08, 0, u);
+        targetSq = THREE.MathUtils.lerp(-0.2, 0, u) + pop * 0.1;
       }
-      scarfX = 0.62;
-      capeX = 0.72;
+      scarfX = 0.64;
+      capeX = 0.74;
       wingTarget = Math.sin(time * 18) * 0.42;
       festiveHeadAmp = 0.95;
       festiveEarTarget = 0.35;
     } else if (activeMove === 'roundhouse') {
-      // Spinning Roundhouse Kick (ĐÁ XOAY!) Showcase (0.95s): chamber -> 360° high sweep spin -> settle!
-      dampSpd = 26;
+      // Spinning Roundhouse Kick (ĐÁ XOAY!) Showcase (0.95s, synced to VFX @ 0.24s!)
+      dampSpd = 34;
       const p = THREE.MathUtils.clamp(t / 0.95, 0, 1);
-      if (p < 0.15) {
-        const u = p / 0.15;
-        bodyY = THREE.MathUtils.lerp(-0.06, -0.1, u);
-        bodyRotY = -0.35 * u;
-        targetSq = -0.1 * u;
-      } else if (p < 0.78) {
-        const u = (p - 0.15) / 0.63;
+      if (p < 0.16) {
+        // Coiled wind-up crouch
+        const u = easeInQuad(p / 0.16);
+        bodyY = THREE.MathUtils.lerp(-0.06, -0.13, u);
+        bodyRotY = -0.44 * u;
+        bodyRotX = 0.08 * u;
+        targetSq = -0.14 * u;
+      } else if (p < 0.74) {
+        // Explosive 360° hip-whip spin + side counterbalance lean
+        const u = (p - 0.16) / 0.58;
+        const spinWhip = easeOutCubic(u);
         const arc = Math.sin(u * Math.PI);
-        bodyY = -0.04 + arc * 0.08;
-        bodyRotX = -0.14 * arc;
-        bodyRotY = THREE.MathUtils.lerp(-0.35, Math.PI * 2 + 0.12, u);
+        bodyY = -0.05 + arc * 0.08;
+        bodyRotX = -0.16 * arc;
+        bodyRotY = THREE.MathUtils.lerp(-0.44, Math.PI * 2 + 0.18, spinWhip);
         bodyRotZ = -0.34 * arc;
-        menuLift = 0.04 * arc;
-        targetZ = 0.08 * arc;
+        menuLift = 0.05 * arc;
+        targetZ = 0.09 * arc;
         targetRotZ = -0.14 * arc;
-        targetSq = 0.12 * arc;
+        targetSq = 0.13 * arc;
+        scarfZ = -0.38 * arc;
+        capeZ = -0.45 * arc;
       } else {
-        const u = (p - 0.78) / 0.22;
-        bodyRotY = THREE.MathUtils.lerp(Math.PI * 2 + 0.12, Math.PI * 2, u);
-        targetSq = -0.1 * Math.sin(u * Math.PI);
+        // Grounded deceleration bounce & settle
+        const u = easeInOutCubic((p - 0.74) / 0.26);
+        const settleDip = Math.sin(u * Math.PI);
+        bodyY = -0.06 - settleDip * 0.04;
+        bodyRotY = THREE.MathUtils.lerp(Math.PI * 2 + 0.18, Math.PI * 2, u);
+        targetSq = -0.12 * settleDip;
       }
-      scarfX = 0.54;
-      capeX = 0.64;
+      scarfX = 0.56;
+      capeX = 0.66;
       wingTarget = Math.sin(time * 16) * 0.38;
       festiveHeadAmp = 0.9;
       festiveEarTarget = 0.28;
     } else if (activeMove === 'sprint') {
-      // Bold 2-Leg High-Knee Sprint-in-Place Showcase (1.8s)!
-      dampSpd = 20;
-      const rampIn = THREE.MathUtils.clamp(t / 0.14, 0, 1);
-      const rampOut = t > 1.56 ? THREE.MathUtils.clamp(1 - (t - 1.56) / 0.24, 0, 1) : 1;
+      // Authentic 4-Phase High-Knee Sprint Showcase (1.8s, foot Contact synced to SceneManager dust VFX @ 0.14 + k*0.26s!)
+      dampSpd = 28;
+      const rampIn = easeOutCubic(THREE.MathUtils.clamp(t / 0.14, 0, 1));
+      const rampOut = t > 1.54 ? easeInOutCubic(THREE.MathUtils.clamp(1 - (t - 1.54) / 0.26, 0, 1)) : 1;
       const amp = rampIn * rampOut;
-      const phase = t * 15.8;
-      const waddle = Math.sin(phase);
-      const bounce = Math.abs(waddle);
-      bodyY = -0.06 + bounce * 0.095 * prof.strideBounce * amp;
-      bodyRotX = 0.22 * amp;
-      bodyRotZ = waddle * 0.14 * prof.pelvisSway * amp;
-      menuLift = Math.pow(bounce, 1.05) * 0.115 * prof.strideBounce * amp;
+      // Step period = 0.26s -> half-cycle PI every 0.26s, Contact (phi = PI/2) right at t = 0.14s!
+      const phase = ((t - 0.14) / 0.26) * Math.PI + Math.PI * 0.5;
+      const gait = evaluateFourPhaseGait(phase, amp, true, prof, rig.animal === 'husky');
+      bodyY = -0.06 + gait.gaitLift * 0.45;
+      bodyRotX = (0.2 + prof.stancePosturePitch * 0.5) * amp;
+      bodyRotZ = gait.bodySwayZ * 0.6 * amp;
+      menuLift = gait.gaitLift * amp;
       targetZ = 0.05 * amp;
-      targetRotX = (0.14 + bounce * 0.05) * amp;
-      targetRotY = -waddle * 0.05 * amp;
-      targetRotZ = waddle * 0.15 * prof.pelvisSway * amp;
-      targetSq = (bounce - 0.34) * 0.15 * amp;
-      scarfX = 0.45 + bounce * 0.24;
-      capeX = 0.52 + bounce * 0.32;
-      wingTarget = Math.sin(phase) * 0.32;
-      festiveHeadAmp = 0.85;
-      festiveEarTarget = Math.sin(phase * 2) * 0.2;
+      targetRotX = (0.12 + gait.gaitLift * 0.35) * amp;
+      targetRotY = gait.spineYaw * 0.14 * amp;
+      targetRotZ = gait.bodySwayZ * 0.75 * amp;
+      targetSq = gait.gaitSquash * 1.15 * amp;
+      scarfX = 0.46 + gait.gaitLift * 1.8;
+      capeX = 0.54 + gait.gaitLift * 2.2;
+      wingTarget = Math.sin(phase) * 0.34 * amp;
+      festiveHeadAmp = 0.85 * amp + 0.15;
+      festiveEarTarget = -gait.gaitSquash * 1.4;
     } else if (activeMove === 'celebrate') {
-      const jumpWave = Math.abs(Math.sin(time * 7.2));
-      bodyY = -0.06 + jumpWave * 0.24;
-      bodyRotY = Math.sin(time * 4.2) * 0.22;
-      bodyRotZ = Math.sin(time * 6) * 0.07;
-      sxz = 1 - jumpWave * 0.05;
-      sy = 1 + jumpWave * 0.08;
-      scarfX = 0.4 + jumpWave * 0.3;
-      capeX = 0.44 + jumpWave * 0.38;
-      menuLift = jumpWave * 0.22;
-      targetRotX = Math.sin(time * 7.2) * -0.08;
-      targetRotY = Math.sin(time * 4.2) * 0.28;
-      targetRotZ = Math.sin(time * 7.2) * 0.11;
-      targetSq = jumpWave * 0.14 - 0.05;
+      dampSpd = 26;
+      const hop = evaluateJoyfulHop(time * 11.2);
+      bodyY = -0.06 - hop.cushion * 0.045 + hop.air * 0.22;
+      bodyRotY = hop.yawGroove * 0.24;
+      bodyRotZ = hop.altSway * (0.04 + hop.air * 0.075);
+      sxz = 1 - hop.air * 0.05 + hop.cushion * 0.04;
+      sy = 1 + hop.air * 0.08 - hop.cushion * 0.06;
+      scarfX = 0.36 + hop.air * 0.36;
+      capeX = 0.4 + hop.air * 0.44;
+      menuLift = hop.air * 0.22;
+      targetRotX = -hop.air * 0.09 + hop.cushion * 0.05;
+      targetRotY = hop.yawGroove * 0.26;
+      targetRotZ = hop.altSway * (0.05 + hop.air * 0.09);
+      targetSq = hop.air * 0.16 - hop.cushion * 0.13;
       wingTarget = Math.sin(time * 14.5) * 0.38;
       festiveHeadAmp = 0.92;
-      festiveEarTarget = -jumpWave * 0.34;
+      festiveEarTarget = hop.cushion * 0.26 - hop.air * 0.32;
     } else {
-      const breathe = Math.sin(time * 2.8) * 0.024;
-      const breatheWave = Math.sin(time * 3.05);
-      bodyY = -0.06 + breathe;
-      bodyRotY = Math.sin(time * 1.1) * 0.12 * prof.idleSwagger;
-      sy = 1 + breathe * 0.35;
-      scarfX = 0.16 + Math.sin(time * 3.4) * 0.08;
-      capeX = 0.12 + Math.sin(time * 2.8) * 0.07;
-      targetRotX = breatheWave * -0.024 + Math.sin(time * 1.45) * 0.018;
-      targetRotY = Math.sin(time * 1.15) * 0.095 * prof.idleSwagger;
-      targetRotZ = Math.sin(time * 1.7) * 0.044 * prof.idleSwagger;
-      targetSq = breatheWave * 0.036;
+      // Living, Breathing Organic Studio Idle (zero metronome bobbing!)
+      const idle = evaluateOrganicIdle(time, idPhase, rig.animal, prof);
+      bodyY = -0.06 + idle.bodyLift;
+      bodyRotY = idle.spineYaw * 0.85;
+      sy = 1 + idle.bodySquash * 0.45;
+      scarfX = 0.16 + idle.breath * 0.05;
+      capeX = 0.12 + idle.breath * 0.045;
+      targetRotX = -idle.breath * 0.018;
+      targetRotY = idle.spineYaw * 0.65;
+      targetRotZ = -idle.weightShift * 0.032 * prof.idleSwagger;
+      targetSq = idle.bodySquash;
     }
 
     this.applyDampedJoints(
@@ -4009,28 +4822,47 @@ export class AnimalMeshFactory {
       bodyRotY,
       bodyRotZ,
       scarfX,
-      0,
+      scarfZ,
       capeX,
-      0
+      capeZ
     );
 
     this.applyWingFlutter(rig, wingTarget, dt);
     this.applyFestiveHeadMotion(rig, time, festiveHeadAmp, festiveEarTarget);
 
-    rig.curCustomZ = dampVal(rig.curCustomZ, targetZ, dampSpd, dt);
-    rig.curCustomRotX = dampVal(rig.curCustomRotX, targetRotX, dampSpd, dt);
-    rig.curCustomRotY = dampVal(rig.curCustomRotY, targetRotY, dampSpd, dt);
-    rig.curCustomRotZ = dampVal(rig.curCustomRotZ, targetRotZ, dampSpd, dt);
-    rig.curCustomSquash = dampVal(rig.curCustomSquash, targetSq, dampSpd, dt);
+    const contOmega = dampSpd * 1.15;
+    const contZeta = activeMove === 'idle' ? 0.84 : 0.72;
+    stepSpring1D(rig.curCustomZ, rig.customVelZ, targetZ, contOmega, contZeta, dt);
+    rig.curCustomZ = SCRATCH_SPRING_VAL;
+    rig.customVelZ = SCRATCH_SPRING_VEL;
+
+    stepSpring1D(rig.curCustomRotX, rig.customRotVelX, targetRotX, contOmega, contZeta, dt);
+    rig.curCustomRotX = SCRATCH_SPRING_VAL;
+    rig.customRotVelX = SCRATCH_SPRING_VEL;
+
+    stepSpring1D(rig.curCustomRotY, rig.customRotVelY, targetRotY, contOmega, contZeta, dt);
+    rig.curCustomRotY = SCRATCH_SPRING_VAL;
+    rig.customRotVelY = SCRATCH_SPRING_VEL;
+
+    stepSpring1D(rig.curCustomRotZ, rig.customRotVelZ, targetRotZ, contOmega, contZeta, dt);
+    rig.curCustomRotZ = SCRATCH_SPRING_VAL;
+    rig.customRotVelZ = SCRATCH_SPRING_VEL;
+
+    stepSpring1D(rig.curCustomSquash, rig.customSquashVel, targetSq, contOmega * 1.05, 0.68, dt);
+    rig.curCustomSquash = THREE.MathUtils.clamp(SCRATCH_SPRING_VAL, -0.32, 0.32);
+    rig.customSquashVel = SCRATCH_SPRING_VEL;
+
     const csy = 1 + rig.curCustomSquash;
     const csxz = 1 / Math.sqrt(Math.max(0.7, csy));
 
     if (rig.customExtras?.hasSkeleton) {
       this.updateCustomMenuSkeleton(rig, dt, time, activeMove === 'celebrate', activeMove, t);
     } else {
-      const blinkCycle = (time + rig.blinkOffset) % 3.2;
       const exprSquint = activeMove !== 'idle';
-      this.setCustomEyeExpression(rig, exprSquint ? 'squint' : blinkCycle < 0.15 ? 'blink' : 'neutral');
+      this.setCustomEyeExpression(
+        rig,
+        exprSquint ? 'squint' : isOrganicBlinkActive(time, rig.blinkOffset) ? 'blink' : 'neutral'
+      );
     }
 
     // Foot-pinned flush grounding onto Menu cobblestone patioDisk / Studio disc (top = +0.006 -> local -0.544)
@@ -4103,60 +4935,89 @@ export class AnimalMeshFactory {
     }
 
     const phase = time + rank * 0.7;
+    const isChamp = rank === 0;
+    const hop = evaluateJoyfulHop(phase * (isChamp ? 11.2 : 8.6));
+    const podiumBodyY = -0.06 - hop.cushion * (isChamp ? 0.045 : 0.025) + hop.air * (isChamp ? 0.24 : 0.11);
+    const podiumBodyRotY = hop.yawGroove * (isChamp ? 0.26 : 0.14);
+    const podiumBodyRotZ = hop.altSway * (isChamp ? 0.08 : 0.045);
+    const podiumScarfX = (isChamp ? 0.34 : 0.2) + hop.air * (isChamp ? 0.32 : 0.15);
+    const podiumCapeX = (isChamp ? 0.36 : 0.2) + hop.air * (isChamp ? 0.36 : 0.16);
 
-    if (rank === 0) {
-      const hop = Math.abs(Math.sin(phase * 6.5));
-      rig.bodyPivot.position.y = -0.06 + hop * 0.28;
-      rig.bodyPivot.rotation.set(0, Math.sin(phase * 2.5) * 0.28, 0);
-      rig.capePivot.rotation.x = 0.35 + hop * 0.3;
-      rig.scarfTailPivot.rotation.x = 0.35 + hop * 0.25;
-    } else {
-      const bounce = Math.abs(Math.sin(phase * 4.5));
-      rig.bodyPivot.position.y = -0.06 + bounce * 0.12;
-      rig.bodyPivot.rotation.set(0, Math.sin(phase * 1.8) * 0.15, 0);
-      rig.capePivot.rotation.x = 0.2 + bounce * 0.15;
-      rig.scarfTailPivot.rotation.x = 0.2 + bounce * 0.12;
-    }
-    const podiumWingTarget = Math.sin(phase * (rank === 0 ? 13.5 : 9.5)) * (rank === 0 ? 0.36 : 0.22);
+    this.applyDampedJoints(
+      rig,
+      dt,
+      26,
+      podiumBodyY,
+      1,
+      1,
+      0,
+      podiumBodyRotY,
+      podiumBodyRotZ,
+      podiumScarfX,
+      hop.altSway * -0.14,
+      podiumCapeX,
+      hop.altSway * -0.16
+    );
+
+    const podiumWingTarget = Math.sin(phase * (isChamp ? 13.5 : 9.5)) * (isChamp ? 0.36 : 0.22);
     this.applyWingFlutter(rig, podiumWingTarget, dt);
     this.applyFestiveHeadMotion(
       rig,
       phase,
-      rank === 0 ? 0.95 : 0.55,
-      -Math.abs(Math.sin(phase * (rank === 0 ? 6.5 : 4.5))) * 0.3
+      isChamp ? 0.95 : 0.55,
+      hop.cushion * 0.24 - hop.air * 0.3
     );
 
     if (rig.customExtras?.hasSkeleton) {
-      this.updateCustomMenuSkeleton(rig, dt, phase, true);
+      this.updateCustomMenuSkeleton(rig, dt, phase * (isChamp ? 1 : 8.6 / 11.2), true);
     } else {
       rig.headPivot.rotation.set(0, 0, 0);
       this.setCustomEyeExpression(rig, 'squint');
     }
 
-    const hop = Math.abs(Math.sin(phase * (rank === 0 ? 6.5 : 4.5)));
-    const sq = hop * (rank === 0 ? 0.14 : 0.08) - 0.04;
-    const csy = 1 + sq;
+    const targetSq = hop.air * (isChamp ? 0.15 : 0.08) - hop.cushion * (isChamp ? 0.12 : 0.07);
+    const targetRotX = -hop.air * (isChamp ? 0.085 : 0.04) + hop.cushion * 0.04;
+    const targetRotY = hop.yawGroove * (isChamp ? 0.2 : 0.12);
+    const targetRotZ = hop.altSway * (0.04 + hop.air * 0.065);
+
+    stepSpring1D(rig.curCustomRotX, rig.customRotVelX, targetRotX, 28, 0.72, dt);
+    rig.curCustomRotX = SCRATCH_SPRING_VAL;
+    rig.customRotVelX = SCRATCH_SPRING_VEL;
+
+    stepSpring1D(rig.curCustomRotY, rig.customRotVelY, targetRotY, 28, 0.72, dt);
+    rig.curCustomRotY = SCRATCH_SPRING_VAL;
+    rig.customRotVelY = SCRATCH_SPRING_VEL;
+
+    stepSpring1D(rig.curCustomRotZ, rig.customRotVelZ, targetRotZ, 28, 0.72, dt);
+    rig.curCustomRotZ = SCRATCH_SPRING_VAL;
+    rig.customRotVelZ = SCRATCH_SPRING_VEL;
+
+    stepSpring1D(rig.curCustomSquash, rig.customSquashVel, targetSq, 30, 0.68, dt);
+    rig.curCustomSquash = THREE.MathUtils.clamp(SCRATCH_SPRING_VAL, -0.3, 0.3);
+    rig.customSquashVel = SCRATCH_SPRING_VEL;
+
+    const csy = 1 + rig.curCustomSquash;
     const csxz = 1 / Math.sqrt(Math.max(0.72, csy));
-    const rotX = -hop * (rank === 0 ? 0.08 : 0.04);
-    const rotY = Math.sin(phase * 3.2) * (rank === 0 ? 0.2 : 0.12);
-    const rotZ = Math.sin(phase * 5.0) * 0.085;
-    const podiumLift = hop * (rank === 0 ? 0.28 : 0.12);
+    const podiumLift = hop.air * (isChamp ? 0.25 : 0.11);
+    const totalRotX = rig.bodyPivot.rotation.x + rig.curCustomRotX;
+    const totalRotZ = rig.bodyPivot.rotation.z + rig.curCustomRotZ;
     const soleGain = SPECIES_SKEL_PROFILE[rig.animal]?.soleDropGain ?? 0.06;
     const soleMinY = rig.customExtras?.hasSkeleton
       ? GLB_TEMPLATE_MIN_Y - computeCustomSkeletalSoleDrop(rig.customSkelState, soleGain)
       : GLB_TEMPLATE_MIN_Y;
     const flushPodiumY = computeFlushGlbContainerY(
       rig.bodyPivot.position.y,
-      1,
+      rig.bodyPivot.scale.y,
       csy,
       ARENA_DECK_ROOT_FLOOR_Y,
       podiumLift,
-      rotX,
-      rotZ,
+      totalRotX,
+      totalRotZ,
       soleMinY
     );
+    rig.curCustomY = flushPodiumY;
     rig.customModelContainer.position.set(0, flushPodiumY, 0);
-    rig.customModelContainer.rotation.set(rotX, rotY, rotZ);
+    rig.customModelContainer.rotation.set(rig.curCustomRotX, rig.curCustomRotY, rig.curCustomRotZ);
     rig.customModelContainer.scale.set(csxz, csy, csxz);
   }
 
@@ -4251,137 +5112,204 @@ export class AnimalMeshFactory {
       const kv = rig.dropkickVariant;
       const p = 1 - THREE.MathUtils.clamp(snapshot.actionTimer / Math.max(0.24, rig.dropkickDuration), 0, 1);
       if (kv === 0) {
-        // Front Snap Kick (grounded balance lean-back + snapping stretch)
-        const arc = p < 0.22 ? p / 0.22 : p < 0.68 ? 1 : 1 - (p - 0.68) / 0.32;
+        // Front Snap Kick (4-beat grounded balance lean-back + snapping stretch)
+        const arc =
+          p < 0.2
+            ? easeOutCubic(p / 0.2) * 0.5
+            : p < 0.38
+            ? THREE.MathUtils.lerp(0.5, 1.06, easeOutQuint((p - 0.2) / 0.18))
+            : p < 0.58
+            ? THREE.MathUtils.lerp(1.06, 1.0, (p - 0.38) / 0.2)
+            : 1 - easeInOutCubic((p - 0.58) / 0.42);
         groundedLift = 0;
-        targetZ = 0.1 * arc;
-        targetRotX = -0.03 * arc;
-        targetRotZ = rig.kickLegSide * 0.03 * arc;
-        targetSquash = 0.04 * arc;
-      } else if (kv === 1) {
-        // Spinning Roundhouse Kick (grounded pivot lean-away; root spinY handles 360°)
-        const arc = p < 0.18 ? p / 0.18 : p < 0.76 ? 1 : 1 - (p - 0.76) / 0.24;
-        groundedLift = 0.01 * arc;
-        targetZ = 0.08 * arc;
+        targetZ = 0.11 * arc;
         targetRotX = -0.04 * arc;
-        targetRotZ = -0.1 * arc;
-        targetSquash = 0.1 * arc;
+        targetRotZ = rig.kickLegSide * 0.04 * arc;
+        targetSquash = 0.06 * arc;
+      } else if (kv === 1) {
+        // Spinning Roundhouse Kick (coiled dip -> grounded pivot lean-away; root spinY handles 360°)
+        const env = strikeCurve4Stage(p, 0.14, 0.36, 0.68, 0.22, 0.07);
+        const pos = Math.max(0, env);
+        groundedLift = 0.015 * pos;
+        targetZ = 0.09 * pos;
+        targetRotX = -0.05 * pos;
+        targetRotZ = -0.12 * pos;
+        targetSquash = 0.11 * pos - Math.max(0, -env) * 0.12;
       } else {
-        // SONG PHI CƯỚC! (horizontal flying supine missile — paired with bodyPivot -0.96 so legs hit dead-forward -100°!)
+        // SONG PHI CƯỚC! (4-beat squat -> supine whip -> horizontal flying twin-leg missile -> bouncy hip landing)
         pinFeetToFloor = false;
-        const glide = p > 0.15 && p < 0.76 ? 1 : Math.sin(p * Math.PI);
-        targetY = 0.14;
-        targetZ = 0.2 * glide;
-        targetRotX = -0.06 * glide;
-        targetRotZ = 0.04 * glide;
-        targetSquash = 0.18 * glide;
+        if (p < 0.1) {
+          const u = easeInQuad(p / 0.1);
+          targetY = THREE.MathUtils.lerp(0.034, -0.03, u);
+          targetZ = -0.05 * u;
+          targetSquash = -0.18 * u;
+        } else if (p < 0.24) {
+          const u = easeOutQuint((p - 0.1) / 0.14);
+          targetY = THREE.MathUtils.lerp(-0.03, 0.15, u);
+          targetZ = THREE.MathUtils.lerp(-0.05, 0.2, u);
+          targetRotX = -0.08 * u;
+          targetSquash = THREE.MathUtils.lerp(-0.14, 0.2, u);
+        } else if (p < 0.74) {
+          const glide = Math.sin(((p - 0.24) / 0.5) * Math.PI);
+          targetY = 0.15 + glide * 0.03;
+          targetZ = 0.2 + glide * 0.03;
+          targetRotX = -0.08;
+          targetRotZ = 0.03 * glide;
+          targetSquash = 0.18;
+        } else {
+          const u = easeInOutCubic((p - 0.74) / 0.26);
+          targetY = THREE.MathUtils.lerp(0.14, 0.02, u);
+          targetZ = THREE.MathUtils.lerp(0.18, 0.02, u);
+          targetRotX = THREE.MathUtils.lerp(-0.08, 0.04, u);
+          targetSquash = THREE.MathUtils.lerp(0.12, -0.18, u);
+        }
       }
     } else if (snapshot.action === 'headbutt') {
-      // Full horizontal diving torpedo headbutt ram
+      // Full horizontal diving torpedo headbutt ram with anticipation coil
       const p = 1 - THREE.MathUtils.clamp(snapshot.actionTimer / 0.34, 0, 1);
-      const ram = p < 0.24 ? -p / 0.24 : p < 0.68 ? 1 : 1 - (p - 0.68) / 0.32;
-      groundedLift = Math.max(0, ram) * 0.07;
+      const ram = strikeCurve4Stage(p, 0.22, 0.44, 0.66, 0.42, 0.08);
+      const pos = Math.max(0, ram);
+      groundedLift = pos * 0.085;
       targetZ = ram * 0.28;
       targetRotX = ram * 0.24;
-      targetSquash = Math.max(0, ram) * 0.16;
+      targetSquash = pos * 0.17 - Math.max(0, -ram) * 0.14;
     } else if (snapshot.action === 'dodge') {
       // Tight tucked 360° dodge somersault boost (layered smoothly with bodyPivot 2*PI X-roll)
       pinFeetToFloor = false;
       const rawDodge = snapshot.dodgeTimer ?? snapshot.actionTimer;
       const p = 1 - THREE.MathUtils.clamp(rawDodge / Math.max(0.2, rig.dodgeDuration), 0, 1);
-      targetY = 0.04 + Math.sin(p * Math.PI) * 0.12;
-      targetSquash = -0.15;
+      targetY = 0.04 + Math.sin(p * Math.PI) * 0.13;
+      targetSquash = -0.16;
     } else if (snapshot.action === 'charge') {
       // Coiled elastic wind-up lean before super-punch release!
       const chargeVal = THREE.MathUtils.clamp(snapshot.chargeRatio ?? 0.38, 0, 1);
-      const tremor = Math.sin(time * (28 + chargeVal * 18)) * 0.025 * chargeVal;
-      targetZ = -0.09 * chargeVal;
-      targetRotX = -0.19 * chargeVal + tremor;
-      targetRotY = -0.32 * chargeVal;
-      targetRotZ = tremor * 0.8;
-      targetSquash += -0.1 * chargeVal;
+      const tremor = Math.sin(time * (30 + chargeVal * 22)) * 0.026 * chargeVal;
+      targetZ = -0.11 * chargeVal;
+      targetRotX = -0.2 * chargeVal + tremor;
+      targetRotY = -0.36 * chargeVal;
+      targetRotZ = tremor * 0.85;
+      targetSquash += -0.13 * chargeVal;
     } else if (snapshot.action === 'punch') {
-      // Snappy forward punch lean, Rising Uppercut leap, & dynamic shoulder-whip yaw twist
+      // Snappy kinetic-chain forward punch lean, Rising Uppercut leap, & dynamic shoulder-whip yaw twist
       const p = 1 - THREE.MathUtils.clamp(snapshot.actionTimer / Math.max(0.18, rig.punchDuration), 0, 1);
-      const punchArc = Math.sin(p * Math.PI);
-      const handSign = snapshot.punchHand === 'left' ? -1 : 1;
+      const handSign = snapshot.punchHand === 'left' && !snapshot.weaponType ? -1 : 1;
       if (rig.punchVariant === 'uppercut' && !snapshot.weaponType) {
-        if (p < 0.26) {
-          const u = p / 0.26;
-          targetZ = -0.06 * u;
-          targetRotX = 0.16 * u;
-          targetSquash += -0.16 * u;
+        if (p < 0.24) {
+          const u = easeInQuad(p / 0.24);
+          targetZ = -0.07 * u;
+          targetRotX = 0.18 * u;
+          targetRotY = -0.22 * u;
+          targetSquash += -0.18 * u;
+        } else if (p < 0.68) {
+          const u = (p - 0.24) / 0.44;
+          const whip = easeOutQuint(Math.min(1, u / 0.5));
+          const airArc = Math.sin(u * Math.PI);
+          groundedLift = 0.16 * airArc;
+          targetZ = 0.23 * airArc;
+          targetRotX = -0.2 * airArc;
+          targetRotY = 0.38 * whip;
+          targetSquash += 0.22 * airArc;
         } else {
-          const u = Math.sin(((p - 0.26) / 0.74) * Math.PI);
-          groundedLift = 0.13 * u;
-          targetZ = 0.22 * u;
-          targetRotX = -0.18 * u;
-          targetRotY = 0.36 * u;
-          targetSquash += 0.2 * u;
+          const u = easeInOutCubic((p - 0.68) / 0.32);
+          targetRotY = THREE.MathUtils.lerp(0.32, 0, u);
+          targetSquash += -0.08 * Math.sin(u * Math.PI);
         }
       } else {
         const isHeavy = rig.punchVariant === 'haymaker' || rig.punchVariant === 'hook';
-        targetZ = punchArc * (isHeavy ? 0.32 : 0.28);
-        targetRotX = punchArc * (isHeavy ? 0.36 : 0.3);
+        const strikeEnv = isHeavy
+          ? strikeCurve4Stage(p, 0.18, 0.44, 0.62, 0.36, 0.09)
+          : strikeCurve4Stage(p, 0.1, 0.3, 0.52, 0.16, 0.08);
+        const pos = Math.max(0, strikeEnv);
+        const coil = Math.max(0, -strikeEnv);
+        targetZ = pos * (isHeavy ? 0.33 : 0.27) - coil * 0.1;
+        targetRotX = pos * (isHeavy ? 0.32 : 0.26) - coil * 0.08;
         targetRotY =
           rig.punchVariant === 'haymaker'
             ? 0
-            : handSign * punchArc * (rig.punchVariant === 'hook' ? 0.62 : 0.52);
-        targetRotZ = -handSign * punchArc * 0.08;
-        targetSquash += punchArc * 0.13;
+            : handSign * strikeEnv * (rig.punchVariant === 'hook' ? 0.58 : 0.46);
+        targetRotZ = -handSign * pos * 0.09;
+        targetSquash += pos * 0.13 - coil * 0.1;
       }
     } else if (isUltActive) {
       // Energetic Ultimate surge per species
       if (snapshot.animal === 'husky' || snapshot.animal === 'dino') {
         const vib = Math.sin(time * 40) * 0.042;
         groundedLift = Math.abs(Math.sin(time * 11)) * 0.045;
-        targetRotX = -0.25 + vib;
-        targetSquash = 0.11;
+        targetRotX = -0.26 + vib;
+        targetSquash = 0.12;
       } else {
         const rush = Math.sin(time * 22);
-        groundedLift = Math.abs(rush) * 0.11;
+        groundedLift = Math.max(0, rush) * 0.11;
         targetZ = 0.14;
         targetRotX = 0.25;
         targetRotZ = rush * 0.16;
-        targetSquash = Math.abs(rush) * 0.13;
+        targetSquash = Math.max(0, rush) * 0.14 - Math.max(0, -rush) * 0.08;
       }
     } else if (
       snapshot.action === 'celebrate' ||
       (snapshot.emote && snapshot.emoteTimer > 0)
     ) {
-      // Joyful elastic celebrate / emote hop & wiggle
-      const hop = Math.abs(Math.sin(time * 8.2));
-      groundedLift = hop * 0.18;
-      targetRotX = -hop * 0.06;
-      targetRotY = Math.sin(time * 5.5) * 0.28;
-      targetRotZ = Math.cos(time * 8.2) * 0.14;
-      targetSquash += hop * 0.15 - 0.045;
+      // Joyful C1-continuous Party-Animals hop (grounded knee/squash cushion -> parabolic hang!)
+      const isGroundedEmote = snapshot.emote === 'wave' || snapshot.emote === 'angry';
+      if (isGroundedEmote) {
+        const groove = Math.sin(time * (snapshot.emote === 'angry' ? 18 : 6.4));
+        groundedLift = snapshot.emote === 'angry' ? Math.max(0, groove) * 0.05 : 0;
+        targetRotY = groove * 0.14;
+        targetRotZ = Math.cos(time * 6.4) * 0.06;
+        targetSquash += groove * 0.05;
+      } else {
+        const hop = evaluateJoyfulHop(time * 11.2);
+        groundedLift = hop.air * 0.19;
+        targetRotX = -hop.air * 0.075 + hop.cushion * 0.045;
+        targetRotY = hop.yawGroove * 0.25;
+        targetRotZ = hop.altSway * (0.05 + hop.air * 0.085);
+        targetSquash += hop.air * 0.16 - hop.cushion * 0.12;
+      }
     } else if (!snapshot.grounded) {
-      // Expressive mid-air jump stretch / descent tuck
+      // Expressive mid-air jump stretch / apex hang / descent brace
       pinFeetToFloor = false;
-      const airStretch = THREE.MathUtils.clamp(snapshot.vy * 0.024, -0.15, 0.2);
+      const airStretch = THREE.MathUtils.clamp(snapshot.vy * 0.025, -0.15, 0.22);
       targetY = 0.055;
       targetRotX = THREE.MathUtils.clamp(-snapshot.vy * 0.024, -0.22, 0.26);
-      targetRotZ = Math.sin(time * 10 + idPhase) * 0.07;
+      targetRotZ =
+        Math.sin(time * 10 + idPhase) * 0.06 +
+        THREE.MathUtils.clamp(-rig.curYawRate * 0.028, -0.18, 0.18);
       targetSquash += airStretch;
     } else if (isMoving || snapshot.action === 'run') {
-      // Bold Party-Animals high-knee bipedal run & sprint bounce (container yaw in-phase with counter-pumping shoulders!)
-      const sprintBoost = horizSpeed > 6.5 ? 1.32 : 1.0;
-      const bounce = Math.abs(waddle);
-      groundedLift = Math.pow(bounce, 1.05) * 0.095 * sprintBoost * prof.strideBounce;
-      targetZ = 0.04 * sprintBoost;
-      targetRotX = (0.14 + bounce * 0.055) * sprintBoost;
-      targetRotZ = waddle * 0.17 * sprintBoost * prof.pelvisSway;
-      targetRotY = -waddle * 0.05 * sprintBoost;
-      targetSquash += (bounce - 0.34) * 0.145;
+      // Authentic 4-phase bipedal walk & sprint: planted stance contact + push-off flight + turn banking + accel/brake lean!
+      const isSprinting = horizSpeed > 6.3;
+      const runT = THREE.MathUtils.clamp((horizSpeed - 0.5) / 7.2, 0.32, 1.12);
+      const gait = evaluateFourPhaseGait(
+        rig.walkPhase,
+        runT,
+        isSprinting,
+        prof,
+        rig.animal === 'husky'
+      );
+      const speedRatio = THREE.MathUtils.clamp(horizSpeed / 8.0, 0.15, 1.15);
+      const turnBankZ = THREE.MathUtils.clamp(-rig.curYawRate * speedRatio * 0.032, -0.22, 0.22);
+      const accelLeanX = THREE.MathUtils.clamp(rig.curFwdAccel * 0.01, -0.14, 0.13);
+
+      groundedLift = gait.gaitLift;
+      targetZ = (isSprinting ? 0.055 : 0.03) + Math.max(0, accelLeanX) * 0.25;
+      targetRotX =
+        (isSprinting ? 0.15 : 0.09) +
+        prof.stancePosturePitch * 0.5 +
+        gait.gaitLift * 0.32 +
+        accelLeanX;
+      targetRotZ = gait.bodySwayZ * 0.8 + turnBankZ;
+      targetRotY = gait.spineYaw * 0.15;
+      targetSquash += gait.gaitSquash;
     } else {
-      // Cozy, lively Pixar plush idle squash-breathe & per-species swagger (paws 100% planted!)
-      const breathe = Math.sin(time * 3.15 + idPhase);
+      // Living, breathing Pixar plush organic idle (zero metronome bobbing, paws 100% planted!)
+      const idle = evaluateOrganicIdle(time, idPhase, rig.animal, prof);
+      const brakeLeanX = THREE.MathUtils.clamp(rig.curFwdAccel * 0.012, -0.15, 0.1);
       groundedLift = 0;
-      targetRotX = breathe * -0.026 + Math.sin(time * 1.5 + idPhase) * 0.018;
-      targetRotY = Math.sin(time * 1.25 + idPhase) * 0.09 * prof.idleSwagger;
-      targetRotZ = Math.cos(time * 1.8 + idPhase) * 0.045 * prof.idleSwagger;
-      targetSquash += breathe * 0.038;
+      targetZ = brakeLeanX * 0.2;
+      targetRotX = -idle.breath * 0.018 + brakeLeanX;
+      targetRotY = idle.spineYaw * 0.72;
+      targetRotZ = -idle.weightShift * 0.032 * prof.idleSwagger;
+      targetSquash += idle.bodySquash - Math.max(0, -brakeLeanX) * 0.45;
     }
 
     // Layer responsive active-ragdoll spring jolt onto .glb torso when struck or changing momentum
@@ -4390,23 +5318,42 @@ export class AnimalMeshFactory {
       targetRotZ += rig.ragTorsoAngleZ * 0.42;
     }
 
-    const blend =
+    const isSnappyAction =
       snapshot.action === 'punch' ||
       snapshot.action === 'dropkick' ||
-      snapshot.action === 'headbutt'
-        ? 25
-        : 17;
-    rig.curCustomZ = dampVal(rig.curCustomZ, targetZ, blend, dt);
-    rig.curCustomRotX = dampVal(rig.curCustomRotX, targetRotX, blend, dt);
-    rig.curCustomRotY = dampVal(rig.curCustomRotY, targetRotY, blend, dt);
-    rig.curCustomRotZ = dampVal(rig.curCustomRotZ, targetRotZ, blend, dt);
-    const squashBlend = rig.hitFlashTimer > 0 || Math.abs(rig.squash) > 0.18 ? 26 : 18;
-    rig.curCustomSquash = dampVal(
+      snapshot.action === 'headbutt' ||
+      snapshot.action === 'parry';
+    const contOmega = (isSnappyAction ? 42 : 26) * prof.springOmegaScale;
+    const contZeta = isSnappyAction ? 0.7 : 0.82;
+
+    stepSpring1D(rig.curCustomZ, rig.customVelZ, targetZ, contOmega, contZeta, dt);
+    rig.curCustomZ = SCRATCH_SPRING_VAL;
+    rig.customVelZ = SCRATCH_SPRING_VEL;
+
+    stepSpring1D(rig.curCustomRotX, rig.customRotVelX, targetRotX, contOmega, contZeta, dt);
+    rig.curCustomRotX = SCRATCH_SPRING_VAL;
+    rig.customRotVelX = SCRATCH_SPRING_VEL;
+
+    stepSpring1D(rig.curCustomRotY, rig.customRotVelY, targetRotY, contOmega, contZeta, dt);
+    rig.curCustomRotY = SCRATCH_SPRING_VAL;
+    rig.customRotVelY = SCRATCH_SPRING_VEL;
+
+    stepSpring1D(rig.curCustomRotZ, rig.customRotVelZ, targetRotZ, contOmega, contZeta, dt);
+    rig.curCustomRotZ = SCRATCH_SPRING_VAL;
+    rig.customRotVelZ = SCRATCH_SPRING_VEL;
+
+    const sqOmega =
+      rig.hitFlashTimer > 0 || Math.abs(rig.squash) > 0.18 ? 44 : isSnappyAction ? 38 : 26;
+    stepSpring1D(
       rig.curCustomSquash,
-      THREE.MathUtils.clamp(targetSquash, -0.3, 0.32),
-      squashBlend,
+      rig.customSquashVel,
+      THREE.MathUtils.clamp(targetSquash, -0.32, 0.34),
+      sqOmega,
+      0.66,
       dt
     );
+    rig.curCustomSquash = THREE.MathUtils.clamp(SCRATCH_SPRING_VAL, -0.34, 0.34);
+    rig.customSquashVel = SCRATCH_SPRING_VEL;
 
     const csy = 1 + rig.curCustomSquash;
     const csxz = 1 / Math.sqrt(Math.max(0.66, csy));
@@ -4434,12 +5381,17 @@ export class AnimalMeshFactory {
       } else if (rig.customXrayDimmed) {
         this.setCustomXrayState(rig, false, false);
       }
-      const blinkCycle = (time + rig.blinkOffset) % 3.1;
       const dazedStatic = isKo || isDowned || Boolean(snapshot.exhausted);
       const squintStatic = !dazedStatic && !isFrozen && (snapshot.action === 'celebrate' || snapshot.action === 'punch');
       this.setCustomEyeExpression(
         rig,
-        dazedStatic ? 'dazed' : squintStatic ? 'squint' : !isFrozen && blinkCycle < 0.14 ? 'blink' : 'neutral'
+        dazedStatic
+          ? 'dazed'
+          : squintStatic
+          ? 'squint'
+          : !isFrozen && isOrganicBlinkActive(time, rig.blinkOffset)
+          ? 'blink'
+          : 'neutral'
       );
     }
 
@@ -4461,8 +5413,11 @@ export class AnimalMeshFactory {
         soleMinY
       );
       rig.curCustomY = flushY;
+      rig.customVelY = 0;
     } else {
-      rig.curCustomY = dampVal(rig.curCustomY, targetY, blend, dt);
+      stepSpring1D(rig.curCustomY, rig.customVelY, targetY, contOmega, 0.78, dt);
+      rig.curCustomY = SCRATCH_SPRING_VAL;
+      rig.customVelY = SCRATCH_SPRING_VEL;
     }
 
     rig.customModelContainer.position.set(0, rig.curCustomY, rig.curCustomZ);
@@ -4491,268 +5446,449 @@ export class AnimalMeshFactory {
     const target = createDefaultCustomSkeletalState(rig.animal);
     const idPhase = (rig.blinkOffset ?? 0) * 1.7;
     const t = Math.max(0, previewElapsed);
-    let blendSpeed = 14;
+    let modeOmegaScale = 1.0;
+    let isSnappyStrike = false;
 
     if (activeMove === 'punch_combo') {
-      blendSpeed = 24;
-      const easeOut = t > 1.22 ? Math.max(0, 1 - (t - 1.22) / 0.13) : 1;
-      if (t < 0.38) {
-        // Hit 1: Left Snap Jab
-        const p = t / 0.38;
-        const snap = p < 0.24 ? p / 0.24 : p < 0.58 ? 1 : 1 - (p - 0.58) / 0.42;
-        target.lArmDrop = THREE.MathUtils.lerp(-prof.idleArmDrop, -0.02, snap);
-        target.lArmSwing = THREE.MathUtils.lerp(-0.22, -1.36, snap);
-        target.lElbow = THREE.MathUtils.lerp(-0.55, -0.06, snap);
-        target.rArmDrop = prof.guardArmDrop * 0.72;
-        target.rArmSwing = 0.72 * snap + 0.14 * (1 - snap);
-        target.rElbow = 1.12 * snap + prof.idleElbow * (1 - snap);
-        target.pelvisYaw = -0.22 * snap;
-        target.spineYaw = -0.52 * snap;
-        target.spinePitch = 0.16 * snap;
-        target.headYaw = 0.32 * snap;
-        target.lLegSwing = -0.4 * snap * prof.legSwingScale;
-        target.lKnee = 0.24 * snap;
-        target.rLegSwing = 0.34 * snap * prof.legSwingScale;
-        target.rKnee = 0.14 * snap;
-        target.tailWagY = 0.48 * snap * prof.tailWagScale;
-        target.jawOpen = 0.24 * snap;
-        target.earFlop = 0.18 * snap * Math.max(0.7, prof.earBounceScale);
-      } else if (t < 0.78) {
-        // Hit 2: Right Power Cross
-        const p = (t - 0.38) / 0.4;
-        const wind = p < 0.22 ? p / 0.22 : 0;
-        const punch = p < 0.22 ? 0 : p < 0.64 ? Math.sin(((p - 0.22) / 0.42) * Math.PI * 0.65) : 1 - (p - 0.64) / 0.36;
-        target.rArmDrop = THREE.MathUtils.lerp(prof.idleArmDrop, 0.04, punch);
-        target.rArmSwing = wind > 0 ? -0.35 * wind : THREE.MathUtils.lerp(0.2, 1.44, punch);
-        target.rElbow = wind > 0 ? 0.85 : THREE.MathUtils.lerp(0.5, 0.08, punch);
-        target.lArmDrop = -prof.guardArmDrop;
-        target.lArmSwing = 0.44 * punch - 0.22 * (1 - punch);
-        target.lElbow = -0.95 * punch - 0.4 * (1 - punch);
-        target.pelvisYaw = -0.24 * wind + 0.36 * punch;
-        target.spineYaw = -0.38 * wind + 0.68 * punch;
-        target.spinePitch = 0.24 * punch;
-        target.headYaw = -0.36 * punch;
-        target.lLegSwing = -0.48 * punch * prof.legSwingScale;
-        target.lKnee = 0.28 * punch;
-        target.rLegSwing = 0.46 * punch * prof.legSwingScale;
-        target.rKnee = 0.22 * punch;
-        target.tailWagY = -0.68 * punch * prof.tailWagScale * prof.tailWhipBoost;
-        target.jawOpen = 0.3 * punch;
-        target.earFlop = 0.22 * punch * Math.max(0.7, prof.earBounceScale);
+      // 3-Hit Boxing Kinetic Chain Showcase (1.35s, synced to SceneManager VFX @ 0.14s, 0.48s, 0.86s!)
+      modeOmegaScale = 1.14;
+      isSnappyStrike = true;
+      target.lFistCurl = 1.0;
+      target.rFistCurl = 1.0;
+      if (t < 0.34) {
+        // Hit 1: Razor-Snappy Left Snap Jab — Pelvis torques FIRST -> Thorax whips -> Shoulder protracts -> Fist snaps!
+        const p = t / 0.34;
+        const hipSnap = strikeCurve4Stage(p, 0.08, 0.28, 0.56, 0.16, 0.06);
+        const torsoSnap = strikeCurve4Stage(p, 0.11, 0.33, 0.6, 0.2, 0.07);
+        const armSnap = strikeCurve4Stage(p, 0.14, 0.39, 0.64, 0.24, 0.09);
+        const posArm = Math.max(0, armSnap);
+
+        target.pelvisYaw = -0.26 * hipSnap;
+        target.pelvisPitch = 0.06 * posArm;
+        target.spineYaw = -0.58 * torsoSnap;
+        target.spinePitch = 0.18 * Math.max(0, torsoSnap);
+        target.lShoulderProtract = 0.26 * posArm;
+        target.lShoulderShrug = 0.12 * posArm;
+        target.lArmDrop = THREE.MathUtils.lerp(-prof.idleArmDrop, -0.02, posArm);
+        target.lArmSwing = -0.22 - 1.2 * armSnap;
+        target.lElbow = THREE.MathUtils.lerp(-0.68, -0.04, posArm);
+        target.lWristFlex = -0.18 * posArm;
+        // Tight right cheek boxing guard
+        target.rArmDrop = prof.guardArmDrop * 0.68;
+        target.rArmSwing = 0.78 * posArm + 0.22 * (1 - posArm);
+        target.rElbow = 1.18 * posArm + prof.idleElbow * (1 - posArm);
+        target.headYaw = 0.38 * torsoSnap;
+        target.headPitch = -0.08 * posArm;
+        // Lead left foot lunge & rear right heel pivot
+        target.lLegSwing = -0.44 * posArm * prof.legSwingScale;
+        target.lKnee = 0.26 * posArm;
+        target.rLegSwing = 0.36 * posArm * prof.legSwingScale;
+        target.rKnee = 0.16 * posArm;
+        target.rAnkle = 0.2 * posArm;
+        target.tailWagY = 0.56 * hipSnap * prof.tailWagScale * prof.tailWhipBoost;
+        target.jawOpen = 0.26 * posArm;
+        target.earFlop = 0.2 * posArm * Math.max(0.7, prof.earBounceScale);
+      } else if (t < 0.74) {
+        // Hit 2: Heavy Rotational Right Power Cross — Coiled rear-hip load -> full-body cross whip!
+        const p = (t - 0.34) / 0.4;
+        const hipCross = strikeCurve4Stage(p, 0.16, 0.34, 0.6, 0.46, 0.08);
+        const torsoCross = strikeCurve4Stage(p, 0.19, 0.38, 0.63, 0.48, 0.09);
+        const armCross = strikeCurve4Stage(p, 0.22, 0.43, 0.66, 0.45, 0.1);
+        const posArm = Math.max(0, armCross);
+        const coil = Math.max(0, -armCross);
+
+        target.pelvisYaw = 0.42 * hipCross;
+        target.pelvisPitch = 0.08 * posArm;
+        target.spineYaw = 0.74 * torsoCross;
+        target.spinePitch = 0.26 * posArm - 0.08 * coil;
+        target.rShoulderProtract = 0.3 * posArm - 0.18 * coil;
+        target.rShoulderShrug = 0.14 * posArm;
+        target.rArmDrop = THREE.MathUtils.lerp(prof.idleArmDrop * 0.85, 0.03, posArm);
+        target.rArmSwing = 0.2 + 1.26 * armCross;
+        target.rElbow = THREE.MathUtils.lerp(0.62, 0.06, posArm) + 0.72 * coil;
+        target.rWristFlex = 0.22 * posArm;
+        // Crisp left high cheek guard
+        target.lArmDrop = -prof.guardArmDrop * 0.72;
+        target.lArmSwing = -0.68 * (1 - posArm * 0.35);
+        target.lElbow = -1.14;
+        target.headYaw = -0.44 * torsoCross;
+        target.headPitch = -0.1 * posArm;
+        // Weight transfer from coiled back leg onto braced front leg + rear foot pivot
+        target.lLegSwing = (-0.52 * posArm - 0.18 * coil) * prof.legSwingScale;
+        target.lKnee = 0.32 * posArm + 0.24 * coil;
+        target.rLegSwing = (0.48 * posArm + 0.28 * coil) * prof.legSwingScale;
+        target.rKnee = 0.18 * posArm + 0.44 * coil;
+        target.rLegYaw = -0.22 * posArm;
+        target.rAnkle = 0.25 * posArm;
+        target.tailWagY = -0.78 * hipCross * prof.tailWagScale * prof.tailWhipBoost;
+        target.jawOpen = 0.32 * posArm + 0.08 * coil;
+        target.earFlop = (0.24 * posArm - 0.12 * coil) * Math.max(0.7, prof.earBounceScale);
       } else {
-        // Hit 3: Rising Uppercut Finisher
-        const p = Math.min(1, (t - 0.78) / 0.48);
-        if (p < 0.28) {
-          const u = p / 0.28;
-          target.rArmDrop = prof.idleArmDrop * 1.05;
-          target.rArmSwing = -0.36 * u;
-          target.rElbow = 0.96 * u;
-          target.lArmDrop = -prof.guardArmDrop;
-          target.lArmSwing = -0.58 * u;
-          target.lElbow = -0.9 * u;
-          target.pelvisYaw = -0.28 * u;
-          target.spinePitch = 0.3 * u;
-          target.spineYaw = -0.46 * u;
-          target.lLegSwing = -0.42 * u * prof.legSwingScale;
-          target.rLegSwing = 0.24 * u * prof.legSwingScale;
-          target.lKnee = 0.68 * u;
-          target.rKnee = 0.64 * u;
+        // Hit 3: Deep Squat Coil -> Explosive Skyward Rising Uppercut Finisher -> Grounded Cushion Settle!
+        const p = THREE.MathUtils.clamp((t - 0.74) / 0.61, 0, 1);
+        if (p < 0.18) {
+          const u = easeInQuad(p / 0.18);
+          target.rArmDrop = prof.idleArmDrop * 1.08;
+          target.rArmSwing = -0.42 * u;
+          target.rElbow = 1.06 * u + prof.idleElbow * (1 - u);
+          target.lArmDrop = -prof.guardArmDrop * 0.8;
+          target.lArmSwing = -0.68 * u;
+          target.lElbow = -1.02 * u;
+          target.pelvisYaw = -0.34 * u;
+          target.pelvisPitch = 0.14 * u;
+          target.spinePitch = 0.34 * u;
+          target.spineYaw = -0.52 * u;
+          target.lLegSwing = -0.44 * u * prof.legSwingScale;
+          target.rLegSwing = 0.28 * u * prof.legSwingScale;
+          target.lKnee = 0.74 * u;
+          target.rKnee = 0.7 * u;
+          target.earFlop = 0.18 * u * Math.max(0.7, prof.earBounceScale);
+        } else if (p < 0.66) {
+          const u = (p - 0.18) / 0.48;
+          const uSnap = Math.min(1, u / 0.46);
+          const inv = 1 - uSnap * uSnap;
+          const launch = 1 - inv * inv * inv;
+          target.rShoulderShrug = 0.24 * launch;
+          target.rShoulderProtract = 0.22 * launch;
+          target.rArmDrop = THREE.MathUtils.lerp(prof.idleArmDrop * 1.08, -prof.raiseArmDrop * 1.16, launch);
+          target.rArmSwing = THREE.MathUtils.lerp(-0.42, 0.96, launch);
+          target.rArmSpread = -0.36 * launch;
+          target.rElbow = THREE.MathUtils.lerp(1.06, 0.52, launch);
+          target.rWristFlex = 0.22 * launch;
+          target.lArmDrop = -prof.guardArmDrop * 0.82;
+          target.lArmSwing = THREE.MathUtils.lerp(-0.68, 0.38, launch);
+          target.lElbow = THREE.MathUtils.lerp(-1.02, -1.08, launch);
+          target.pelvisYaw = THREE.MathUtils.lerp(-0.34, 0.38, launch);
+          target.pelvisPitch = THREE.MathUtils.lerp(0.14, -0.06, launch);
+          target.spinePitch = THREE.MathUtils.lerp(0.34, -0.3, launch);
+          target.spineYaw = THREE.MathUtils.lerp(-0.52, 0.62, launch);
+          target.headPitch = -0.28 * launch;
+          target.lLegSwing = -0.45 * prof.legSwingScale;
+          target.rLegSwing = THREE.MathUtils.lerp(0.28, 0.38, launch) * prof.legSwingScale;
+          target.lKnee = THREE.MathUtils.lerp(0.74, 0.08, launch);
+          target.rKnee = THREE.MathUtils.lerp(0.7, 0.12, launch);
+          target.lAnkle = 0.22 * launch;
+          target.rAnkle = 0.26 * launch;
+          target.jawOpen = 0.4 * launch;
+          target.tonguePitch = 0.2 * launch;
+          target.earFlop = THREE.MathUtils.lerp(0.18, -0.28, launch) * Math.max(0.7, prof.earBounceScale);
+          target.tailWagY = -0.78 * launch * prof.tailWagScale * prof.tailWhipBoost;
         } else {
-          const u = Math.min(1, (p - 0.28) / 0.46);
-          const launch = Math.sin(u * Math.PI * 0.72) * easeOut;
-          target.rArmDrop = THREE.MathUtils.lerp(prof.idleArmDrop, -prof.raiseArmDrop * 1.16, launch);
-          target.rArmSwing = 0.94 * launch;
-          target.rArmSpread = -0.38 * launch;
-          target.rElbow = 0.58 * launch + prof.idleElbow * (1 - launch);
-          target.lArmDrop = -prof.guardArmDrop;
-          target.lArmSwing = 0.42 * launch;
-          target.lElbow = -1.05 * launch;
-          target.pelvisYaw = 0.34 * launch;
-          target.spinePitch = -0.28 * launch;
-          target.spineYaw = 0.58 * launch;
-          target.headPitch = -0.26 * launch;
-          target.lLegSwing = -0.45 * launch * prof.legSwingScale;
-          target.rLegSwing = 0.36 * launch * prof.legSwingScale;
-          target.lKnee = 0.1 * launch;
-          target.rKnee = 0.14 * launch;
-          target.jawOpen = 0.38 * launch;
-          target.earFlop = -0.26 * launch * Math.max(0.7, prof.earBounceScale);
-          target.tailWagY = -0.72 * launch * prof.tailWagScale * prof.tailWhipBoost;
+          const u = easeInOutCubic((p - 0.66) / 0.34);
+          const rev = 1 - u;
+          const absorb = Math.sin(u * Math.PI);
+          target.rShoulderShrug = 0.24 * rev;
+          target.rShoulderProtract = 0.22 * rev;
+          target.rArmDrop = THREE.MathUtils.lerp(-prof.raiseArmDrop * 1.16, prof.idleArmDrop, u);
+          target.rArmSwing = THREE.MathUtils.lerp(0.96, 0.14, u);
+          target.rArmSpread = -0.36 * rev;
+          target.rElbow = THREE.MathUtils.lerp(0.52, prof.idleElbow, u);
+          target.lArmDrop = THREE.MathUtils.lerp(-prof.guardArmDrop * 0.82, -prof.idleArmDrop, u);
+          target.lArmSwing = THREE.MathUtils.lerp(0.38, -0.14, u);
+          target.lElbow = THREE.MathUtils.lerp(-1.08, -prof.idleElbow, u);
+          target.lFistCurl = THREE.MathUtils.lerp(1, 0.18, u);
+          target.rFistCurl = THREE.MathUtils.lerp(1, 0.18, u);
+          target.pelvisYaw = 0.38 * rev;
+          target.pelvisPitch = -0.06 * rev;
+          target.spineYaw = 0.62 * rev;
+          target.spinePitch = -0.3 * rev + 0.12 * absorb;
+          target.headPitch = -0.28 * rev;
+          target.lLegSwing = (-0.45 * rev - 0.14 * absorb) * prof.legSwingScale;
+          target.rLegSwing = (0.38 * rev - 0.12 * absorb) * prof.legSwingScale;
+          target.lKnee = THREE.MathUtils.lerp(0.08, 0, u) + 0.32 * absorb;
+          target.rKnee = THREE.MathUtils.lerp(0.12, 0, u) + 0.3 * absorb;
         }
       }
       this.setCustomEyeExpression(rig, 'squint');
     } else if (activeMove === 'dropkick') {
-      // Iconic SONG PHI CƯỚC! Showcase (1.15s)
-      blendSpeed = 24;
+      // Iconic 4-Beat SONG PHI CƯỚC! Showcase (1.15s — 100% C1-continuous, zero downward arm dangle!)
+      modeOmegaScale = 1.15;
+      isSnappyStrike = true;
       const p = THREE.MathUtils.clamp(t / 1.15, 0, 1);
-      if (p < 0.16) {
-        const u = p / 0.16;
-        target.lArmDrop = prof.raiseArmDrop * 0.4 * u;
-        target.rArmDrop = -prof.raiseArmDrop * 0.4 * u;
-        target.lLegSwing = -0.82 * u * prof.legSwingScale;
-        target.rLegSwing = -0.82 * u * prof.legSwingScale;
-        target.lKnee = prof.maxKneeBend * 0.9 * u;
-        target.rKnee = prof.maxKneeBend * 0.9 * u;
-        target.spinePitch = 0.18 * u;
-      } else if (p < 0.78) {
-        const u = Math.min(1, (p - 0.16) / 0.11);
-        const wingRaise = prof.raiseArmDrop * 0.72;
-        // Flung wide to sides & slightly skyward (+Y/+Z) so arms fly like heroic wings ABOVE the supine torso (never dangling underneath!)
-        target.lArmDrop = wingRaise * u;
-        target.rArmDrop = -wingRaise * u;
-        target.lArmSwing = -0.08 * u;
-        target.rArmSwing = 0.08 * u;
-        target.lElbow = -0.22;
-        target.rElbow = 0.22;
-        target.pelvisPitch = -0.08 * u;
-        // Total world leg angle: body(-1.10) + cont(-0.06) + pelvis(-0.08) + femur(-0.56) = -1.80 rad (~-103° horizontal twin missile!)
-        target.lLegSwing = -0.56 * u;
-        target.rLegSwing = -0.56 * u;
-        target.lLegSpread = 0.14 * u;
-        target.rLegSpread = -0.14 * u;
-        target.lKnee = -0.08 * u;
-        target.rKnee = -0.08 * u;
-        target.lAnkle = -0.25 * u;
-        target.rAnkle = -0.25 * u;
-        target.spinePitch = -0.16 * u;
-        target.headPitch = 0.62 * u;
-        target.earFlop = 0.36 * u * Math.max(0.75, prof.earBounceScale);
-        target.jawOpen = 0.36 * u;
-        target.collarSwingX = -0.34 * u;
-        target.tailWagX = -0.28 * u;
+      const wingRaise = prof.raiseArmDrop * 0.78;
+      const isReptileSpc = rig.animal === 'croc' || rig.animal === 'dino';
+      const spcHeadPitch = isReptileSpc ? 0.4 : 0.56;
+      const spcCollarX = rig.animal === 'croc' ? -0.14 : -0.28;
+      if (p < 0.09) {
+        // Beat 1: Snappy squat anticipation coil
+        const u = easeInQuad(p / 0.09);
+        target.lArmDrop = THREE.MathUtils.lerp(-prof.idleArmDrop, -prof.guardArmDrop * 0.7, u);
+        target.rArmDrop = THREE.MathUtils.lerp(prof.idleArmDrop, prof.guardArmDrop * 0.7, u);
+        target.lArmSwing = THREE.MathUtils.lerp(-0.14, 0.36, u);
+        target.rArmSwing = THREE.MathUtils.lerp(0.14, -0.36, u);
+        target.lElbow = -0.75 * u - prof.idleElbow * (1 - u);
+        target.rElbow = 0.75 * u + prof.idleElbow * (1 - u);
+        target.lLegSwing = -0.38 * u * prof.legSwingScale;
+        target.rLegSwing = -0.38 * u * prof.legSwingScale;
+        target.lKnee = 0.78 * u;
+        target.rKnee = 0.78 * u;
+        target.spinePitch = 0.28 * u;
+        target.headPitch = -0.14 * u;
+      } else if (p < 0.26) {
+        // Beat 2: Explosive tucked knee chamber -> whip supine firing BOTH legs straight forward!
+        const rawU = (p - 0.09) / 0.17;
+        const whip = easeOutQuint(rawU);
+        const tuckBell = Math.sin(rawU * Math.PI);
+        target.lArmDrop = THREE.MathUtils.lerp(-prof.guardArmDrop * 0.7, wingRaise, whip);
+        target.rArmDrop = THREE.MathUtils.lerp(prof.guardArmDrop * 0.7, -wingRaise, whip);
+        target.lArmSpread = 0.14 * whip;
+        target.rArmSpread = 0.14 * whip;
+        target.lArmSwing = THREE.MathUtils.lerp(0.36, -0.18, whip);
+        target.rArmSwing = THREE.MathUtils.lerp(-0.36, 0.18, whip);
+        target.lElbow = THREE.MathUtils.lerp(-0.75, -0.24, whip);
+        target.rElbow = THREE.MathUtils.lerp(0.75, 0.24, whip);
+        target.pelvisPitch = -0.1 * whip;
+        target.lLegSwing = THREE.MathUtils.lerp(-0.38, -0.66, whip) - 0.32 * tuckBell;
+        target.rLegSwing = THREE.MathUtils.lerp(-0.38, -0.66, whip) - 0.32 * tuckBell;
+        target.lLegSpread = 0.11 * whip;
+        target.rLegSpread = -0.11 * whip;
+        target.lKnee = THREE.MathUtils.lerp(0.78, -0.08, whip) + 0.42 * tuckBell;
+        target.rKnee = THREE.MathUtils.lerp(0.78, -0.08, whip) + 0.42 * tuckBell;
+        target.lAnkle = -0.25 * whip;
+        target.rAnkle = -0.25 * whip;
+        target.spinePitch = THREE.MathUtils.lerp(0.28, -0.32, whip);
+        target.headPitch = THREE.MathUtils.lerp(-0.14, spcHeadPitch, whip);
+        target.jawOpen = 0.38 * whip;
+        target.earFlop = 0.36 * whip * Math.max(0.75, prof.earBounceScale);
+        target.collarSwingX = spcCollarX * whip;
+        target.tailWagX = -0.26 * whip;
+      } else if (p < 0.71) {
+        // Beat 3: Dramatic supine midair hang — arms flared wide ABOVE torso, twin legs locked dead-ahead!
+        const hangU = (p - 0.26) / 0.45;
+        const microFloat = Math.sin(hangU * Math.PI);
+        target.lArmDrop = wingRaise + microFloat * 0.05;
+        target.rArmDrop = -wingRaise - microFloat * 0.05;
+        target.lArmSpread = 0.14;
+        target.rArmSpread = 0.14;
+        target.lArmSwing = -0.18;
+        target.rArmSwing = 0.18;
+        target.lElbow = -0.24;
+        target.rElbow = 0.24;
+        target.lFistCurl = 0.85;
+        target.rFistCurl = 0.85;
+        target.pelvisPitch = -0.1;
+        target.lLegSwing = -0.66 - microFloat * 0.03;
+        target.rLegSwing = -0.66 - microFloat * 0.03;
+        target.lLegSpread = 0.11;
+        target.rLegSpread = -0.11;
+        target.lKnee = -0.08;
+        target.rKnee = -0.08;
+        target.lAnkle = -0.25;
+        target.rAnkle = -0.25;
+        target.spinePitch = -0.32;
+        target.headPitch = spcHeadPitch;
+        target.earFlop = 0.38 * Math.max(0.75, prof.earBounceScale);
+        target.jawOpen = 0.36;
+        target.collarSwingX = spcCollarX;
+        target.tailWagX = -0.26;
       } else {
-        const u = (p - 0.78) / 0.22;
+        // Beat 4: Comical bouncy hip/back landing tuck & energetic kip-up spring recovery!
+        const u = easeInOutCubic((p - 0.71) / 0.29);
         const rev = 1 - u;
-        target.lLegSwing = -0.75 * rev;
-        target.rLegSwing = -0.75 * rev;
-        target.lKnee = 0.56 * Math.sin(u * Math.PI);
-        target.rKnee = 0.56 * Math.sin(u * Math.PI);
-        target.spinePitch = -0.2 * rev;
-        target.headPitch = 0.25 * rev;
+        const tuckRecover = Math.sin(u * Math.PI);
+        target.lArmDrop = THREE.MathUtils.lerp(wingRaise, -prof.idleArmDrop, u);
+        target.rArmDrop = THREE.MathUtils.lerp(-wingRaise, prof.idleArmDrop, u);
+        target.lArmSwing = THREE.MathUtils.lerp(-0.18, -0.14, u) - 0.45 * tuckRecover;
+        target.rArmSwing = THREE.MathUtils.lerp(0.18, 0.14, u) + 0.45 * tuckRecover;
+        target.lElbow = THREE.MathUtils.lerp(-0.24, -prof.idleElbow, u) - 0.4 * tuckRecover;
+        target.rElbow = THREE.MathUtils.lerp(0.24, prof.idleElbow, u) + 0.4 * tuckRecover;
+        target.lLegSwing = -0.66 * rev - 0.24 * tuckRecover;
+        target.rLegSwing = -0.66 * rev - 0.24 * tuckRecover;
+        target.lLegSpread = THREE.MathUtils.lerp(0.11, prof.stanceLegSpread, u);
+        target.rLegSpread = THREE.MathUtils.lerp(-0.11, -prof.stanceLegSpread, u);
+        target.lKnee = THREE.MathUtils.lerp(-0.08, 0, u) + 0.74 * tuckRecover;
+        target.rKnee = THREE.MathUtils.lerp(-0.08, 0, u) + 0.74 * tuckRecover;
+        target.spinePitch = THREE.MathUtils.lerp(-0.32, prof.stancePosturePitch * 0.75, u) + 0.22 * tuckRecover;
+        target.headPitch = THREE.MathUtils.lerp(spcHeadPitch, -prof.stancePosturePitch * 0.45, u);
       }
       this.setCustomEyeExpression(rig, 'squint');
     } else if (activeMove === 'roundhouse') {
-      // Spinning Roundhouse Kick (ĐÁ XOAY!) Showcase (0.95s)
-      blendSpeed = 26;
+      // Spinning Roundhouse Kick (ĐÁ XOAY!) Showcase (0.95s): look-over-shoulder windup -> chambered hip-whip -> re-chamber plant!
+      modeOmegaScale = 1.16;
+      isSnappyStrike = true;
       const p = THREE.MathUtils.clamp(t / 0.95, 0, 1);
-      const kickArc = p < 0.15 ? p / 0.15 : p < 0.78 ? 1 : 1 - (p - 0.78) / 0.22;
-      const chamber = p < 0.2 ? 1 - p / 0.2 : 0;
-      target.pelvisRoll = -0.2 * kickArc;
-      target.pelvisYaw = 0.36 * kickArc;
-      target.lLegSwing = 0.12 * kickArc;
-      target.lKnee = 0.14 * kickArc;
-      target.lLegSpread = 0.08 * kickArc;
-      target.rLegSwing = -prof.maxKickFemur * 0.84 * kickArc;
-      target.rLegSpread = -0.56 * kickArc;
-      target.rLegYaw = -0.36 * kickArc;
-      target.rKnee = chamber * 0.85 + (1 - chamber) * 0.04;
-      target.rAnkle = -0.25 * kickArc;
-      target.spineRoll = -0.24 * kickArc;
-      target.spineYaw = 0.42 * kickArc;
-      target.headYaw = -0.38 * kickArc;
-      target.lArmDrop = -0.1 * kickArc - prof.idleArmDrop * (1 - kickArc);
-      target.rArmDrop = 0.22 * kickArc + prof.idleArmDrop * (1 - kickArc);
-      target.lArmSwing = 0.56 * kickArc;
-      target.rArmSwing = -0.68 * kickArc;
-      target.lElbow = -0.72 * kickArc;
-      target.rElbow = 0.35 * kickArc;
-      target.earFlop = 0.28 * kickArc * Math.max(0.7, prof.earBounceScale);
-      target.jawOpen = 0.32 * kickArc;
-      target.tailWagY = -0.82 * kickArc * prof.tailWagScale * prof.tailWhipBoost;
-      target.tailWagX = prof.tailBasePitch + 0.16 * kickArc;
+      if (p < 0.16) {
+        // Beat 1: Coiled wind-up & look-over-shoulder target spot!
+        const u = easeInQuad(p / 0.16);
+        target.pelvisYaw = -0.32 * u;
+        target.spineYaw = -0.4 * u;
+        target.spinePitch = 0.14 * u;
+        target.headYaw = 0.46 * u;
+        target.lLegSwing = -0.24 * u;
+        target.rLegSwing = 0.22 * u;
+        target.lKnee = 0.36 * u;
+        target.rKnee = 0.42 * u;
+        target.lArmDrop = -prof.guardArmDrop * 0.8;
+        target.rArmDrop = prof.guardArmDrop * 0.8;
+        target.lArmSwing = -0.65 * u;
+        target.rArmSwing = 0.55 * u;
+        target.lElbow = -0.95 * u;
+        target.rElbow = 0.95 * u;
+        target.lFistCurl = u;
+        target.rFistCurl = u;
+        target.tailWagY = 0.42 * u * prof.tailWagScale;
+      } else {
+        const sub = (p - 0.16) / 0.84;
+        const kickEnv =
+          sub < 0.26
+            ? easeOutQuint(sub / 0.26)
+            : sub < 0.68
+            ? 1.0
+            : 1 - easeInOutCubic((sub - 0.68) / 0.32);
+        // Knee chambers high at start of spin (sub < 0.22) AND re-chambers crisply on recovery (sub > 0.68)!
+        const chamberIn = sub < 0.24 ? Math.sin((sub / 0.24) * Math.PI) : 0;
+        const chamberOut = sub > 0.66 ? Math.sin(((sub - 0.66) / 0.34) * Math.PI) : 0;
+        const chamberFold = Math.max(chamberIn * 0.94, chamberOut * 0.72);
+
+        target.pelvisRoll = -0.22 * kickEnv;
+        target.pelvisYaw = 0.38 * kickEnv;
+        target.lLegSwing = 0.16 * kickEnv;
+        target.lKnee = 0.16 * kickEnv;
+        target.lLegSpread = 0.1 * kickEnv + prof.stanceLegSpread * (1 - kickEnv);
+        // Verified safe peak angles (#52): rx ~ -1.16, ry ~ -0.35, rz ~ -0.55
+        target.rLegSwing = -Math.min(1.2, prof.maxKickFemur * 0.85) * kickEnv;
+        target.rLegSpread = -0.55 * kickEnv - prof.stanceLegSpread * (1 - kickEnv);
+        target.rLegYaw = -0.35 * kickEnv;
+        target.rKnee = Math.min(prof.maxKneeBend, chamberFold + 0.03 * kickEnv);
+        target.rAnkle = -0.25 * kickEnv * (1 - chamberFold * 0.6);
+        target.spineRoll = -0.25 * kickEnv;
+        target.spineYaw = 0.44 * kickEnv;
+        target.headYaw = -0.4 * kickEnv;
+        target.lArmDrop = THREE.MathUtils.lerp(-prof.idleArmDrop, -0.08, kickEnv);
+        target.rArmDrop = THREE.MathUtils.lerp(prof.idleArmDrop, 0.22, kickEnv);
+        target.lArmSwing = 0.62 * kickEnv - 0.14 * (1 - kickEnv);
+        target.rArmSwing = -0.72 * kickEnv + 0.14 * (1 - kickEnv);
+        target.lElbow = -0.78 * kickEnv - prof.idleElbow * (1 - kickEnv);
+        target.rElbow = 0.38 * kickEnv + prof.idleElbow * (1 - kickEnv);
+        target.lFistCurl = 0.9 * kickEnv + 0.18 * (1 - kickEnv);
+        target.rFistCurl = 0.9 * kickEnv + 0.18 * (1 - kickEnv);
+        target.earFlop = 0.28 * kickEnv * Math.max(0.7, prof.earBounceScale);
+        target.jawOpen = 0.32 * kickEnv;
+        target.tailWagY = -0.86 * kickEnv * prof.tailWagScale * prof.tailWhipBoost;
+        target.tailWagX = prof.tailBasePitch + 0.18 * kickEnv;
+      }
       this.setCustomEyeExpression(rig, 'squint');
     } else if (activeMove === 'sprint') {
-      // Bold 2-Leg High-Knee Sprint Showcase (1.8s)
-      blendSpeed = 22;
-      const rampIn = THREE.MathUtils.clamp(t / 0.14, 0, 1);
-      const rampOut = t > 1.56 ? THREE.MathUtils.clamp(1 - (t - 1.56) / 0.24, 0, 1) : 1;
+      // Authentic 4-Phase High-Knee Sprint Showcase (1.8s, synced to SceneManager dust VFX @ 0.14 + k*0.26s!)
+      modeOmegaScale = 1.12;
+      const rampIn = easeOutCubic(THREE.MathUtils.clamp(t / 0.14, 0, 1));
+      const rampOut = t > 1.54 ? easeInOutCubic(THREE.MathUtils.clamp(1 - (t - 1.54) / 0.26, 0, 1)) : 1;
       const amp = rampIn * rampOut;
-      const phase = t * 15.8;
-      const sSin = Math.sin(phase);
-      const sCos = Math.cos(phase);
-      const legAmp = prof.maxSprintFemur * amp;
-      const armAmp = 0.94 * amp;
-      const lLift = Math.max(0, -sCos) * 0.72 + Math.max(0, -sSin) * 0.56;
-      const rLift = Math.max(0, sCos) * 0.72 + Math.max(0, sSin) * 0.56;
-      target.lLegSwing = sSin * legAmp;
-      target.rLegSwing = -sSin * legAmp;
-      target.lKnee = Math.min(prof.maxKneeBend, lLift * 0.96 * amp * prof.legSwingScale);
-      target.rKnee = Math.min(prof.maxKneeBend, rLift * 0.96 * amp * prof.legSwingScale);
-      target.lLegSpread = Math.max(0, -sSin) * 0.08 * amp;
-      target.rLegSpread = -Math.max(0, sSin) * 0.08 * amp;
-      target.lAnkle = sSin * 0.22 * amp;
-      target.rAnkle = -sSin * 0.22 * amp;
-      target.pelvisYaw = sSin * 0.24 * prof.pelvisSway * amp;
-      target.pelvisRoll = -sSin * 0.11 * prof.pelvisSway * amp;
-      target.pelvisPitch = 0.06 * amp;
+      const phase = ((t - 0.14) / 0.26) * Math.PI + Math.PI * 0.5;
+      const isHusky = rig.animal === 'husky';
+      const gait = evaluateFourPhaseGait(phase, amp, true, prof, isHusky);
+
+      target.lLegSwing = gait.lLegSwing * amp;
+      target.rLegSwing = gait.rLegSwing * amp;
+      target.lKnee = gait.lKnee * amp;
+      target.rKnee = gait.rKnee * amp;
+      target.lLegSpread = THREE.MathUtils.lerp(prof.stanceLegSpread, gait.lLegSpread, amp);
+      target.rLegSpread = THREE.MathUtils.lerp(-prof.stanceLegSpread, gait.rLegSpread, amp);
+      target.lAnkle = gait.lAnkle * amp;
+      target.rAnkle = gait.rAnkle * amp;
+      target.pelvisYaw = gait.pelvisYaw * amp;
+      target.pelvisRoll = gait.pelvisRoll * amp;
+      target.pelvisPitch = THREE.MathUtils.lerp(prof.stancePosturePitch * 0.25, gait.pelvisPitch, amp);
       target.lArmDrop = THREE.MathUtils.lerp(-prof.idleArmDrop, -prof.runArmDrop, amp);
       target.rArmDrop = THREE.MathUtils.lerp(prof.idleArmDrop, prof.runArmDrop, amp);
-      target.lArmSwing = -0.14 - sSin * armAmp;
-      target.rArmSwing = 0.14 - sSin * armAmp;
-      target.lElbow = -(0.52 + Math.max(0, sSin) * 0.44 * amp);
-      target.rElbow = 0.52 + Math.max(0, -sSin) * 0.44 * amp;
-      target.spinePitch = 0.24 * amp;
-      target.spineYaw = -sSin * 0.34 * amp;
-      target.spineRoll = sSin * 0.08 * amp;
-      target.headPitch = -0.15 * amp;
-      target.earFlop = Math.sin(phase * 2 - 0.5) * 0.2 * prof.earBounceScale * amp;
-      target.collarSwingX = -(0.16 + Math.abs(sSin) * 0.22) * amp;
-      target.collarSwingZ = sSin * 0.16 * amp;
-      target.jawOpen = 0.16 * amp;
-      target.tailWagY = Math.sin(phase * 1.25) * 0.54 * prof.tailWagScale * amp;
-      target.tailWagX = prof.tailBasePitch + 0.14 * amp;
+      target.lArmSwing = THREE.MathUtils.lerp(-0.14, gait.lArmSwing, amp);
+      target.rArmSwing = THREE.MathUtils.lerp(0.14, gait.rArmSwing, amp);
+      target.lElbow = THREE.MathUtils.lerp(-prof.idleElbow, gait.lElbow, amp);
+      target.rElbow = THREE.MathUtils.lerp(prof.idleElbow, gait.rElbow, amp);
+      target.lWristFlex = gait.lWristFlex * amp;
+      target.rWristFlex = gait.rWristFlex * amp;
+      target.lFistCurl = THREE.MathUtils.lerp(0.18, 0.78, amp);
+      target.rFistCurl = THREE.MathUtils.lerp(0.18, 0.78, amp);
+      target.spinePitch = THREE.MathUtils.lerp(prof.stancePosturePitch * 0.75, 0.24 + prof.stancePosturePitch * 0.6, amp);
+      target.spineYaw = gait.spineYaw * amp;
+      target.spineRoll = gait.spineRoll * amp;
+      target.headPitch = THREE.MathUtils.lerp(-prof.stancePosturePitch * 0.45, -0.15 + gait.headBobPitch, amp);
+      target.earFlop = Math.sin(phase * 2 - 0.6) * 0.2 * prof.earBounceScale * amp;
+      target.collarSwingX = -(0.16 + gait.gaitLift * 1.6) * amp;
+      target.collarSwingZ = -gait.pelvisYaw * 0.65 * amp;
+      target.jawOpen = 0.18 * amp;
+      target.tonguePitch = 0.24 * amp;
+      target.tongueWag = Math.sin(phase) * 0.16 * amp;
+      target.tailWagY = -gait.pelvisYaw * 1.45 * prof.tailWagScale * amp;
+      target.tailWagX = prof.tailBasePitch + 0.15 * amp;
       this.setCustomEyeExpression(rig, 'squint');
     } else if (activeMove === 'celebrate') {
-      blendSpeed = 18;
-      const hopWave = Math.sin(time * 7.2);
+      modeOmegaScale = 1.06;
+      const hop = evaluateJoyfulHop(time * 11.2);
       const waveArm = Math.sin(time * 13.5) * 0.26;
-      target.lArmDrop = prof.raiseArmDrop + waveArm;
-      target.rArmDrop = -prof.raiseArmDrop - waveArm;
-      target.lArmSwing = -0.35;
-      target.rArmSwing = 0.35;
-      target.lElbow = -0.46;
-      target.rElbow = 0.46;
-      target.lLegSwing = hopWave * 0.28 * prof.legSwingScale;
-      target.rLegSwing = -hopWave * 0.28 * prof.legSwingScale;
-      target.lKnee = Math.max(0, -hopWave) * 0.42 * prof.legSwingScale;
-      target.rKnee = Math.max(0, hopWave) * 0.42 * prof.legSwingScale;
-      target.pelvisRoll = -hopWave * 0.08;
-      target.spinePitch = -0.06;
-      target.spineYaw = Math.sin(time * 4.2) * 0.16;
-      target.headPitch = -0.08;
-      target.headRoll = Math.sin(time * 5.2) * 0.08;
-      target.earFlop = -Math.abs(hopWave) * 0.24 * Math.max(0.7, prof.earBounceScale);
-      target.jawOpen = 0.28 + Math.abs(Math.sin(time * 8.5)) * 0.1;
-      target.collarSwingX = -Math.abs(hopWave) * 0.28;
-      target.tailWagY = Math.sin(time * 14.5 + idPhase) * 0.52 * prof.tailWagScale;
-      target.tailWagX = prof.tailBasePitch + Math.abs(hopWave) * 0.18;
+      target.lShoulderShrug = 0.18 * (0.6 + 0.4 * hop.air);
+      target.rShoulderShrug = 0.18 * (0.6 + 0.4 * hop.air);
+      target.lArmDrop = prof.raiseArmDrop * (0.86 + 0.18 * hop.air - 0.16 * hop.cushion) + waveArm;
+      target.rArmDrop = -prof.raiseArmDrop * (0.86 + 0.18 * hop.air - 0.16 * hop.cushion) - waveArm;
+      target.lArmSwing = -0.34 - hop.cushion * 0.14;
+      target.rArmSwing = 0.34 + hop.cushion * 0.14;
+      target.lElbow = -0.42 - hop.cushion * 0.24;
+      target.rElbow = 0.42 + hop.cushion * 0.24;
+      target.lWristFlex = Math.cos(time * 13.5) * 0.24;
+      target.rWristFlex = -Math.cos(time * 13.5) * 0.24;
+      target.lFistCurl = 0.05;
+      target.rFistCurl = 0.05;
+      // Grounded knee-bend absorption on floor -> joyful playful kick & pointed toes at apex!
+      target.lLegSwing = (-0.22 * hop.air + hop.altSway * 0.26 * hop.air - 0.18 * hop.cushion) * prof.legSwingScale;
+      target.rLegSwing = (-0.22 * hop.air - hop.altSway * 0.26 * hop.air - 0.18 * hop.cushion) * prof.legSwingScale;
+      target.lKnee = (hop.cushion * 0.54 + hop.air * Math.max(0, -hop.altSway) * 0.34) * prof.legSwingScale;
+      target.rKnee = (hop.cushion * 0.54 + hop.air * Math.max(0, hop.altSway) * 0.34) * prof.legSwingScale;
+      target.lAnkle = (-0.22 * hop.air + 0.12 * hop.cushion);
+      target.rAnkle = (-0.22 * hop.air + 0.12 * hop.cushion);
+      target.pelvisRoll = -hop.altSway * 0.1;
+      target.pelvisPitch = hop.cushion * 0.12 - hop.air * 0.05;
+      target.spinePitch = -0.09 * hop.air + 0.1 * hop.cushion;
+      target.spineYaw = hop.yawGroove * 0.2;
+      target.headPitch = -0.12 * hop.air + 0.06 * hop.cushion;
+      target.headRoll = hop.altSway * 0.11 * prof.curiousTiltGain;
+      target.earFlop = (hop.cushion * 0.24 - hop.air * 0.26) * Math.max(0.7, prof.earBounceScale);
+      target.jawOpen = 0.28 + hop.air * 0.12;
+      target.tonguePitch = 0.26;
+      target.tongueWag = Math.sin(time * 9.5) * 0.2;
+      target.collarSwingX = -hop.air * 0.3 + hop.cushion * 0.14;
+      target.tailWagY = Math.sin(time * 14.5 + idPhase) * 0.56 * prof.tailWagScale;
+      target.tailWagX = prof.tailBasePitch + hop.air * 0.2 - hop.cushion * 0.08;
       this.setCustomEyeExpression(rig, 'squint');
     } else {
-      const breathe = Math.sin(time * 2.9 + idPhase);
-      const sway = Math.sin(time * 1.6 + idPhase);
-      const huskyTilt = rig.animal === 'husky' ? Math.sin(time * 1.1 + idPhase) * 0.1 : 0;
-      target.lArmDrop = -prof.idleArmDrop + breathe * 0.03;
-      target.rArmDrop = prof.idleArmDrop - breathe * 0.03;
-      target.lArmSwing = -0.14 + Math.sin(time * 2.4 + idPhase) * 0.06;
-      target.rArmSwing = 0.14 - Math.sin(time * 2.4 + idPhase) * 0.06;
+      // Living, breathing Pixar plush organic idle (asymmetric breath + contrapposto weight shift + curious glances/ear twitches!)
+      modeOmegaScale = 0.84;
+      const idle = evaluateOrganicIdle(time, idPhase, rig.animal, prof);
+      target.pelvisRoll = idle.pelvisRoll;
+      target.pelvisYaw = idle.pelvisYaw;
+      target.lKnee = idle.lKnee;
+      target.rKnee = idle.rKnee;
+      target.lShoulderShrug = Math.max(0, idle.breath) * 0.04;
+      target.rShoulderShrug = Math.max(0, idle.breath) * 0.04;
+      target.lArmDrop = -prof.idleArmDrop + idle.breath * 0.028 - idle.weightShift * 0.03;
+      target.rArmDrop = prof.idleArmDrop - idle.breath * 0.028 - idle.weightShift * 0.03;
+      target.lArmSwing = -0.14 + idle.spineYaw * 0.35;
+      target.rArmSwing = 0.14 + idle.spineYaw * 0.35;
       target.lElbow = -prof.idleElbow;
       target.rElbow = prof.idleElbow;
-      target.spinePitch = breathe * 0.028;
-      target.spineYaw = sway * 0.08 * prof.idleSwagger;
-      target.headPitch = Math.sin(time * 1.9 + idPhase) * 0.05;
-      target.headYaw = Math.sin(time * 1.25 + idPhase) * 0.11 * prof.idleSwagger;
-      target.headRoll = Math.sin(time * 1.55 + idPhase) * 0.065 + huskyTilt;
-      target.earFlop = Math.sin(time * 2.9 + idPhase - 0.5) * 0.08 * Math.max(0.7, prof.earBounceScale);
-      target.jawOpen = 0.04 + Math.max(0, breathe) * 0.06;
-      target.collarSwingX = -Math.max(0, breathe) * 0.06;
-      target.tailWagY = Math.sin(time * 4.8 + idPhase) * 0.28 * prof.tailWagScale;
-      target.tailWagX = prof.tailBasePitch + Math.sin(time * 2.4 + idPhase) * 0.05;
+      target.spinePitch = idle.spinePitch;
+      target.spineYaw = idle.spineYaw;
+      target.spineRoll = idle.spineRoll;
+      target.headPitch = idle.headPitch;
+      target.headYaw = idle.headYaw;
+      target.headRoll = idle.headRoll;
+      target.lEarPitch = idle.lEarPitch;
+      target.rEarPitch = idle.rEarPitch;
+      target.lEarRoll = idle.lEarRoll;
+      target.rEarRoll = idle.rEarRoll;
+      target.jawOpen = 0.035 + Math.max(0, idle.breath) * 0.055;
+      target.tonguePitch = rig.animal === 'corgi' ? 0.08 + Math.max(0, idle.breath) * 0.06 : 0;
+      target.collarSwingX = -Math.max(0, idle.breath) * 0.05;
+      target.collarSwingZ = -idle.spineRoll * 0.5;
+      target.tailWagY = idle.tailWagY;
+      target.tailWagX = idle.tailWagX;
 
-      const blinkCycle = (time + rig.blinkOffset) % 3.2;
-      this.setCustomEyeExpression(rig, blinkCycle < 0.15 ? 'blink' : 'neutral');
+      this.setCustomEyeExpression(
+        rig,
+        isOrganicBlinkActive(time, rig.blinkOffset) ? 'blink' : 'neutral'
+      );
     }
 
-    this.blendCustomSkeletonState(rig.customSkelState, target, blendSpeed, dt);
+    this.stepCustomSkeletonSprings(rig, target, modeOmegaScale, isSnappyStrike, dt);
     this.applyCustomSkeletonPose(rig);
     this.syncCustomBoneAttachments(rig);
   }
@@ -4796,8 +5932,7 @@ export class AnimalMeshFactory {
       this.setCustomXrayState(rig, false, false);
     }
 
-    // 2. Universal eye expressions (neutral / blink / squint / dazed) across all 6 GLB species
-    const blinkCycle = (time + rig.blinkOffset) % 3.1;
+    // 2. Universal eye expressions (neutral / organic irregular blink / squint / dazed) across all 6 GLB species
     const isDazedExpr =
       isKo ||
       isDowned ||
@@ -4821,20 +5956,26 @@ export class AnimalMeshFactory {
         snapshot.emote === 'wave' ||
         snapshot.emote === 'dance' ||
         snapshot.emote === 'angry');
-    const isBlinkExpr = !isDazedExpr && !isSquintExpr && !isFrozen && blinkCycle < 0.14;
+    const isBlinkExpr =
+      !isDazedExpr && !isSquintExpr && !isFrozen && isOrganicBlinkActive(time, rig.blinkOffset);
     this.setCustomEyeExpression(
       rig,
       isDazedExpr ? 'dazed' : isSquintExpr ? 'squint' : isBlinkExpr ? 'blink' : 'neutral'
     );
 
-    // 3. Calibrated 6-species target skeletal pose
+    // 3. AAA 6-species target skeletal pose with 12-principles timing & kinetic chains
     const target = createDefaultCustomSkeletalState(rig.animal);
     const weapon = snapshot.weaponType;
     const hasWeapon = weapon !== null;
-    const waddle = Math.sin(rig.walkPhase);
-    const strideCos = Math.cos(rig.walkPhase);
+    if (hasWeapon) {
+      target.rFistCurl = 0.92;
+    }
+
+    let modeOmegaScale = 1.0;
+    let isSnappyStrike = false;
 
     if (isFrozen) {
+      modeOmegaScale = 1.4;
       target.lArmDrop = -prof.idleArmDrop * 0.85;
       target.rArmDrop = prof.idleArmDrop * 0.85;
       target.lElbow = -0.5;
@@ -4842,13 +5983,18 @@ export class AnimalMeshFactory {
       target.tailWagY = 0;
     } else if (isKo) {
       // Animated floppy ragdoll KO limbs: midair cartwheel flail -> grounded splayed plush flop!
+      modeOmegaScale = 0.82;
       const twitch = Math.sin(time * 4.5 + idPhase);
+      target.lFistCurl = -0.15;
+      target.rFistCurl = -0.15;
       if (!snapshot.grounded) {
         const flail = Math.sin(time * 14 + idPhase);
         target.lArmDrop = prof.raiseArmDrop * 0.55 + flail * 0.35;
         target.rArmDrop = -prof.raiseArmDrop * 0.55 - flail * 0.35;
         target.lArmSwing = 0.45 * flail;
         target.rArmSwing = 0.45 * flail;
+        target.lWristDrop = -0.35;
+        target.rWristDrop = 0.35;
         target.lLegSwing = flail * 0.58 * prof.legSwingScale;
         target.rLegSwing = -flail * 0.58 * prof.legSwingScale;
         target.lLegSpread = 0.28;
@@ -4856,12 +6002,14 @@ export class AnimalMeshFactory {
         target.lKnee = 0.42 + Math.max(0, -flail) * 0.4;
         target.rKnee = 0.42 + Math.max(0, flail) * 0.4;
       } else {
-        target.lArmDrop = -prof.idleArmDrop * 0.46 + twitch * 0.14;
-        target.rArmDrop = prof.idleArmDrop * 0.46 - twitch * 0.14;
-        target.lArmSwing = 0.34;
-        target.rArmSwing = -0.34;
-        target.lElbow = -0.28;
-        target.rElbow = 0.28;
+        target.lArmDrop = -prof.idleArmDrop * 0.44 + twitch * 0.14;
+        target.rArmDrop = prof.idleArmDrop * 0.44 - twitch * 0.14;
+        target.lArmSwing = 0.36;
+        target.rArmSwing = -0.36;
+        target.lElbow = -0.26;
+        target.rElbow = 0.26;
+        target.lWristDrop = -0.28;
+        target.rWristDrop = 0.28;
         target.lLegSwing = 0.34 * prof.legSwingScale + twitch * 0.08;
         target.rLegSwing = -0.26 * prof.legSwingScale - twitch * 0.08;
         target.lLegSpread = 0.26;
@@ -4869,21 +6017,26 @@ export class AnimalMeshFactory {
         target.lKnee = 0.38;
         target.rKnee = 0.54;
       }
-      target.headPitch = 0.22;
-      target.headRoll = twitch * 0.22;
+      target.headPitch = 0.24;
+      target.headRoll = twitch * 0.24;
       target.earFlop = 0.38 * Math.max(0.7, prof.earBounceScale);
-      target.jawOpen = 0.36;
+      target.jawOpen = 0.38;
+      target.tonguePitch = 0.36;
+      target.tongueWag = 0.34 + twitch * 0.12;
       target.tailWagY = twitch * 0.16 * prof.tailWagScale;
       target.tailWagX = -0.16;
     } else if (isDowned) {
+      modeOmegaScale = 0.85;
       const pant = Math.sin(time * 5.2);
       const sos = Math.sin(time * 9.5);
       target.lArmDrop = -prof.idleArmDrop * 0.92;
-      target.rArmDrop = -prof.raiseArmDrop * 0.65 + sos * 0.22;
+      target.rArmDrop = -prof.raiseArmDrop * 0.68 + sos * 0.24;
       target.lArmSwing = -0.45;
       target.rArmSwing = 0.45;
       target.lElbow = -0.6;
-      target.rElbow = 0.5;
+      target.rElbow = 0.48;
+      target.rWristFlex = Math.cos(time * 9.5) * 0.3;
+      target.rFistCurl = 0.0;
       target.lLegSwing = -0.36 * prof.legSwingScale;
       target.rLegSwing = -0.24 * prof.legSwingScale;
       target.lLegSpread = 0.2;
@@ -4894,31 +6047,40 @@ export class AnimalMeshFactory {
       target.headPitch = 0.22 + pant * 0.05;
       target.earFlop = 0.32;
       target.jawOpen = 0.26 + Math.max(0, pant) * 0.1;
+      target.tonguePitch = 0.26;
       target.tailWagY = pant * 0.12 * prof.tailWagScale;
       target.tailWagX = -0.16;
     } else if (isCarried) {
       const flail = Math.sin(time * 18);
       const flailCos = Math.cos(time * 18);
-      target.lArmDrop = prof.raiseArmDrop * 0.72 + flail * 0.26;
-      target.rArmDrop = -prof.raiseArmDrop * 0.72 - flail * 0.26;
-      target.lLegSwing = flail * 0.58 * prof.legSwingScale;
-      target.rLegSwing = -flail * 0.58 * prof.legSwingScale;
-      target.lKnee = Math.max(0, -flailCos) * 0.65;
-      target.rKnee = Math.max(0, flailCos) * 0.65;
+      target.lArmDrop = prof.raiseArmDrop * 0.72 + flail * 0.28;
+      target.rArmDrop = -prof.raiseArmDrop * 0.72 - flail * 0.28;
+      target.lWristFlex = flailCos * 0.28;
+      target.rWristFlex = -flailCos * 0.28;
+      target.lFistCurl = 0.0;
+      target.rFistCurl = 0.0;
+      target.lLegSwing = flail * 0.6 * prof.legSwingScale;
+      target.rLegSwing = -flail * 0.6 * prof.legSwingScale;
+      target.lKnee = Math.max(0, -flailCos) * 0.68;
+      target.rKnee = Math.max(0, flailCos) * 0.68;
       target.lLegSpread = 0.16;
       target.rLegSpread = -0.16;
       target.earFlop = 0.32 * Math.max(0.7, prof.earBounceScale);
-      target.jawOpen = 0.28;
-      target.tailWagY = flail * 0.48 * prof.tailWagScale;
+      target.jawOpen = 0.3;
+      target.tailWagY = flail * 0.5 * prof.tailWagScale;
     } else if (isLedgeGrab || isAnchored) {
       const kick = Math.sin(time * 22);
       const kickCos = Math.cos(time * 22);
+      target.lShoulderShrug = 0.24;
+      target.rShoulderShrug = 0.24;
       target.lArmDrop = prof.raiseArmDrop * 1.05;
       target.rArmDrop = -prof.raiseArmDrop * 1.05;
       target.lArmSwing = -0.55;
       target.rArmSwing = 0.55;
       target.lElbow = -0.25;
       target.rElbow = 0.25;
+      target.lFistCurl = 1.0;
+      target.rFistCurl = 1.0;
       target.lLegSwing = kick * 0.62 * prof.legSwingScale;
       target.rLegSwing = -kick * 0.62 * prof.legSwingScale;
       target.lKnee = Math.max(0, -kickCos) * 0.72;
@@ -4931,6 +6093,8 @@ export class AnimalMeshFactory {
       target.rArmDrop = -prof.raiseArmDrop * (0.65 - cl * 0.32);
       target.lArmSwing = -0.45 - cl * 0.25;
       target.rArmSwing = 0.45 - cl * 0.25;
+      target.lFistCurl = 0.9;
+      target.rFistCurl = 0.9;
       target.lLegSwing = -cl * 0.58 * prof.legSwingScale;
       target.rLegSwing = cl * 0.58 * prof.legSwingScale;
       target.lKnee = Math.max(0, cl) * 0.68;
@@ -4939,654 +6103,1122 @@ export class AnimalMeshFactory {
       target.tailWagY = cl * 0.38 * prof.tailWagScale;
     } else if (snapshot.action === 'dodge') {
       // Tight tucked athletic somersault ball
+      modeOmegaScale = 1.25;
+      isSnappyStrike = true;
       target.lArmDrop = -prof.guardArmDrop;
       target.rArmDrop = prof.guardArmDrop;
-      target.lArmSwing = -0.88;
-      target.rArmSwing = 0.88;
-      target.lElbow = -1.1;
-      target.rElbow = 1.1;
-      target.pelvisPitch = 0.2;
-      target.lLegSwing = -0.86 * prof.legSwingScale;
-      target.rLegSwing = -0.86 * prof.legSwingScale;
-      target.lKnee = Math.min(prof.maxKneeBend, 0.98);
-      target.rKnee = Math.min(prof.maxKneeBend, 0.98);
-      target.spinePitch = 0.32;
-      target.headPitch = 0.36;
-      target.tailWagX = -0.28;
+      target.lArmSwing = -0.9;
+      target.rArmSwing = 0.9;
+      target.lElbow = -1.12;
+      target.rElbow = 1.12;
+      target.lFistCurl = 0.9;
+      target.rFistCurl = 0.9;
+      target.pelvisPitch = 0.22;
+      target.lLegSwing = -0.88 * prof.legSwingScale;
+      target.rLegSwing = -0.88 * prof.legSwingScale;
+      target.lKnee = Math.min(prof.maxKneeBend, 1.0);
+      target.rKnee = Math.min(prof.maxKneeBend, 1.0);
+      target.spinePitch = 0.34;
+      target.headPitch = 0.38;
+      target.tailWagX = -0.3;
     } else if (snapshot.action === 'dropkick') {
+      modeOmegaScale = 1.18;
+      isSnappyStrike = true;
       const kv = rig.dropkickVariant;
-      const p = 1 - THREE.MathUtils.clamp(snapshot.actionTimer / Math.max(0.24, rig.dropkickDuration), 0, 1);
+      const p =
+        1 -
+        THREE.MathUtils.clamp(
+          snapshot.actionTimer / Math.max(0.24, rig.dropkickDuration),
+          0,
+          1
+        );
       if (kv === 0) {
-        // Variant 0: FRONT SNAP KICK (ĐÁ THẲNG!) — planted support leg, explosive high snap forward kick!
+        // Variant 0: 4-BEAT MARTIAL ARTS FRONT SNAP KICK (ĐÁ THẲNG!)
+        // Beat 1 (0..0.22): Pivot & High Knee Chamber -> Beat 2 (0.22..0.42): Lightning Shin Whip ->
+        // Peak Hold (0.42..0.58) -> Beat 3 (0.58..0.78): Crisp Re-Chamber -> Beat 4 (0.78..1.0): Grounded Plant!
         const kickRight = rig.kickLegSide > 0;
-        const chamber = p < 0.22 ? p / 0.22 : 0;
-        const snap = p < 0.22 ? 0 : p < 0.68 ? 1 : 1 - (p - 0.68) / 0.32;
-        const active = Math.max(chamber, snap);
-        const kickFemur = chamber > 0 ? -0.9 * chamber : -prof.maxKickFemur * snap;
-        const kickKnee = chamber > 0 ? prof.maxKneeBend * 0.92 * chamber : -0.08 * snap + 0.3 * (1 - snap);
-        const kickAnkle = -0.25 * snap;
+        let kickFemur = 0;
+        let kickKnee = 0;
+        let kickAnkle = 0;
+        let active = 0;
+
+        if (p < 0.22) {
+          const u = easeOutCubic(p / 0.22);
+          active = u * 0.72;
+          kickFemur = -1.14 * u;
+          kickKnee = Math.min(prof.maxKneeBend, 1.08 * u);
+          kickAnkle = 0.14 * u;
+        } else if (p < 0.4) {
+          const u = easeOutQuint((p - 0.22) / 0.18);
+          active = THREE.MathUtils.lerp(0.72, 1.05, u);
+          kickFemur = THREE.MathUtils.lerp(-1.14, -prof.maxKickFemur, u);
+          kickKnee = THREE.MathUtils.lerp(Math.min(prof.maxKneeBend, 1.08), -0.1, u);
+          kickAnkle = THREE.MathUtils.lerp(0.14, -0.25, u);
+        } else if (p < 0.58) {
+          const u = (p - 0.4) / 0.18;
+          active = THREE.MathUtils.lerp(1.05, 1.0, u);
+          kickFemur = -prof.maxKickFemur * THREE.MathUtils.lerp(1.0, 0.96, u);
+          kickKnee = THREE.MathUtils.lerp(-0.1, -0.05, u);
+          kickAnkle = -0.25;
+        } else if (p < 0.8) {
+          // Crisp Taekwondo/Karate Re-Chamber (shin folds back BEFORE thigh drops!)
+          const u = easeInOutCubic((p - 0.58) / 0.22);
+          active = THREE.MathUtils.lerp(1.0, 0.52, u);
+          kickFemur = THREE.MathUtils.lerp(-prof.maxKickFemur * 0.96, -0.82, u);
+          kickKnee = THREE.MathUtils.lerp(-0.05, 0.84, u);
+          kickAnkle = THREE.MathUtils.lerp(-0.25, 0.1, u);
+        } else {
+          // Grounded balanced plant with soft knee cushion
+          const u = easeOutCubic((p - 0.8) / 0.2);
+          active = 0.52 * (1 - u);
+          kickFemur = THREE.MathUtils.lerp(-0.82, 0, u);
+          kickKnee = THREE.MathUtils.lerp(0.84, 0, u);
+          kickAnkle = THREE.MathUtils.lerp(0.1, 0, u);
+        }
+
+        target.lFistCurl = 0.95;
+        target.rFistCurl = 0.95;
         if (kickRight) {
-          target.lLegSwing = 0.04 * active;
-          target.lKnee = 0.02;
+          // Planted left support leg pivots slightly & absorbs load
+          target.lLegSwing = 0.16 * active;
+          target.lKnee = 0.12 * active;
+          target.lLegYaw = 0.12 * active;
           target.rLegSwing = kickFemur;
           target.rKnee = kickKnee;
           target.rAnkle = kickAnkle;
-          target.pelvisYaw = 0.24 * active;
-          target.pelvisRoll = -0.05 * active;
-          target.lArmDrop = -prof.guardArmDrop * 0.65;
-          target.lArmSwing = -0.78 * active;
-          target.lElbow = -1.1 * active;
-          target.rArmDrop = prof.idleArmDrop * 0.55;
-          target.rArmSwing = -0.58 * active;
-          target.rElbow = 0.38;
+          target.pelvisYaw = 0.28 * active;
+          target.pelvisRoll = -0.08 * active;
+          // Opposite left hand guards chin while right arm whips back for counter-torque!
+          target.lArmDrop = -prof.guardArmDrop * 0.62;
+          target.lArmSwing = -0.82 * active - 0.14 * (1 - active);
+          target.lElbow = -1.14 * active - prof.idleElbow * (1 - active);
+          target.rArmDrop = prof.idleArmDrop * 0.52;
+          target.rArmSwing = -0.64 * active + 0.14 * (1 - active);
+          target.rElbow = 0.42;
         } else {
-          target.rLegSwing = 0.04 * active;
-          target.rKnee = 0.02;
+          target.rLegSwing = 0.16 * active;
+          target.rKnee = 0.12 * active;
+          target.rLegYaw = -0.12 * active;
           target.lLegSwing = kickFemur;
           target.lKnee = kickKnee;
           target.lAnkle = kickAnkle;
-          target.pelvisYaw = -0.24 * active;
-          target.pelvisRoll = 0.05 * active;
-          target.rArmDrop = prof.guardArmDrop * 0.65;
-          target.rArmSwing = 0.78 * active;
-          target.rElbow = 1.1 * active;
-          target.lArmDrop = -prof.idleArmDrop * 0.55;
-          target.lArmSwing = 0.58 * active;
-          target.lElbow = -0.38;
+          target.pelvisYaw = -0.28 * active;
+          target.pelvisRoll = 0.08 * active;
+          target.rArmDrop = prof.guardArmDrop * 0.62;
+          target.rArmSwing = 0.82 * active + 0.14 * (1 - active);
+          target.rElbow = 1.14 * active + prof.idleElbow * (1 - active);
+          target.lArmDrop = -prof.idleArmDrop * 0.52;
+          target.lArmSwing = 0.64 * active - 0.14 * (1 - active);
+          target.lElbow = -0.42;
         }
-        target.pelvisPitch = -0.06 * active;
-        target.spinePitch = -0.28 * active;
-        target.headPitch = 0.16 * active;
+        target.pelvisPitch = -0.09 * active;
+        target.spinePitch = -0.26 * active;
+        target.headPitch = 0.18 * active;
         target.earFlop = 0.24 * active * Math.max(0.7, prof.earBounceScale);
-        target.jawOpen = 0.28 * active;
+        target.jawOpen = 0.3 * active;
         target.tailWagX = -0.22 * active;
-        target.tailWagY = (kickRight ? -0.62 : 0.62) * active * prof.tailWagScale * prof.tailWhipBoost;
+        target.tailWagY =
+          (kickRight ? -0.68 : 0.68) * active * prof.tailWagScale * prof.tailWhipBoost;
       } else if (kv === 1) {
-        // Variant 1: SPINNING ROUNDHOUSE KICK (ĐÁ XOAY!) — high sweeping extended side-kick + tail whip!
-        const kickArc = p < 0.16 ? p / 0.16 : p < 0.76 ? 1 : 1 - (p - 0.76) / 0.24;
-        const chamber = p < 0.2 ? 1 - p / 0.2 : 0;
-        target.pelvisRoll = -0.2 * kickArc;
-        target.pelvisYaw = 0.36 * kickArc;
-        target.lLegSwing = 0.14 * kickArc;
-        target.lKnee = 0.14 * kickArc;
-        target.lLegSpread = 0.08 * kickArc;
-        target.rLegSwing = -prof.maxKickFemur * 0.85 * kickArc;
-        target.rLegSpread = -0.56 * kickArc;
-        target.rLegYaw = -0.36 * kickArc;
-        target.rKnee = chamber * 0.85 + (1 - chamber) * 0.02;
-        target.rAnkle = -0.25 * kickArc;
-        target.spineRoll = -0.24 * kickArc;
-        target.spineYaw = 0.42 * kickArc;
-        target.headYaw = -0.38 * kickArc;
-        target.lArmDrop = -0.1 * kickArc - prof.idleArmDrop * (1 - kickArc);
-        target.rArmDrop = 0.22 * kickArc + prof.idleArmDrop * (1 - kickArc);
-        target.lArmSwing = 0.58 * kickArc;
-        target.rArmSwing = -0.68 * kickArc;
-        target.lElbow = -0.75 * kickArc;
-        target.rElbow = 0.35 * kickArc;
-        target.earFlop = 0.28 * kickArc * Math.max(0.7, prof.earBounceScale);
-        target.jawOpen = 0.32 * kickArc;
-        target.tailWagY = -0.85 * kickArc * prof.tailWagScale * prof.tailWhipBoost;
-        target.tailWagX = prof.tailBasePitch + 0.16 * kickArc;
-      } else {
-        // Variant 2: SONG PHI CƯỚC! (Flying Double-Leg Dropkick!) — iconic horizontal twin-leg missile!
+        // Variant 1: SPINNING ROUNDHOUSE KICK (ĐÁ XOAY!) — look-over-shoulder wind-up -> chambered hip-whip -> re-chamber plant!
         if (p < 0.15) {
-          const u = p / 0.15;
-          target.lArmDrop = prof.raiseArmDrop * 0.4 * u;
-          target.rArmDrop = -prof.raiseArmDrop * 0.4 * u;
-          target.lLegSwing = -0.84 * u * prof.legSwingScale;
-          target.rLegSwing = -0.84 * u * prof.legSwingScale;
-          target.lKnee = prof.maxKneeBend * 0.92 * u;
-          target.rKnee = prof.maxKneeBend * 0.92 * u;
-          target.spinePitch = 0.18 * u;
-        } else if (p < 0.76) {
-          const u = Math.min(1, (p - 0.15) / 0.1);
-          const wingRaise = prof.raiseArmDrop * 0.72;
-          // Flung wide to sides & slightly skyward (+Y/+Z) so arms fly like heroic wings ABOVE the supine torso (never dangling underneath!)
-          target.lArmDrop = wingRaise * u;
-          target.rArmDrop = -wingRaise * u;
-          target.lArmSwing = -0.08 * u;
-          target.rArmSwing = 0.08 * u;
-          target.lElbow = -0.22;
-          target.rElbow = 0.22;
-          target.pelvisPitch = -0.08 * u;
-          // Total world leg angle: body(-1.10) + cont(-0.06) + pelvis(-0.08) + femur(-0.56) = -1.80 rad (~-103° horizontal twin missile!)
-          target.lLegSwing = -0.56 * u;
-          target.rLegSwing = -0.56 * u;
-          target.lLegSpread = 0.14 * u;
-          target.rLegSpread = -0.14 * u;
-          target.lKnee = -0.08 * u;
-          target.rKnee = -0.08 * u;
-          target.lAnkle = -0.25 * u;
-          target.rAnkle = -0.25 * u;
-          target.spinePitch = -0.16 * u;
-          target.headPitch = 0.62 * u;
-          target.earFlop = 0.38 * u * Math.max(0.75, prof.earBounceScale);
-          target.jawOpen = 0.36 * u;
-          target.collarSwingX = -0.34 * u;
-          target.tailWagX = -0.28 * u;
+          const u = easeInQuad(p / 0.15);
+          target.pelvisYaw = -0.3 * u;
+          target.spineYaw = -0.38 * u;
+          target.spinePitch = 0.14 * u;
+          target.headYaw = 0.44 * u; // Spot target over shoulder!
+          target.lLegSwing = -0.22 * u;
+          target.rLegSwing = 0.2 * u;
+          target.lKnee = 0.34 * u;
+          target.rKnee = 0.4 * u;
+          target.lArmDrop = -prof.guardArmDrop * 0.8;
+          target.rArmDrop = prof.guardArmDrop * 0.8;
+          target.lArmSwing = -0.65 * u;
+          target.rArmSwing = 0.55 * u;
+          target.lElbow = -0.95 * u;
+          target.rElbow = 0.95 * u;
+          target.lFistCurl = u;
+          target.rFistCurl = u;
+          target.tailWagY = 0.4 * u * prof.tailWagScale;
         } else {
-          const u = (p - 0.76) / 0.24;
+          const sub = (p - 0.15) / 0.85;
+          const kickArc =
+            sub < 0.24
+              ? easeOutQuint(sub / 0.24)
+              : sub < 0.7
+              ? 1.0
+              : 1 - easeInOutCubic((sub - 0.7) / 0.3);
+          const chamberIn = sub < 0.22 ? Math.sin((sub / 0.22) * Math.PI) : 0;
+          const chamberOut = sub > 0.68 ? Math.sin(((sub - 0.68) / 0.32) * Math.PI) : 0;
+          const chamberFold = Math.max(chamberIn * 0.92, chamberOut * 0.68);
+
+          target.pelvisRoll = -0.22 * kickArc;
+          target.pelvisYaw = 0.38 * kickArc;
+          target.lLegSwing = 0.16 * kickArc;
+          target.lKnee = 0.16 * kickArc;
+          target.lLegSpread = 0.1 * kickArc + prof.stanceLegSpread * (1 - kickArc);
+          target.rLegSwing = -Math.min(1.2, prof.maxKickFemur * 0.85) * kickArc;
+          target.rLegSpread = -0.55 * kickArc - prof.stanceLegSpread * (1 - kickArc);
+          target.rLegYaw = -0.35 * kickArc;
+          target.rKnee = Math.min(prof.maxKneeBend, chamberFold + 0.03 * kickArc);
+          target.rAnkle = -0.25 * kickArc * (1 - chamberFold * 0.6);
+          target.spineRoll = -0.25 * kickArc;
+          target.spineYaw = 0.44 * kickArc;
+          target.headYaw = -0.4 * kickArc;
+          target.lArmDrop = THREE.MathUtils.lerp(-prof.idleArmDrop, -0.08, kickArc);
+          target.rArmDrop = THREE.MathUtils.lerp(prof.idleArmDrop, 0.22, kickArc);
+          target.lArmSwing = 0.62 * kickArc - 0.14 * (1 - kickArc);
+          target.rArmSwing = -0.72 * kickArc + 0.14 * (1 - kickArc);
+          target.lElbow = -0.78 * kickArc - prof.idleElbow * (1 - kickArc);
+          target.rElbow = 0.38 * kickArc + prof.idleElbow * (1 - kickArc);
+          target.lFistCurl = 0.95;
+          target.rFistCurl = 0.95;
+          target.earFlop = 0.3 * kickArc * Math.max(0.7, prof.earBounceScale);
+          target.jawOpen = 0.34 * kickArc;
+          target.tailWagY = -0.88 * kickArc * prof.tailWagScale * prof.tailWhipBoost;
+          target.tailWagX = prof.tailBasePitch + 0.18 * kickArc;
+        }
+      } else {
+        // Variant 2: 4-BEAT SONG PHI CƯỚC! (Flying Double-Leg Dropkick — C1-continuous, zero downward arm dangle!)
+        const wingRaise = prof.raiseArmDrop * 0.78;
+        const isReptileSpc = rig.animal === 'croc' || rig.animal === 'dino';
+        const spcHeadPitch = isReptileSpc ? 0.4 : 0.56;
+        const spcCollarX = rig.animal === 'croc' ? -0.14 : -0.28;
+        if (p < 0.1) {
+          // Beat 1: Squat anticipation
+          const u = easeInQuad(p / 0.1);
+          target.lArmDrop = THREE.MathUtils.lerp(-prof.idleArmDrop, -prof.guardArmDrop * 0.7, u);
+          target.rArmDrop = THREE.MathUtils.lerp(prof.idleArmDrop, prof.guardArmDrop * 0.7, u);
+          target.lArmSwing = THREE.MathUtils.lerp(-0.14, 0.34, u);
+          target.rArmSwing = THREE.MathUtils.lerp(0.14, -0.34, u);
+          target.lLegSwing = -0.38 * u * prof.legSwingScale;
+          target.rLegSwing = -0.38 * u * prof.legSwingScale;
+          target.lKnee = 0.78 * u;
+          target.rKnee = 0.78 * u;
+          target.spinePitch = 0.26 * u;
+        } else if (p < 0.24) {
+          // Beat 2: Tucked launch whipping supine & firing BOTH legs horizontally forward!
+          const rawU = (p - 0.1) / 0.14;
+          const whip = easeOutQuint(rawU);
+          const tuckBell = Math.sin(rawU * Math.PI);
+          target.lArmDrop = THREE.MathUtils.lerp(-prof.guardArmDrop * 0.7, wingRaise, whip);
+          target.rArmDrop = THREE.MathUtils.lerp(prof.guardArmDrop * 0.7, -wingRaise, whip);
+          target.lArmSpread = 0.14 * whip;
+          target.rArmSpread = 0.14 * whip;
+          target.lArmSwing = THREE.MathUtils.lerp(0.34, -0.18, whip);
+          target.rArmSwing = THREE.MathUtils.lerp(-0.34, 0.18, whip);
+          target.lElbow = THREE.MathUtils.lerp(-0.68, -0.24, whip);
+          target.rElbow = THREE.MathUtils.lerp(0.68, 0.24, whip);
+          target.pelvisPitch = -0.1 * whip;
+          target.lLegSwing = THREE.MathUtils.lerp(-0.38, -0.66, whip) - 0.32 * tuckBell;
+          target.rLegSwing = THREE.MathUtils.lerp(-0.38, -0.66, whip) - 0.32 * tuckBell;
+          target.lLegSpread = 0.11 * whip;
+          target.rLegSpread = -0.11 * whip;
+          target.lKnee = THREE.MathUtils.lerp(0.78, -0.08, whip) + 0.42 * tuckBell;
+          target.rKnee = THREE.MathUtils.lerp(0.78, -0.08, whip) + 0.42 * tuckBell;
+          target.lAnkle = -0.25 * whip;
+          target.rAnkle = -0.25 * whip;
+          target.spinePitch = THREE.MathUtils.lerp(0.26, -0.32, whip);
+          target.headPitch = THREE.MathUtils.lerp(-0.1, spcHeadPitch, whip);
+          target.earFlop = 0.38 * whip * Math.max(0.75, prof.earBounceScale);
+          target.jawOpen = 0.38 * whip;
+          target.collarSwingX = spcCollarX * whip;
+          target.tailWagX = -0.26 * whip;
+        } else if (p < 0.74) {
+          // Beat 3: Dramatic supine midair hang — arms flared wide ABOVE torso, twin legs locked forward!
+          const hangU = (p - 0.24) / 0.5;
+          const microFloat = Math.sin(hangU * Math.PI);
+          target.lArmDrop = wingRaise + microFloat * 0.04;
+          target.rArmDrop = -wingRaise - microFloat * 0.04;
+          target.lArmSpread = 0.14;
+          target.rArmSpread = 0.14;
+          target.lArmSwing = -0.18;
+          target.rArmSwing = 0.18;
+          target.lElbow = -0.24;
+          target.rElbow = 0.24;
+          target.lFistCurl = 0.85;
+          target.rFistCurl = 0.85;
+          target.pelvisPitch = -0.1;
+          target.lLegSwing = -0.66;
+          target.rLegSwing = -0.66;
+          target.lLegSpread = 0.11;
+          target.rLegSpread = -0.11;
+          target.lKnee = -0.08;
+          target.rKnee = -0.08;
+          target.lAnkle = -0.25;
+          target.rAnkle = -0.25;
+          target.spinePitch = -0.32;
+          target.headPitch = spcHeadPitch;
+          target.earFlop = 0.38 * Math.max(0.75, prof.earBounceScale);
+          target.jawOpen = 0.38;
+          target.collarSwingX = spcCollarX;
+          target.tailWagX = -0.26;
+        } else {
+          // Beat 4: Bouncy landing knee-tuck & kip-up recovery!
+          const u = easeInOutCubic((p - 0.74) / 0.26);
           const rev = 1 - u;
-          target.lLegSwing = -0.78 * rev;
-          target.rLegSwing = -0.78 * rev;
-          target.lKnee = 0.58 * Math.sin(u * Math.PI);
-          target.rKnee = 0.58 * Math.sin(u * Math.PI);
-          target.spinePitch = -0.22 * rev;
-          target.headPitch = 0.26 * rev;
+          const tuck = Math.sin(u * Math.PI);
+          target.lArmDrop = THREE.MathUtils.lerp(wingRaise, -prof.idleArmDrop, u);
+          target.rArmDrop = THREE.MathUtils.lerp(-wingRaise, prof.idleArmDrop, u);
+          target.lArmSwing = THREE.MathUtils.lerp(-0.18, -0.14, u) - 0.42 * tuck;
+          target.rArmSwing = THREE.MathUtils.lerp(0.18, 0.14, u) + 0.42 * tuck;
+          target.lLegSwing = -0.66 * rev - 0.22 * tuck;
+          target.rLegSwing = -0.66 * rev - 0.22 * tuck;
+          target.lLegSpread = THREE.MathUtils.lerp(0.11, prof.stanceLegSpread, u);
+          target.rLegSpread = THREE.MathUtils.lerp(-0.11, -prof.stanceLegSpread, u);
+          target.lKnee = THREE.MathUtils.lerp(-0.08, 0, u) + 0.72 * tuck;
+          target.rKnee = THREE.MathUtils.lerp(-0.08, 0, u) + 0.72 * tuck;
+          target.spinePitch = -0.32 * rev + 0.2 * tuck;
+          target.headPitch = spcHeadPitch * rev;
         }
       }
     } else if (snapshot.action === 'headbutt') {
-      // Full horizontal diving torpedo headbutt: crouch windup -> rocket ram with legs trailing back!
+      // Coiled ram anticipation -> explosive horizontal torpedo headbutt with jet-swept arms!
+      modeOmegaScale = 1.16;
+      isSnappyStrike = true;
       const p = 1 - THREE.MathUtils.clamp(snapshot.actionTimer / 0.34, 0, 1);
-      if (p < 0.24) {
-        const u = p / 0.24;
-        target.lLegSwing = -0.34 * u;
-        target.rLegSwing = -0.34 * u;
-        target.lKnee = 0.62 * u;
-        target.rKnee = 0.62 * u;
-        target.spinePitch = -0.18 * u;
-        target.headPitch = -0.2 * u;
-        target.lArmSwing = -0.45 * u;
-        target.rArmSwing = 0.45 * u;
-      } else {
-        const ram = p < 0.68 ? 1 : 1 - (p - 0.68) / 0.32;
-        target.lArmDrop = -prof.idleArmDrop * 0.55;
-        target.rArmDrop = prof.idleArmDrop * 0.55;
-        target.lArmSwing = 0.86 * ram;
-        target.rArmSwing = -0.86 * ram;
-        target.lElbow = -0.16;
-        target.rElbow = 0.16;
-        target.lLegSwing = 0.64 * ram * prof.legSwingScale;
-        target.rLegSwing = 0.56 * ram * prof.legSwingScale;
-        target.lKnee = 0.26 * ram;
-        target.rKnee = 0.34 * ram;
-        target.pelvisPitch = 0.16 * ram;
-        target.spinePitch = 0.36 * ram;
-        target.headPitch = 0.42 * ram;
-        target.earFlop = 0.34 * ram * Math.max(0.75, prof.earBounceScale);
-        target.jawOpen = 0.22 * ram;
-        target.tailWagX = 0.32 * ram;
-      }
+      const ram = strikeCurve4Stage(p, 0.22, 0.44, 0.66, 0.45, 0.08);
+      const pos = Math.max(0, ram);
+      const coil = Math.max(0, -ram);
+
+      target.lFistCurl = 0.9;
+      target.rFistCurl = 0.9;
+      target.lArmDrop = -prof.idleArmDrop * (0.55 + 0.3 * coil);
+      target.rArmDrop = prof.idleArmDrop * (0.55 + 0.3 * coil);
+      target.lArmSwing = 0.92 * pos - 0.52 * coil;
+      target.rArmSwing = -0.92 * pos + 0.52 * coil;
+      target.lElbow = -0.16 * pos - 0.75 * coil;
+      target.rElbow = 0.16 * pos + 0.75 * coil;
+      target.lLegSwing = (0.66 * pos - 0.36 * coil) * prof.legSwingScale;
+      target.rLegSwing = (0.58 * pos - 0.36 * coil) * prof.legSwingScale;
+      target.lKnee = 0.22 * pos + 0.68 * coil;
+      target.rKnee = 0.3 * pos + 0.68 * coil;
+      target.pelvisPitch = 0.18 * pos - 0.08 * coil;
+      target.spinePitch = 0.38 * pos - 0.24 * coil;
+      target.headPitch = 0.44 * pos - 0.28 * coil;
+      target.earFlop = (0.36 * pos - 0.18 * coil) * Math.max(0.75, prof.earBounceScale);
+      target.jawOpen = 0.24 * pos;
+      target.tailWagX = 0.34 * pos - 0.14 * coil;
     } else if (snapshot.action === 'charge') {
+      // Tense vibrating coiled crouch wind-up: weight loaded deep onto back leg, shoulders coiled, fists clenched!
+      modeOmegaScale = 1.08;
       const chargeVal = THREE.MathUtils.clamp(snapshot.chargeRatio ?? 0.4, 0, 1);
-      const tremor = Math.sin(time * 30) * 0.05 * chargeVal;
-      target.lArmDrop = -prof.guardArmDrop * 0.85;
-      target.rArmDrop = THREE.MathUtils.lerp(prof.idleArmDrop * 0.7, -0.18, chargeVal);
-      target.lArmSwing = -0.62;
-      target.rArmSwing = -0.72 * chargeVal + tremor;
-      target.rElbow = 0.92 * chargeVal + 0.35;
-      target.lElbow = -0.72;
-      target.pelvisYaw = -0.24 * chargeVal;
-      target.lLegSwing = -0.38 * chargeVal * prof.legSwingScale;
-      target.rLegSwing = 0.34 * chargeVal * prof.legSwingScale;
-      target.lKnee = 0.42 * chargeVal;
-      target.rKnee = 0.36 * chargeVal;
-      target.spinePitch = -0.14 * chargeVal;
-      target.spineYaw = -0.4 * chargeVal;
-      target.headYaw = 0.3 * chargeVal;
-      target.jawOpen = 0.16;
-      target.tailWagY = Math.sin(time * 24) * 0.22 * chargeVal * prof.tailWagScale;
+      const tremor = Math.sin(time * (32 + chargeVal * 26)) * 0.055 * chargeVal;
+      target.lFistCurl = 1.0;
+      target.rFistCurl = 1.0;
+      target.lShoulderShrug = 0.14 * chargeVal;
+      target.rShoulderShrug = 0.22 * chargeVal;
+      target.rShoulderProtract = -0.24 * chargeVal;
+      target.lArmDrop = -prof.guardArmDrop * 0.78;
+      target.rArmDrop = THREE.MathUtils.lerp(prof.idleArmDrop * 0.68, -0.2, chargeVal);
+      target.lArmSwing = -0.72;
+      target.rArmSwing = -0.78 * chargeVal + tremor;
+      target.rElbow = 1.02 * chargeVal + 0.32;
+      target.lElbow = -0.95;
+      target.pelvisYaw = -0.32 * chargeVal;
+      target.pelvisPitch = 0.1 * chargeVal;
+      target.lLegSwing = -0.44 * chargeVal * prof.legSwingScale;
+      target.rLegSwing = 0.42 * chargeVal * prof.legSwingScale;
+      target.lKnee = 0.36 * chargeVal;
+      target.rKnee = 0.56 * chargeVal;
+      target.spinePitch = -0.16 * chargeVal;
+      target.spineYaw = -0.5 * chargeVal + tremor * 0.6;
+      target.headYaw = 0.4 * chargeVal;
+      target.headPitch = 0.12 * chargeVal;
+      target.jawOpen = 0.14 + Math.abs(tremor) * 1.2;
+      target.earFlop = -0.22 * chargeVal * Math.max(0.7, prof.earBounceScale);
+      target.tailWagY = Math.sin(time * 26) * 0.25 * chargeVal * prof.tailWagScale;
     } else if (snapshot.action === 'punch') {
+      modeOmegaScale = 1.16;
+      isSnappyStrike = true;
       const p =
-        1 - THREE.MathUtils.clamp(snapshot.actionTimer / Math.max(0.18, rig.punchDuration), 0, 1);
+        1 -
+        THREE.MathUtils.clamp(snapshot.actionTimer / Math.max(0.18, rig.punchDuration), 0, 1);
       const arc = Math.sin(p * Math.PI);
       const mv = rig.activeMoveVariant;
+      target.lFistCurl = 1.0;
+      target.rFistCurl = 1.0;
+
       if (rig.punchVariant === 'throw') {
-        // Big 2-arm explosive heave with rear-leg drive
-        const toss = THREE.MathUtils.lerp(prof.raiseArmDrop * 0.95, -prof.guardArmDrop * 0.45, p);
-        target.lArmDrop = toss;
-        target.rArmDrop = -toss;
-        target.lArmSwing = THREE.MathUtils.lerp(-0.25, -1.12, arc);
-        target.rArmSwing = THREE.MathUtils.lerp(0.25, 1.12, arc);
-        target.lLegSwing = -0.42 * arc * prof.legSwingScale;
-        target.rLegSwing = 0.38 * arc * prof.legSwingScale;
-        target.lKnee = 0.24 * arc;
-        target.spinePitch = THREE.MathUtils.lerp(-0.14, 0.3, p);
+        // Big 2-arm explosive heave with rear-leg drive & wrist flick follow-through
+        const tossEnv = strikeCurve4Stage(p, 0.18, 0.44, 0.62, 0.35, 0.08);
+        const pos = Math.max(0, tossEnv);
+        const tossDrop = THREE.MathUtils.lerp(
+          prof.raiseArmDrop * 1.02,
+          -prof.guardArmDrop * 0.5,
+          easeOutCubic(p)
+        );
+        target.lArmDrop = tossDrop;
+        target.rArmDrop = -tossDrop;
+        target.lArmSwing = -0.25 - 0.92 * pos;
+        target.rArmSwing = 0.25 + 0.92 * pos;
+        target.lWristFlex = -0.35 * pos;
+        target.rWristFlex = 0.35 * pos;
+        target.lFistCurl = p > 0.38 ? 0.0 : 0.9;
+        target.rFistCurl = p > 0.38 ? 0.0 : 0.9;
+        target.lLegSwing = -0.44 * pos * prof.legSwingScale;
+        target.rLegSwing = 0.4 * pos * prof.legSwingScale;
+        target.lKnee = 0.26 * pos;
+        target.rAnkle = 0.22 * pos;
+        target.spinePitch = tossEnv * 0.34;
       } else if (weapon === 'pan' || weapon === 'mallet') {
         if (mv === 1) {
-          // Variant 1: Sideways sweeping bonk
-          const sweep = p < 0.24 ? -p / 0.24 : THREE.MathUtils.lerp(-1, 1.25, (p - 0.24) / 0.76);
-          target.rArmDrop = 0.12;
-          target.rArmSwing = 0.25 + sweep * 0.95;
-          target.rElbow = 0.25;
-          target.lArmDrop = weapon === 'mallet' ? -0.15 : -prof.guardArmDrop;
-          target.lArmSwing = weapon === 'mallet' ? -0.75 + sweep * 0.45 : 0.35 * arc;
-          target.pelvisYaw = sweep * 0.3;
-          target.spineYaw = sweep * 0.58;
-          target.weaponRotY = sweep * 0.55;
+          // Variant 1: Kinetic-chain sideways sweeping bonk
+          const hipSweep = strikeCurve4Stage(p, 0.2, 0.46, 0.64, 0.65, 0.09);
+          const armSweep = strikeCurve4Stage(p, 0.24, 0.52, 0.68, 0.72, 0.11);
+          target.rArmDrop = 0.1;
+          target.rArmSwing = 0.25 + armSweep * 1.02;
+          target.rElbow = 0.22;
+          target.rWristFlex = armSweep * 0.26;
+          target.lArmDrop = weapon === 'mallet' ? -0.14 : -prof.guardArmDrop;
+          target.lArmSwing = weapon === 'mallet' ? -0.75 + armSweep * 0.48 : 0.35 * arc;
+          target.pelvisYaw = hipSweep * 0.34;
+          target.spineYaw = hipSweep * 0.64;
+          target.lLegSwing = -0.38 * Math.max(0, hipSweep) * prof.legSwingScale;
+          target.rLegSwing = 0.34 * Math.max(0, hipSweep) * prof.legSwingScale;
+          target.weaponRotY = armSweep * 0.58;
         } else {
-          // Variant 0 / Variant 2 (extra-high leap finisher): Overhead bonk / ground-pound slam
-          const boost = mv === 2 ? 1.18 : 1.0;
-          const overhead = p < 0.34 ? p / 0.34 : 1 - (p - 0.34) / 0.66;
-          const slam = p < 0.34 ? 0 : Math.sin(((p - 0.34) / 0.66) * Math.PI);
-          target.rArmDrop = THREE.MathUtils.lerp(-prof.raiseArmDrop * boost, prof.idleArmDrop * 0.32, slam);
-          target.rArmSwing = THREE.MathUtils.lerp(0.25, 1.22, slam);
-          target.rElbow = THREE.MathUtils.lerp(0.62, 0.16, slam);
+          // Variant 0 / Variant 2: High overhead coil -> ground-shattering bonk slam!
+          const boost = mv === 2 ? 1.15 : 0.98;
+          const slamEnv = strikeCurve4Stage(p, 0.28, 0.56, 0.72, 0.75, 0.1);
+          const coilNorm = THREE.MathUtils.clamp(Math.max(0, -slamEnv) / 0.75, 0, 1);
+          const slam = Math.max(0, slamEnv);
+          const raisedDrop = -prof.raiseArmDrop * boost;
+          target.rArmDrop =
+            slam > 0
+              ? THREE.MathUtils.lerp(raisedDrop, prof.idleArmDrop * 0.34, Math.min(1, slam))
+              : THREE.MathUtils.lerp(prof.idleArmDrop * 0.65, raisedDrop, coilNorm);
+          target.rArmSwing = 0.22 + 0.96 * slam - 0.24 * coilNorm;
+          target.rElbow = THREE.MathUtils.lerp(0.66, 0.16, Math.min(1, slam));
+          target.rWristFlex = 0.3 * slam - 0.22 * coilNorm;
           target.lArmDrop = weapon === 'mallet' || mv === 2 ? -target.rArmDrop : -prof.idleArmDrop * 0.78;
           target.lArmSwing = weapon === 'mallet' || mv === 2 ? -target.rArmSwing : 0.3 * slam;
-          target.lLegSwing = -0.38 * slam * prof.legSwingScale;
-          target.rLegSwing = 0.34 * slam * prof.legSwingScale;
-          target.lKnee = 0.32 * slam;
-          target.spinePitch = -0.22 * overhead + 0.38 * slam;
-          target.spineYaw = weapon === 'pan' ? -0.3 * overhead + 0.34 * slam : 0;
-          target.weaponRotX = THREE.MathUtils.lerp(-0.4, 0.58, slam);
+          target.lLegSwing = (-0.42 * slam + 0.16 * coilNorm) * prof.legSwingScale;
+          target.rLegSwing = (0.38 * slam - 0.14 * coilNorm) * prof.legSwingScale;
+          target.lKnee = 0.36 * slam + 0.24 * coilNorm;
+          target.spinePitch = -0.26 * coilNorm + 0.38 * slam;
+          target.spineYaw = weapon === 'pan' ? -0.3 * coilNorm + 0.34 * slam : 0;
+          target.weaponRotX = THREE.MathUtils.lerp(-0.44 * coilNorm, 0.6, Math.min(1, slam));
         }
       } else if (weapon === 'bat' || weapon === 'nunchucks') {
+        const hipSweep = strikeCurve4Stage(p, 0.18, 0.44, 0.64, 0.72, 0.09);
+        const armSweep = strikeCurve4Stage(p, 0.22, 0.5, 0.68, 0.78, 0.12);
         if (mv === 1) {
           // Variant 1: Reverse backhand left-to-right whip!
-          const sweep = p < 0.22 ? p / 0.22 : THREE.MathUtils.lerp(1, -1.25, (p - 0.22) / 0.78);
           target.rArmDrop = 0.06;
-          target.rArmSwing = 0.35 + sweep * 0.92;
-          target.rElbow = 0.24;
+          target.rArmSwing = 0.32 - armSweep * 1.05;
+          target.rElbow = 0.22;
+          target.rWristFlex = -armSweep * 0.28;
           target.lArmDrop = -prof.guardArmDrop;
           target.lArmSwing = -0.55;
-          target.pelvisYaw = sweep * 0.32;
-          target.spineYaw = sweep * 0.62;
-          target.headYaw = -sweep * 0.38;
-          target.weaponRotY = sweep * 0.56;
-          target.weaponRotZ = weapon === 'nunchucks' ? -Math.sin(p * Math.PI * 4) * 0.85 : 0.28 * arc;
+          target.pelvisYaw = -hipSweep * 0.36;
+          target.spineYaw = -hipSweep * 0.68;
+          target.headYaw = hipSweep * 0.42;
+          target.weaponRotY = -armSweep * 0.6;
+          target.weaponRotZ = weapon === 'nunchucks' ? -Math.sin(p * Math.PI * 4) * 0.9 : 0.28 * arc;
         } else if (mv === 2) {
-          // Variant 2: Overhead grand-slam finisher!
-          const slam = p < 0.32 ? 0 : Math.sin(((p - 0.32) / 0.68) * Math.PI);
-          target.rArmDrop = THREE.MathUtils.lerp(-prof.raiseArmDrop * 1.1, 0.22, slam);
-          target.rArmSwing = THREE.MathUtils.lerp(0.18, 1.24, slam);
+          // Variant 2: Overhead grand-slam finisher (smooth coil lift -> overhead smash)!
+          const coilNorm = THREE.MathUtils.clamp(Math.max(0, -armSweep) / 0.78, 0, 1);
+          const slam = Math.max(0, armSweep);
+          const raisedDrop = -prof.raiseArmDrop * 1.1;
+          target.rArmDrop =
+            slam > 0
+              ? THREE.MathUtils.lerp(raisedDrop, 0.22, Math.min(1, slam))
+              : THREE.MathUtils.lerp(prof.idleArmDrop * 0.65, raisedDrop, coilNorm);
+          target.rArmSwing = 0.18 + 1.04 * slam - 0.24 * coilNorm;
+          target.rWristFlex = 0.3 * slam - 0.18 * coilNorm;
           target.lArmDrop = -target.rArmDrop * 0.85;
-          target.lArmSwing = -0.82 * slam;
-          target.pelvisYaw = 0.28 * slam;
-          target.spinePitch = p < 0.32 ? -0.24 : 0.36 * slam;
-          target.weaponRotX = THREE.MathUtils.lerp(-0.42, 0.62, slam);
+          target.lArmSwing = -0.82 * Math.min(1, slam + coilNorm * 0.35);
+          target.pelvisYaw = 0.32 * slam - 0.24 * coilNorm;
+          target.spinePitch = -0.26 * coilNorm + 0.36 * slam;
+          target.weaponRotX = THREE.MathUtils.lerp(-0.44 * coilNorm, 0.62, Math.min(1, slam));
           target.weaponRotZ = weapon === 'nunchucks' ? Math.sin(p * Math.PI * 5) * 0.95 : -0.18;
         } else {
           // Variant 0: Classic forehand homerun sweep
-          const sweep = p < 0.22 ? -p / 0.22 : THREE.MathUtils.lerp(-1, 1.35, (p - 0.22) / 0.78);
           target.rArmDrop = 0.08;
-          target.rArmSwing = 0.2 + sweep * 0.95;
-          target.rElbow = 0.22;
+          target.rArmSwing = 0.2 + armSweep * 1.08;
+          target.rElbow = 0.2;
+          target.rWristFlex = armSweep * 0.28;
           target.lArmDrop = weapon === 'bat' ? -0.18 : -prof.guardArmDrop;
-          target.lArmSwing = weapon === 'bat' ? -0.75 + sweep * 0.45 : -0.4;
-          target.pelvisYaw = sweep * 0.32;
-          target.spineYaw = sweep * 0.65;
-          target.headYaw = -sweep * 0.42;
-          target.weaponRotY = sweep * 0.58;
-          target.weaponRotZ = weapon === 'nunchucks' ? Math.sin(p * Math.PI * 4) * 0.85 : -0.24 * arc;
+          target.lArmSwing = weapon === 'bat' ? -0.75 + armSweep * 0.48 : -0.4;
+          target.pelvisYaw = hipSweep * 0.36;
+          target.spineYaw = hipSweep * 0.68;
+          target.headYaw = -hipSweep * 0.44;
+          target.weaponRotY = armSweep * 0.62;
+          target.weaponRotZ = weapon === 'nunchucks' ? Math.sin(p * Math.PI * 4) * 0.9 : -0.24 * arc;
         }
+        target.lLegSwing = -0.42 * arc * prof.legSwingScale;
+        target.rLegSwing = 0.36 * arc * prof.legSwingScale;
+        target.rAnkle = 0.22 * arc;
+      } else if (weapon === 'shovel') {
+        const scoop = strikeCurve4Stage(p, 0.28, 0.56, 0.72, 0.75, 0.1);
+        const pos = Math.max(0, scoop);
+        const coil = Math.max(0, -scoop);
+        target.rArmDrop = THREE.MathUtils.lerp(
+          prof.idleArmDrop * 0.6,
+          -prof.raiseArmDrop * (mv === 2 ? 1.08 : 0.88),
+          pos
+        );
+        target.lArmDrop = -target.rArmDrop;
+        target.rArmSwing = 0.84;
+        target.lArmSwing = -0.84;
         target.lLegSwing = -0.38 * arc * prof.legSwingScale;
         target.rLegSwing = 0.32 * arc * prof.legSwingScale;
-      } else if (weapon === 'shovel') {
-        const scoop = p < 0.34 ? -p / 0.34 : Math.sin(((p - 0.34) / 0.66) * Math.PI * 0.85);
-        target.rArmDrop = THREE.MathUtils.lerp(prof.idleArmDrop * 0.55, -prof.raiseArmDrop * (mv === 2 ? 1.05 : 0.85), Math.max(0, scoop));
-        target.lArmDrop = -target.rArmDrop;
-        target.rArmSwing = 0.82;
-        target.lArmSwing = -0.82;
-        target.lLegSwing = -0.35 * arc * prof.legSwingScale;
-        target.rLegSwing = 0.3 * arc * prof.legSwingScale;
-        target.spinePitch = p < 0.34 ? 0.32 : -0.24 * Math.max(0, scoop);
-        target.spineYaw = mv === 1 ? 0.42 * arc : 0;
-        target.weaponRotX = p < 0.34 ? 0.65 : -0.48 * Math.max(0, scoop);
+        target.spinePitch = 0.34 * coil - 0.26 * pos;
+        target.spineYaw = mv === 1 ? 0.44 * arc : 0;
+        target.weaponRotX = 0.66 * coil - 0.5 * pos;
       } else if (weapon === 'freeze' || weapon === 'plunger' || weapon === 'leaf_blower') {
-        const recoil = Math.sin(p * Math.PI) * (mv === 2 ? 1.25 : 1.0);
-        target.rArmDrop = 0.14 - recoil * 0.22;
-        target.lArmDrop = -0.24 + recoil * 0.18;
+        const recoil = strikeCurve4Stage(p, 0.06, 0.24, 0.48, 0.05, 0.12) * (mv === 2 ? 1.25 : 1.0);
+        const pos = Math.max(0, recoil);
+        target.rArmDrop = 0.14 - pos * 0.24;
+        target.lArmDrop = -0.24 + pos * 0.2;
         target.rArmSwing = 0.92;
         target.lArmSwing = -0.85;
-        target.lLegSwing = -0.28 * recoil * prof.legSwingScale;
-        target.rLegSwing = 0.28 * recoil * prof.legSwingScale;
-        target.spinePitch = -0.18 * recoil;
-        target.weaponRotX = 0.42 - recoil * 0.3;
+        target.lLegSwing = -0.3 * pos * prof.legSwingScale;
+        target.rLegSwing = 0.3 * pos * prof.legSwingScale;
+        target.spinePitch = -0.2 * pos;
+        target.weaponRotX = 0.42 - pos * 0.34;
       } else if (rig.punchVariant === 'uppercut') {
-        // Barehand Combo Hit 3 (moveVariant: 2): RISING UPPERCUT FINISHER!
-        if (p < 0.26) {
-          const u = p / 0.26;
-          target.rArmDrop = prof.idleArmDrop * 1.05;
-          target.rArmSwing = -0.38 * u;
-          target.rElbow = 0.96 * u;
-          target.lArmDrop = -prof.guardArmDrop;
-          target.lArmSwing = -0.62 * u;
-          target.lElbow = -0.92 * u;
-          target.pelvisYaw = -0.28 * u;
-          target.spinePitch = 0.32 * u;
-          target.spineYaw = -0.46 * u;
-          target.lLegSwing = -0.42 * u * prof.legSwingScale;
-          target.rLegSwing = 0.26 * u * prof.legSwingScale;
-          target.lKnee = 0.68 * u;
-          target.rKnee = 0.64 * u;
+        // Barehand Combo Hit 3 (moveVariant: 2): DEEP SQUAT COIL -> EXPLOSIVE SKYWARD UPPERCUT!
+        if (p < 0.24) {
+          const u = easeInQuad(p / 0.24);
+          target.rArmDrop = prof.idleArmDrop * 1.08;
+          target.rArmSwing = -0.44 * u;
+          target.rElbow = 1.06 * u + prof.idleElbow * (1 - u);
+          target.lArmDrop = -prof.guardArmDrop * 0.8;
+          target.lArmSwing = -0.66 * u;
+          target.lElbow = -1.0 * u;
+          target.pelvisYaw = -0.32 * u;
+          target.pelvisPitch = 0.14 * u;
+          target.spinePitch = 0.34 * u;
+          target.spineYaw = -0.5 * u;
+          target.lLegSwing = -0.44 * u * prof.legSwingScale;
+          target.rLegSwing = 0.28 * u * prof.legSwingScale;
+          target.lKnee = 0.72 * u;
+          target.rKnee = 0.68 * u;
+        } else if (p < 0.68) {
+          const u = (p - 0.24) / 0.44;
+          const uSnap = Math.min(1, u / 0.48);
+          const inv = 1 - uSnap * uSnap;
+          const launch = 1 - inv * inv * inv;
+          target.rShoulderShrug = 0.24 * launch;
+          target.rShoulderProtract = 0.22 * launch;
+          target.rArmDrop = THREE.MathUtils.lerp(prof.idleArmDrop * 1.08, -prof.raiseArmDrop * 1.16, launch);
+          target.rArmSwing = THREE.MathUtils.lerp(-0.44, 0.96, launch);
+          target.rArmSpread = -0.36 * launch;
+          target.rElbow = THREE.MathUtils.lerp(1.06, 0.52, launch);
+          target.rWristFlex = 0.22 * launch;
+          target.lArmDrop = -prof.guardArmDrop * 0.82;
+          target.lArmSwing = THREE.MathUtils.lerp(-0.66, 0.4, launch);
+          target.lElbow = THREE.MathUtils.lerp(-1.0, -1.08, launch);
+          target.pelvisYaw = THREE.MathUtils.lerp(-0.32, 0.38, launch);
+          target.pelvisPitch = THREE.MathUtils.lerp(0.14, -0.06, launch);
+          target.spinePitch = THREE.MathUtils.lerp(0.34, -0.3, launch);
+          target.spineYaw = THREE.MathUtils.lerp(-0.5, 0.62, launch);
+          target.headPitch = -0.28 * launch;
+          target.lLegSwing = -0.46 * prof.legSwingScale;
+          target.rLegSwing = THREE.MathUtils.lerp(0.28, 0.4, launch) * prof.legSwingScale;
+          target.lKnee = THREE.MathUtils.lerp(0.72, 0.08, launch);
+          target.rKnee = THREE.MathUtils.lerp(0.68, 0.14, launch);
+          target.lAnkle = 0.22 * launch;
+          target.rAnkle = 0.26 * launch;
         } else {
-          const launch = p < 0.68 ? Math.sin(((p - 0.26) / 0.42) * Math.PI * 0.72) : 1 - (p - 0.68) / 0.32;
-          target.rArmDrop = THREE.MathUtils.lerp(prof.idleArmDrop, -prof.raiseArmDrop * 1.18, launch);
-          target.rArmSwing = 0.94 * launch;
-          target.rArmSpread = -0.38 * launch;
-          target.rElbow = 0.58 * launch + prof.idleElbow * (1 - launch);
-          target.lArmDrop = -prof.guardArmDrop;
-          target.lArmSwing = 0.44 * launch;
-          target.lElbow = -1.05 * launch;
-          target.pelvisYaw = 0.36 * launch;
-          target.spinePitch = -0.3 * launch;
-          target.spineYaw = 0.58 * launch;
-          target.headPitch = -0.26 * launch;
-          target.lLegSwing = -0.46 * launch * prof.legSwingScale;
-          target.rLegSwing = 0.38 * launch * prof.legSwingScale;
-          target.lKnee = 0.08;
-          target.rKnee = 0.14;
+          const u = easeInOutCubic((p - 0.68) / 0.32);
+          const rev = 1 - u;
+          const absorb = Math.sin(u * Math.PI);
+          target.rShoulderShrug = 0.24 * rev;
+          target.rShoulderProtract = 0.22 * rev;
+          target.rArmDrop = THREE.MathUtils.lerp(-prof.raiseArmDrop * 1.16, prof.idleArmDrop, u);
+          target.rArmSwing = THREE.MathUtils.lerp(0.96, 0.14, u);
+          target.rArmSpread = -0.36 * rev;
+          target.rElbow = THREE.MathUtils.lerp(0.52, prof.idleElbow, u);
+          target.lArmDrop = THREE.MathUtils.lerp(-prof.guardArmDrop * 0.82, -prof.idleArmDrop, u);
+          target.lArmSwing = THREE.MathUtils.lerp(0.4, -0.14, u);
+          target.lElbow = THREE.MathUtils.lerp(-1.08, -prof.idleElbow, u);
+          target.pelvisYaw = 0.38 * rev;
+          target.spinePitch = -0.3 * rev + 0.12 * absorb;
+          target.spineYaw = 0.62 * rev;
+          target.headPitch = -0.28 * rev;
+          target.lLegSwing = (-0.46 * rev - 0.14 * absorb) * prof.legSwingScale;
+          target.rLegSwing = (0.4 * rev - 0.12 * absorb) * prof.legSwingScale;
+          target.lKnee = THREE.MathUtils.lerp(0.08, 0, u) + 0.3 * absorb;
+          target.rKnee = THREE.MathUtils.lerp(0.14, 0, u) + 0.28 * absorb;
         }
       } else if (rig.punchVariant === 'haymaker') {
-        // Heavy Charged Knockout Smash: coiled sledgehammer whip + wide athletic lunge!
-        const wind = p < 0.24 ? p / 0.24 : 0;
-        const smash = p < 0.24 ? 0 : p < 0.72 ? Math.sin(((p - 0.24) / 0.48) * Math.PI * 0.75) : 1 - (p - 0.72) / 0.28;
-        target.rArmDrop = wind > 0 ? -0.22 * wind : THREE.MathUtils.lerp(prof.idleArmDrop, -0.1, smash);
-        target.rArmSwing = wind > 0 ? -0.68 * wind : THREE.MathUtils.lerp(0.2, 1.48, smash);
-        target.rElbow = wind > 0 ? 0.95 : 0.1;
+        // Heavy Charged Knockout Smash: tense coiled wind-up -> thunderous lunging haymaker with overshoot!
+        const hipSmash = strikeCurve4Stage(p, 0.18, 0.44, 0.66, 0.5, 0.1);
+        const torsoSmash = strikeCurve4Stage(p, 0.21, 0.48, 0.68, 0.52, 0.11);
+        const armSmash = strikeCurve4Stage(p, 0.24, 0.52, 0.72, 0.55, 0.12);
+        const pos = Math.max(0, armSmash);
+        const coil = Math.max(0, -armSmash);
+
+        target.rShoulderProtract = 0.34 * pos - 0.22 * coil;
+        target.rShoulderShrug = 0.18 * pos;
+        target.rArmDrop =
+          THREE.MathUtils.lerp(prof.idleArmDrop * 0.8, -0.1, pos) -
+          (prof.idleArmDrop * 0.8 + 0.18) * Math.min(1, coil * 1.8);
+        target.rArmSwing = 0.2 + 1.32 * armSmash;
+        target.rElbow = THREE.MathUtils.lerp(0.56, 0.08, pos) + 0.74 * coil;
+        target.rWristFlex = 0.28 * pos;
         target.lArmDrop = -prof.guardArmDrop;
-        target.lArmSwing = 0.58 * smash;
-        target.lElbow = -0.9;
-        target.pelvisYaw = -0.28 * wind + 0.38 * smash;
-        target.spineYaw = -0.42 * wind + 0.68 * smash;
-        target.spinePitch = 0.24 * smash;
-        target.lLegSwing = -0.52 * smash * prof.legSwingScale;
-        target.rLegSwing = 0.48 * smash * prof.legSwingScale;
-        target.lKnee = 0.34 * smash;
-        target.rKnee = 0.22 * smash;
+        target.lArmSwing = 0.62 * pos - 0.45 * coil;
+        target.lElbow = -0.95;
+        target.pelvisYaw = 0.42 * hipSmash;
+        target.spineYaw = 0.74 * torsoSmash;
+        target.spinePitch = 0.28 * pos - 0.14 * coil;
+        target.lLegSwing = (-0.56 * pos - 0.22 * coil) * prof.legSwingScale;
+        target.rLegSwing = (0.52 * pos + 0.32 * coil) * prof.legSwingScale;
+        target.lKnee = 0.36 * pos + 0.28 * coil;
+        target.rKnee = 0.2 * pos + 0.48 * coil;
+        target.rAnkle = 0.28 * pos;
       } else if (rig.punchVariant === 'hook') {
-        // Barehand Combo Hit 2 (moveVariant: 1): RIGHT POWER CROSS!
-        const wind = p < 0.22 ? p / 0.22 : 0;
-        const cross = p < 0.22 ? 0 : p < 0.64 ? Math.sin(((p - 0.22) / 0.42) * Math.PI * 0.68) : 1 - (p - 0.64) / 0.36;
-        target.rArmDrop = THREE.MathUtils.lerp(prof.idleArmDrop, 0.04, cross);
-        target.rArmSwing = wind > 0 ? -0.36 * wind : THREE.MathUtils.lerp(0.2, 1.44, cross);
-        target.rElbow = wind > 0 ? 0.88 : THREE.MathUtils.lerp(0.48, 0.08, cross);
-        target.lArmDrop = -prof.guardArmDrop;
-        target.lArmSwing = 0.46 * cross - 0.2 * (1 - cross);
-        target.lElbow = -0.95 * cross - 0.4 * (1 - cross);
-        target.pelvisYaw = -0.24 * wind + 0.36 * cross;
-        target.spineYaw = -0.38 * wind + 0.68 * cross;
-        target.spinePitch = 0.24 * cross;
-        target.headYaw = -0.36 * cross;
-        target.lLegSwing = -0.48 * cross * prof.legSwingScale;
-        target.rLegSwing = 0.46 * cross * prof.legSwingScale;
-        target.lKnee = 0.28 * cross;
-        target.rKnee = 0.22 * cross;
+        // Barehand Combo Hit 2 (moveVariant: 1): HEAVY ROTATIONAL RIGHT POWER CROSS!
+        const hipCross = strikeCurve4Stage(p, 0.16, 0.38, 0.6, 0.44, 0.08);
+        const torsoCross = strikeCurve4Stage(p, 0.19, 0.42, 0.63, 0.46, 0.09);
+        const armCross = strikeCurve4Stage(p, 0.22, 0.46, 0.66, 0.45, 0.1);
+        const pos = Math.max(0, armCross);
+        const coil = Math.max(0, -armCross);
+
+        target.rShoulderProtract = 0.3 * pos - 0.16 * coil;
+        target.rShoulderShrug = 0.14 * pos;
+        target.rArmDrop = THREE.MathUtils.lerp(prof.idleArmDrop * 0.85, 0.03, pos);
+        target.rArmSwing = 0.2 + 1.26 * armCross;
+        target.rElbow = THREE.MathUtils.lerp(0.58, 0.06, pos) + 0.76 * coil;
+        target.rWristFlex = 0.22 * pos;
+        target.lArmDrop = -prof.guardArmDrop * 0.72;
+        target.lArmSwing = -0.68 * (1 - pos * 0.35);
+        target.lElbow = -1.12;
+        target.pelvisYaw = 0.4 * hipCross;
+        target.spineYaw = 0.72 * torsoCross;
+        target.spinePitch = 0.26 * pos - 0.08 * coil;
+        target.headYaw = -0.42 * torsoCross;
+        target.lLegSwing = (-0.5 * pos - 0.16 * coil) * prof.legSwingScale;
+        target.rLegSwing = (0.48 * pos + 0.26 * coil) * prof.legSwingScale;
+        target.lKnee = 0.3 * pos + 0.22 * coil;
+        target.rKnee = 0.18 * pos + 0.4 * coil;
+        target.rLegYaw = -0.2 * pos;
+        target.rAnkle = 0.24 * pos;
       } else {
-        // Barehand Combo Hit 1 (moveVariant: 0): LEFT SNAP JAB (with crisp right boxing guard & front step)!
+        // Barehand Combo Hit 1 (moveVariant: 0): RAZOR-SNAPPY BOXING JAB (kinetic chain + tight opposite guard)!
         const isLeft = snapshot.punchHand === 'left' && !hasWeapon;
-        const snap = p < 0.22 ? p / 0.22 : p < 0.58 ? 1 : 1 - (p - 0.58) / 0.42;
+        const hipSnap = strikeCurve4Stage(p, 0.08, 0.26, 0.54, 0.15, 0.06);
+        const torsoSnap = strikeCurve4Stage(p, 0.1, 0.3, 0.57, 0.18, 0.07);
+        const armSnap = strikeCurve4Stage(p, 0.13, 0.35, 0.6, 0.22, 0.09);
+        const pos = Math.max(0, armSnap);
         if (isLeft) {
-          target.lArmDrop = THREE.MathUtils.lerp(-prof.idleArmDrop, -0.02, snap);
-          target.lArmSwing = THREE.MathUtils.lerp(-0.22, -1.36, snap);
-          target.lElbow = THREE.MathUtils.lerp(-0.55, -0.06, snap);
-          target.rArmDrop = prof.guardArmDrop * 0.72;
-          target.rArmSwing = 0.72 * snap + 0.14 * (1 - snap);
-          target.rElbow = 1.12 * snap + prof.idleElbow * (1 - snap);
-          target.pelvisYaw = -0.22 * snap;
-          target.spineYaw = -0.52 * snap;
-          target.lLegSwing = -0.4 * snap * prof.legSwingScale;
-          target.rLegSwing = 0.34 * snap * prof.legSwingScale;
-          target.lKnee = 0.24 * snap;
-          target.rKnee = 0.14 * snap;
+          target.lShoulderProtract = 0.26 * pos;
+          target.lShoulderShrug = 0.12 * pos;
+          target.lArmDrop = THREE.MathUtils.lerp(-prof.idleArmDrop, -0.02, pos);
+          target.lArmSwing = -0.22 - 1.2 * armSnap;
+          target.lElbow = THREE.MathUtils.lerp(-0.66, -0.04, pos);
+          target.lWristFlex = -0.18 * pos;
+          target.rArmDrop = prof.guardArmDrop * 0.68;
+          target.rArmSwing = 0.78 * pos + 0.18 * (1 - pos);
+          target.rElbow = 1.18 * pos + prof.idleElbow * (1 - pos);
+          target.pelvisYaw = -0.26 * hipSnap;
+          target.spineYaw = -0.56 * torsoSnap;
+          target.lLegSwing = -0.44 * pos * prof.legSwingScale;
+          target.rLegSwing = 0.36 * pos * prof.legSwingScale;
+          target.lKnee = 0.26 * pos;
+          target.rKnee = 0.14 * pos;
+          target.rAnkle = 0.2 * pos;
         } else {
-          target.rArmDrop = THREE.MathUtils.lerp(prof.idleArmDrop, 0.04, snap);
-          target.rArmSwing = THREE.MathUtils.lerp(0.22, 1.36, snap);
-          target.rElbow = THREE.MathUtils.lerp(0.55, 0.06, snap);
-          target.lArmDrop = -prof.guardArmDrop * 0.72;
-          target.lArmSwing = -0.72 * snap - 0.14 * (1 - snap);
-          target.lElbow = -1.12 * snap - prof.idleElbow * (1 - snap);
-          target.pelvisYaw = 0.22 * snap;
-          target.spineYaw = 0.52 * snap;
-          target.rLegSwing = -0.4 * snap * prof.legSwingScale;
-          target.lLegSwing = 0.34 * snap * prof.legSwingScale;
-          target.rKnee = 0.24 * snap;
-          target.lKnee = 0.14 * snap;
+          target.rShoulderProtract = 0.26 * pos;
+          target.rShoulderShrug = 0.12 * pos;
+          target.rArmDrop = THREE.MathUtils.lerp(prof.idleArmDrop, 0.03, pos);
+          target.rArmSwing = 0.22 + 1.2 * armSnap;
+          target.rElbow = THREE.MathUtils.lerp(0.66, 0.04, pos);
+          target.rWristFlex = 0.18 * pos;
+          target.lArmDrop = -prof.guardArmDrop * 0.68;
+          target.lArmSwing = -0.78 * pos - 0.18 * (1 - pos);
+          target.lElbow = -1.18 * pos - prof.idleElbow * (1 - pos);
+          target.pelvisYaw = 0.26 * hipSnap;
+          target.spineYaw = 0.56 * torsoSnap;
+          target.rLegSwing = -0.44 * pos * prof.legSwingScale;
+          target.lLegSwing = 0.36 * pos * prof.legSwingScale;
+          target.rKnee = 0.26 * pos;
+          target.lKnee = 0.14 * pos;
+          target.lAnkle = 0.2 * pos;
         }
-        target.spinePitch = 0.18 * snap;
-        target.headYaw = isLeft ? 0.32 * snap : -0.32 * snap;
+        target.spinePitch = 0.18 * Math.max(0, torsoSnap);
+        target.headYaw = (isLeft ? 0.38 : -0.38) * torsoSnap;
       }
-      target.jawOpen = 0.28 * arc;
+      target.jawOpen = 0.3 * arc;
       target.earFlop = 0.22 * arc * Math.max(0.7, prof.earBounceScale);
       target.tailWagY =
-        (snapshot.punchHand === 'left' ? 0.55 : -0.55) * arc * prof.tailWagScale * prof.tailWhipBoost;
+        (snapshot.punchHand === 'left' ? 0.62 : -0.62) *
+        arc *
+        prof.tailWagScale *
+        prof.tailWhipBoost;
     } else if (isUltActive) {
-      // 6 Species-Tailored Signature Heroic Skeletal Ultimate Poses!
+      // 6 Distinct Species-Tailored Signature Heroic Ultimate Performances!
+      modeOmegaScale = 1.14;
       switch (rig.animal) {
-        case 'croc':
-        case 'otter': {
-          // Death-Roll Tornado Cyclone / Great Tidal Whirlpool spin: arms flung wide, braced legs + rapid tail whip!
-          target.lArmDrop = 0.2;
-          target.rArmDrop = -0.2;
-          target.lArmSwing = -0.24;
-          target.rArmSwing = 0.24;
-          target.lElbow = -0.18;
-          target.rElbow = 0.18;
-          target.lLegSpread = 0.2;
-          target.rLegSpread = -0.2;
-          target.lKnee = 0.26;
-          target.rKnee = 0.26;
-          target.spinePitch = rig.animal === 'croc' ? 0.18 : 0.06;
-          target.headPitch = -0.18;
-          target.tailWagY = Math.sin(time * 24) * 0.75 * prof.tailWagScale * prof.tailWhipBoost;
-          target.tailWagX = 0.22;
+        case 'croc': {
+          // Death-Roll Swamp Cyclone: low predatory crouch, jaws/arms spread wide, violent alligator tail lash!
+          target.lArmDrop = 0.24;
+          target.rArmDrop = -0.24;
+          target.lArmSwing = -0.28;
+          target.rArmSwing = 0.28;
+          target.lElbow = -0.22;
+          target.rElbow = 0.22;
+          target.lLegSpread = 0.24;
+          target.rLegSpread = -0.24;
+          target.lKnee = 0.32;
+          target.rKnee = 0.32;
+          target.spinePitch = 0.22;
+          target.headPitch = -0.2;
+          target.tailWagY = Math.sin(time * 25) * 0.85 * prof.tailWagScale * prof.tailWhipBoost;
+          target.tailWagX = 0.24;
           break;
         }
-        case 'dino':
+        case 'otter': {
+          // Kung-Fu River Whirlpool: agile spinning kung-fu palm strikes + undulating otter rudder tail!
+          const palmWave = Math.sin(time * 20);
+          target.lArmDrop = 0.18 + palmWave * 0.12;
+          target.rArmDrop = -0.18 + palmWave * 0.12;
+          target.lArmSwing = -0.32;
+          target.rArmSwing = 0.32;
+          target.lWristFlex = 0.35;
+          target.rWristFlex = -0.35;
+          target.lLegSpread = 0.2;
+          target.rLegSpread = -0.2;
+          target.lKnee = 0.28;
+          target.rKnee = 0.28;
+          target.spinePitch = 0.08;
+          target.headPitch = -0.16;
+          target.tailWagY = Math.sin(time * 22) * 0.78 * prof.tailWagScale * prof.tailWhipBoost;
+          target.tailWagX = 0.2;
+          break;
+        }
+        case 'dino': {
+          // Jurassic Primal Roar: heavy theropod power-stomp + chest puffed + skyward earth-shaking bellow!
+          const vib = Math.sin(time * 40) * 0.065;
+          target.lArmDrop = prof.raiseArmDrop * 0.38;
+          target.rArmDrop = -prof.raiseArmDrop * 0.38;
+          target.lArmSwing = 0.32;
+          target.rArmSwing = -0.32;
+          target.lElbow = -0.78;
+          target.rElbow = 0.78;
+          target.lLegSpread = 0.22;
+          target.rLegSpread = -0.22;
+          target.spinePitch = -0.22 + vib;
+          target.headPitch = -0.5 + vib * 1.35;
+          target.tailWagY = Math.sin(time * 18) * 0.68 * prof.tailWagScale * prof.tailWhipBoost;
+          target.tailWagX = 0.36;
+          if (isMoving) {
+            const gait = evaluateFourPhaseGait(rig.walkPhase, 0.95, false, prof, false);
+            target.lLegSwing = gait.lLegSwing * 0.85;
+            target.rLegSwing = gait.rLegSwing * 0.85;
+            target.lKnee = gait.lKnee;
+            target.rKnee = gait.rKnee;
+          }
+          break;
+        }
         case 'husky': {
-          // Jurassic Primal Roar / Siberian Blizzard Wolf Howl: head pitched skyward, chest puffed, power stance!
-          const vib = Math.sin(time * 38) * 0.06;
-          target.lArmDrop = prof.raiseArmDrop * 0.45;
-          target.rArmDrop = -prof.raiseArmDrop * 0.45;
-          target.lArmSwing = 0.38;
-          target.rArmSwing = -0.38;
-          target.lElbow = -0.65;
-          target.rElbow = 0.65;
+          // Siberian Blizzard Wolf Howl: majestic chest-out howl to the aurora sky, ears swept back!
+          const vib = Math.sin(time * 36) * 0.055;
+          target.lShoulderShrug = 0.16;
+          target.rShoulderShrug = 0.16;
+          target.lArmDrop = prof.raiseArmDrop * 0.48;
+          target.rArmDrop = -prof.raiseArmDrop * 0.48;
+          target.lArmSwing = 0.42;
+          target.rArmSwing = -0.42;
+          target.lElbow = -0.62;
+          target.rElbow = 0.62;
           target.lLegSpread = 0.18;
           target.rLegSpread = -0.18;
-          target.spinePitch = -0.24 + vib;
-          target.headPitch = -0.46 + vib * 1.3;
-          target.earFlop = -0.28 * Math.max(0.7, prof.earBounceScale);
-          target.jawOpen = 0.44;
-          target.tailWagY = Math.sin(time * 18) * 0.58 * prof.tailWagScale * prof.tailWhipBoost;
+          target.spinePitch = -0.28 + vib;
+          target.headPitch = -0.52 + vib * 1.25;
+          target.earFlop = -0.32 * Math.max(0.7, prof.earBounceScale);
+          target.jawOpen = 0.46;
+          target.tailWagY = Math.sin(time * 19) * 0.62 * prof.tailWagScale * prof.tailWhipBoost;
           target.tailWagX = 0.34;
           if (isMoving) {
-            target.lLegSwing = waddle * 0.72 * prof.legSwingScale;
-            target.rLegSwing = -waddle * 0.72 * prof.legSwingScale;
-            target.lKnee = Math.max(0, -strideCos) * 0.68;
-            target.rKnee = Math.max(0, strideCos) * 0.68;
+            const gait = evaluateFourPhaseGait(rig.walkPhase, 0.95, true, prof, true);
+            target.lLegSwing = gait.lLegSwing * 0.8;
+            target.rLegSwing = gait.rLegSwing * 0.8;
+            target.lKnee = gait.lKnee;
+            target.rKnee = gait.rKnee;
           }
           break;
         }
         case 'golden':
         case 'corgi':
         default: {
-          // Heroic Shoulder-Ram / Royal Torpedo Charge with bold counter-pumping gallop!
-          const rush = Math.sin(time * 22);
-          const rushCos = Math.cos(time * 22);
+          // Royal Torpedo Dash / Golden Super-Bound: joyful high-speed 4-phase bounding charge!
+          const rushPhase = time * 21;
+          const gait = evaluateFourPhaseGait(rushPhase, 1.08, true, prof, false);
+          target.lFistCurl = 0.95;
+          target.rFistCurl = 0.95;
           target.lArmDrop = -prof.guardArmDrop;
           target.rArmDrop = prof.guardArmDrop;
-          target.lArmSwing = -0.48 - rush * 0.52;
-          target.rArmSwing = 0.48 - rush * 0.52;
-          target.lElbow = -0.68;
-          target.rElbow = 0.68;
-          target.lLegSwing = rush * prof.maxSprintFemur * 0.92;
-          target.rLegSwing = -rush * prof.maxSprintFemur * 0.92;
-          target.lKnee = Math.min(prof.maxKneeBend, (Math.max(0, -rushCos) * 0.68 + Math.max(0, -rush) * 0.48));
-          target.rKnee = Math.min(prof.maxKneeBend, (Math.max(0, rushCos) * 0.68 + Math.max(0, rush) * 0.48));
-          target.pelvisYaw = rush * 0.22;
-          target.spinePitch = 0.3;
-          target.headPitch = -0.22;
-          target.earFlop = 0.3 * Math.max(0.8, prof.earBounceScale);
-          target.jawOpen = 0.3;
-          target.tailWagY = Math.sin(time * 28) * 0.65 * prof.tailWagScale;
-          target.tailWagX = 0.24;
+          target.lArmSwing = gait.lArmSwing * 0.85 - 0.25;
+          target.rArmSwing = gait.rArmSwing * 0.85 + 0.25;
+          target.lElbow = -0.72;
+          target.rElbow = 0.72;
+          target.lLegSwing = gait.lLegSwing;
+          target.rLegSwing = gait.rLegSwing;
+          target.lKnee = gait.lKnee;
+          target.rKnee = gait.rKnee;
+          target.lAnkle = gait.lAnkle;
+          target.rAnkle = gait.rAnkle;
+          target.pelvisYaw = gait.pelvisYaw;
+          target.spinePitch = 0.32;
+          target.spineYaw = gait.spineYaw;
+          target.headPitch = -0.24;
+          target.earFlop = -0.32 * Math.max(0.8, prof.earBounceScale);
+          target.jawOpen = 0.32;
+          target.tonguePitch = 0.3;
+          target.tongueWag = Math.sin(rushPhase) * 0.24;
+          target.tailWagY = Math.sin(time * 28) * 0.68 * prof.tailWagScale;
+          target.tailWagX = 0.26;
           break;
         }
       }
     } else if (isGuarding || isParry) {
+      isSnappyStrike = isParry;
+      modeOmegaScale = isParry ? 1.25 : 1.08;
       if (isParry) {
-        // Explosive parry burst open
-        target.lArmDrop = prof.raiseArmDrop * 0.4;
-        target.rArmDrop = -prof.raiseArmDrop * 0.4;
-        target.lArmSwing = 0.42;
-        target.rArmSwing = -0.42;
-        target.lElbow = -0.32;
-        target.rElbow = 0.32;
-        target.lLegSwing = -0.28 * prof.legSwingScale;
-        target.rLegSwing = 0.28 * prof.legSwingScale;
-        target.lLegSpread = 0.16;
-        target.rLegSpread = -0.16;
-        target.spinePitch = -0.16;
+        // Explosive parry burst open with crisp chest expansion
+        target.lFistCurl = 0.25;
+        target.rFistCurl = 0.25;
+        target.lArmDrop = prof.raiseArmDrop * 0.44;
+        target.rArmDrop = -prof.raiseArmDrop * 0.44;
+        target.lArmSwing = 0.46;
+        target.rArmSwing = -0.46;
+        target.lElbow = -0.3;
+        target.rElbow = 0.3;
+        target.lWristFlex = 0.28;
+        target.rWristFlex = -0.28;
+        target.lLegSwing = -0.3 * prof.legSwingScale;
+        target.rLegSwing = 0.3 * prof.legSwingScale;
+        target.lLegSpread = 0.17;
+        target.rLegSpread = -0.17;
+        target.spinePitch = -0.18;
       } else {
-        // Tight crouched boxing high-guard with crossed forearms shielding face!
-        target.lArmDrop = -prof.guardArmDrop * 0.55;
-        target.rArmDrop = prof.guardArmDrop * 0.55;
-        target.lArmSwing = -0.92;
-        target.rArmSwing = 0.92;
-        target.lElbow = -1.25;
-        target.rElbow = 1.25;
-        target.pelvisPitch = 0.12;
-        target.lLegSwing = -0.28 * prof.legSwingScale;
-        target.rLegSwing = 0.26 * prof.legSwingScale;
-        target.lLegSpread = 0.14;
-        target.rLegSpread = -0.14;
-        target.lKnee = 0.46;
-        target.rKnee = 0.46;
-        target.spinePitch = 0.16;
-        target.headPitch = 0.16;
+        // Tight crouched peek-a-boo boxing high-guard with hunched shoulders & clenched fists!
+        const guardBob = Math.sin(time * 5.2 + idPhase) * 0.04;
+        target.lFistCurl = 1.0;
+        target.rFistCurl = 1.0;
+        target.lShoulderShrug = 0.22;
+        target.rShoulderShrug = 0.22;
+        target.lShoulderProtract = 0.2;
+        target.rShoulderProtract = 0.2;
+        target.lArmDrop = -prof.guardArmDrop * 0.52;
+        target.rArmDrop = prof.guardArmDrop * 0.52;
+        target.lArmSwing = -0.94;
+        target.rArmSwing = 0.94;
+        target.lElbow = -1.26;
+        target.rElbow = 1.26;
+        target.pelvisPitch = 0.13;
+        target.lLegSwing = -0.3 * prof.legSwingScale;
+        target.rLegSwing = 0.28 * prof.legSwingScale;
+        target.lLegSpread = 0.15;
+        target.rLegSpread = -0.15;
+        target.lKnee = 0.48 + guardBob;
+        target.rKnee = 0.48 - guardBob;
+        target.spinePitch = 0.18;
+        target.headPitch = 0.18;
       }
-    } else if (isCarrying || isReviving || snapshot.action === 'grabbing' || snapshot.action === 'dragging') {
+    } else if (
+      isCarrying ||
+      isReviving ||
+      snapshot.action === 'grabbing' ||
+      snapshot.action === 'dragging'
+    ) {
       const overheadCarry = snapshot.action === 'carrying';
-      target.lArmDrop = overheadCarry ? prof.raiseArmDrop * 0.98 : -prof.guardArmDrop * 0.8;
-      target.rArmDrop = overheadCarry ? -prof.raiseArmDrop * 0.98 : prof.guardArmDrop * 0.8;
-      target.lArmSwing = overheadCarry ? -0.36 : -0.94;
-      target.rArmSwing = overheadCarry ? 0.36 : 0.94;
+      target.lFistCurl = isReviving ? 0.1 : 1.0;
+      target.rFistCurl = isReviving ? 0.1 : 1.0;
+      target.lShoulderShrug = overheadCarry ? 0.24 : 0.1;
+      target.rShoulderShrug = overheadCarry ? 0.24 : 0.1;
+      target.lArmDrop = overheadCarry ? prof.raiseArmDrop * 1.0 : -prof.guardArmDrop * 0.8;
+      target.rArmDrop = overheadCarry ? -prof.raiseArmDrop * 1.0 : prof.guardArmDrop * 0.8;
+      target.lArmSwing = overheadCarry ? -0.36 : -0.95;
+      target.rArmSwing = overheadCarry ? 0.36 : 0.95;
       target.lElbow = overheadCarry ? -0.34 : -0.48;
       target.rElbow = overheadCarry ? 0.34 : 0.48;
-      target.spinePitch = isReviving ? 0.22 : snapshot.action === 'dragging' ? -0.24 : overheadCarry ? -0.08 : 0.18;
+      target.spinePitch = isReviving
+        ? 0.24
+        : snapshot.action === 'dragging'
+        ? -0.26
+        : overheadCarry
+        ? -0.1
+        : 0.2;
       if (isMoving) {
-        const carryLeg = 0.64 * prof.legSwingScale;
-        target.lLegSwing = waddle * carryLeg;
-        target.rLegSwing = -waddle * carryLeg;
-        target.lKnee = Math.max(0, -strideCos) * 0.62 + Math.max(0, -waddle) * 0.34;
-        target.rKnee = Math.max(0, strideCos) * 0.62 + Math.max(0, waddle) * 0.34;
-        target.lLegSpread = overheadCarry ? 0.16 : 0.08;
-        target.rLegSpread = overheadCarry ? -0.16 : -0.08;
-        target.pelvisRoll = -waddle * 0.15;
+        const gait = evaluateFourPhaseGait(rig.walkPhase, 0.72, false, prof, false);
+        target.lLegSwing = gait.lLegSwing * 0.78;
+        target.rLegSwing = gait.rLegSwing * 0.78;
+        target.lKnee = Math.min(prof.maxKneeBend, gait.lKnee * 0.9 + 0.12);
+        target.rKnee = Math.min(prof.maxKneeBend, gait.rKnee * 0.9 + 0.12);
+        target.lLegSpread = overheadCarry ? 0.16 : 0.09;
+        target.rLegSpread = overheadCarry ? -0.16 : -0.09;
+        target.pelvisRoll = gait.pelvisRoll * 1.25;
       }
       target.tailWagY = Math.sin(time * 11) * 0.36 * prof.tailWagScale;
     } else if (isSwimming) {
       const paddle = Math.sin(time * 12);
       const paddleCos = Math.cos(time * 12);
+      target.lFistCurl = 0.0;
+      target.rFistCurl = 0.0;
       target.lArmDrop = -prof.guardArmDrop * 1.1;
       target.rArmDrop = prof.guardArmDrop * 1.1;
-      target.lArmSwing = -0.65 + paddle * 0.45;
-      target.rArmSwing = 0.65 + paddle * 0.45;
+      target.lArmSwing = -0.65 + paddle * 0.46;
+      target.rArmSwing = 0.65 + paddle * 0.46;
+      target.lWristFlex = -paddleCos * 0.32;
+      target.rWristFlex = -paddleCos * 0.32;
       target.lLegSwing = -paddle * 0.56 * prof.legSwingScale;
       target.rLegSwing = paddle * 0.56 * prof.legSwingScale;
-      target.lKnee = Math.max(0, paddleCos) * 0.55;
-      target.rKnee = Math.max(0, -paddleCos) * 0.55;
-      target.headPitch = -0.18;
+      target.lKnee = Math.max(0, paddleCos) * 0.56;
+      target.rKnee = Math.max(0, -paddleCos) * 0.56;
+      target.headPitch = -0.2;
       target.jawOpen = isColdShiver ? 0.14 + Math.abs(Math.sin(time * 40)) * 0.12 : 0.1;
-      target.tailWagY = paddle * 0.52 * prof.tailWagScale;
+      target.tailWagY = paddle * 0.56 * prof.tailWagScale;
     } else if (snapshot.action === 'celebrate' || hasEmote) {
+      modeOmegaScale = 1.06;
       const wave = Math.sin(time * 13);
+      const waveCos = Math.cos(time * 13);
       if (snapshot.emote === 'wave') {
+        target.rShoulderShrug = 0.18;
         target.rArmDrop = -prof.raiseArmDrop + wave * 0.26;
-        target.rArmSwing = 0.32;
+        target.rArmSwing = 0.34;
         target.rElbow = 0.36;
-        target.headRoll = 0.12;
+        target.rWristFlex = waveCos * 0.34;
+        target.rFistCurl = 0.0;
+        target.headRoll = 0.14 * prof.curiousTiltGain;
+        target.lEarPitch = -0.14 * Math.max(0.7, prof.earBounceScale);
+        target.rEarPitch = 0.06 * Math.max(0.7, prof.earBounceScale);
+      } else if (snapshot.emote === 'angry') {
+        const stomp = Math.sin(time * 18);
+        target.lFistCurl = 1.0;
+        target.rFistCurl = 1.0;
+        target.lShoulderShrug = 0.22;
+        target.rShoulderShrug = 0.22;
+        target.lArmDrop = -prof.guardArmDrop * 0.7 + stomp * 0.18;
+        target.rArmDrop = prof.guardArmDrop * 0.7 + stomp * 0.18;
+        target.lArmSwing = -0.55;
+        target.rArmSwing = 0.55;
+        target.lElbow = -0.95;
+        target.rElbow = 0.95;
+        target.lKnee = Math.max(0, stomp) * 0.56;
+        target.rKnee = Math.max(0, -stomp) * 0.56;
+        target.spinePitch = 0.16;
+        target.headPitch = 0.12;
+      } else if (snapshot.emote === 'dance') {
+        const groove = Math.sin(time * 11);
+        const grooveCos = Math.cos(time * 11);
+        target.lArmDrop = prof.raiseArmDrop * 0.72 + groove * 0.36;
+        target.rArmDrop = -prof.raiseArmDrop * 0.72 + groove * 0.36;
+        target.lArmSwing = -0.36 + grooveCos * 0.35;
+        target.rArmSwing = 0.36 + grooveCos * 0.35;
+        target.lElbow = -0.58;
+        target.rElbow = 0.58;
+        target.lWristFlex = grooveCos * 0.3;
+        target.rWristFlex = grooveCos * 0.3;
+        target.pelvisRoll = groove * 0.18;
+        target.pelvisYaw = grooveCos * 0.22;
+        target.spineRoll = -groove * 0.16;
+        target.spineYaw = -grooveCos * 0.26;
+        target.lKnee = Math.max(0, -groove) * 0.52;
+        target.rKnee = Math.max(0, groove) * 0.52;
+        target.headRoll = groove * 0.14;
       } else {
-        const hopWave = Math.sin(time * 8.2);
-        target.lArmDrop = prof.raiseArmDrop * 0.9 + wave * 0.24;
-        target.rArmDrop = -prof.raiseArmDrop * 0.9 - wave * 0.24;
-        target.lArmSwing = -0.3;
-        target.rArmSwing = 0.3;
-        target.lLegSwing = hopWave * 0.32 * prof.legSwingScale;
-        target.rLegSwing = -hopWave * 0.32 * prof.legSwingScale;
-        target.lKnee = Math.max(0, -hopWave) * 0.44;
-        target.rKnee = Math.max(0, hopWave) * 0.44;
+        const hop = evaluateJoyfulHop(time * 11.2);
+        target.lShoulderShrug = 0.16 * (0.6 + 0.4 * hop.air);
+        target.rShoulderShrug = 0.16 * (0.6 + 0.4 * hop.air);
+        target.lArmDrop = prof.raiseArmDrop * (0.86 + 0.16 * hop.air - 0.14 * hop.cushion) + wave * 0.26;
+        target.rArmDrop = -prof.raiseArmDrop * (0.86 + 0.16 * hop.air - 0.14 * hop.cushion) - wave * 0.26;
+        target.lArmSwing = -0.32 - hop.cushion * 0.14;
+        target.rArmSwing = 0.32 + hop.cushion * 0.14;
+        target.lElbow = -0.4 - hop.cushion * 0.22;
+        target.rElbow = 0.4 + hop.cushion * 0.22;
+        target.lWristFlex = waveCos * 0.26;
+        target.rWristFlex = -waveCos * 0.26;
+        target.lFistCurl = 0.0;
+        target.rFistCurl = 0.0;
+        target.lLegSwing = (-0.22 * hop.air + hop.altSway * 0.26 * hop.air - 0.18 * hop.cushion) * prof.legSwingScale;
+        target.rLegSwing = (-0.22 * hop.air - hop.altSway * 0.26 * hop.air - 0.18 * hop.cushion) * prof.legSwingScale;
+        target.lKnee = (hop.cushion * 0.52 + hop.air * Math.max(0, -hop.altSway) * 0.34) * prof.legSwingScale;
+        target.rKnee = (hop.cushion * 0.52 + hop.air * Math.max(0, hop.altSway) * 0.34) * prof.legSwingScale;
+        target.lAnkle = -0.22 * hop.air + 0.12 * hop.cushion;
+        target.rAnkle = -0.22 * hop.air + 0.12 * hop.cushion;
+        target.pelvisRoll = -hop.altSway * 0.1;
+        target.pelvisPitch = hop.cushion * 0.11 - hop.air * 0.05;
+        target.spinePitch = -0.08 * hop.air + 0.1 * hop.cushion;
       }
-      target.jawOpen = 0.26;
-      target.earFlop = -Math.abs(Math.sin(time * 8.2)) * 0.24 * Math.max(0.7, prof.earBounceScale);
-      target.tailWagY = Math.sin(time * 14) * 0.54 * prof.tailWagScale;
-      target.tailWagX = prof.tailBasePitch + 0.15;
+      const hopEar = evaluateJoyfulHop(time * 11.2);
+      target.jawOpen = 0.28 + hopEar.air * 0.1;
+      target.tonguePitch = 0.24;
+      target.tongueWag = Math.sin(time * 9.5) * 0.2;
+      target.earFlop = (hopEar.cushion * 0.22 - hopEar.air * 0.24) * Math.max(0.7, prof.earBounceScale);
+      target.tailWagY = Math.sin(time * 14) * 0.56 * prof.tailWagScale;
+      target.tailWagX = prof.tailBasePitch + 0.16;
     } else if (!snapshot.grounded) {
-      // Midair Jump / Fall: comedic energetic two-leg bicycle pedal kick + flailing arms!
+      // Midair Jump / Apex Hang / Fall: lively two-leg bicycle pedal + expressive velocity-driven arms & ears!
+      modeOmegaScale = 1.05;
       const pedal = Math.sin(time * 18.5 + idPhase);
       const pedalCos = Math.cos(time * 18.5 + idPhase);
       const riseT = THREE.MathUtils.clamp((snapshot.vy / 7 + 1) * 0.5, 0, 1);
-      const airArmDrop = THREE.MathUtils.lerp(-prof.guardArmDrop * 0.55, prof.raiseArmDrop * 0.72, riseT);
-      target.lArmDrop = airArmDrop + pedal * 0.18;
-      target.rArmDrop = -airArmDrop - pedal * 0.18;
+      const airArmDrop = THREE.MathUtils.lerp(
+        -prof.guardArmDrop * 0.45,
+        prof.raiseArmDrop * 0.76,
+        riseT
+      );
+      target.lFistCurl = 0.1;
+      target.rFistCurl = 0.1;
+      target.lArmDrop = airArmDrop + pedal * 0.2;
+      target.rArmDrop = -airArmDrop - pedal * 0.2;
       target.lArmSwing = -0.36 - pedal * 0.34;
       target.rArmSwing = 0.36 - pedal * 0.34;
-      target.lElbow = -0.52;
-      target.rElbow = 0.52;
+      target.lElbow = -0.5;
+      target.rElbow = 0.5;
+      target.lWristFlex = pedalCos * 0.26;
+      target.rWristFlex = -pedalCos * 0.26;
       target.lLegSwing = (-0.34 + pedal * 0.58) * prof.legSwingScale;
       target.rLegSwing = (-0.34 - pedal * 0.58) * prof.legSwingScale;
-      target.lKnee = THREE.MathUtils.clamp(0.45 + Math.max(0, -pedalCos) * 0.58, 0.12, prof.maxKneeBend);
-      target.rKnee = THREE.MathUtils.clamp(0.45 + Math.max(0, pedalCos) * 0.58, 0.12, prof.maxKneeBend);
+      target.lKnee = THREE.MathUtils.clamp(
+        0.45 + Math.max(0, -pedalCos) * 0.58,
+        0.12,
+        prof.maxKneeBend
+      );
+      target.rKnee = THREE.MathUtils.clamp(
+        0.45 + Math.max(0, pedalCos) * 0.58,
+        0.12,
+        prof.maxKneeBend
+      );
       target.lLegSpread = 0.14;
       target.rLegSpread = -0.14;
       target.pelvisYaw = pedal * 0.16;
-      target.earFlop = THREE.MathUtils.clamp(-snapshot.vy * 0.045, -0.35, 0.38) * Math.max(0.7, prof.earBounceScale);
+      target.headYaw = THREE.MathUtils.clamp(rig.curYawRate * 0.032, -0.3, 0.3);
+      target.earFlop =
+        THREE.MathUtils.clamp(-snapshot.vy * 0.05, -0.36, 0.4) *
+        Math.max(0.7, prof.earBounceScale);
       target.tailWagY = pedal * 0.48 * prof.tailWagScale;
-      target.tailWagX = -0.18;
+      target.tailWagX = THREE.MathUtils.clamp(-snapshot.vy * 0.035, -0.24, 0.24);
     } else if (isMoving || snapshot.action === 'run') {
-      // UNMISTAKABLE BOLD 2-LEG WALK & HIGH-KNEE SPRINT!
-      const runT = THREE.MathUtils.clamp((horizSpeed - 0.5) / 7.2, 0.35, 1.12);
-      const isSprinting = horizSpeed > 6.5;
-      const legAmp = THREE.MathUtils.lerp(0.62, prof.maxSprintFemur, THREE.MathUtils.clamp(runT, 0, 1));
+      // AUTHENTIC 4-PHASE BIPEDAL GAIT (Contact -> Down/Absorption -> Passing -> Up/Push-off) + TURN LEAD & INERTIA!
+      modeOmegaScale = 1.14;
+      const runT = THREE.MathUtils.clamp((horizSpeed - 0.5) / 7.2, 0.34, 1.12);
+      const isSprinting = horizSpeed > 6.3;
       const isHuskyPrance = rig.animal === 'husky';
-      const armAmp = (isSprinting ? 0.96 : 0.74) * (isHuskyPrance ? 1.12 : 1.0);
-      const lForwardLift = Math.max(0, -strideCos) * 0.74 + Math.max(0, -waddle) * 0.56;
-      const rForwardLift = Math.max(0, strideCos) * 0.74 + Math.max(0, waddle) * 0.56;
-      const lPushFlick = Math.max(0, waddle) * Math.max(0, strideCos) * 0.34;
-      const rPushFlick = Math.max(0, -waddle) * Math.max(0, -strideCos) * 0.34;
-      const kneeScale = (0.64 + 0.42 * Math.min(1.05, runT)) * (isHuskyPrance ? 1.08 : 1.0) * prof.legSwingScale;
+      const isDinoStalk = rig.animal === 'dino';
+      const gait = evaluateFourPhaseGait(rig.walkPhase, runT, isSprinting, prof, isHuskyPrance);
 
-      target.lLegSwing = waddle * legAmp;
-      target.rLegSwing = -waddle * legAmp;
-      target.lKnee = Math.min(prof.maxKneeBend, (lForwardLift + lPushFlick) * kneeScale);
-      target.rKnee = Math.min(prof.maxKneeBend, (rForwardLift + rPushFlick) * kneeScale);
-      target.lLegSpread = Math.max(0, -waddle) * 0.08;
-      target.rLegSpread = -Math.max(0, waddle) * 0.08;
-      target.lAnkle = waddle * 0.22;
-      target.rAnkle = -waddle * 0.22;
+      target.lLegSwing = gait.lLegSwing;
+      target.rLegSwing = gait.rLegSwing;
+      target.lKnee = gait.lKnee;
+      target.rKnee = gait.rKnee;
+      target.lLegSpread = gait.lLegSpread;
+      target.rLegSpread = gait.rLegSpread;
+      target.lAnkle = gait.lAnkle;
+      target.rAnkle = gait.rAnkle;
 
-      target.pelvisYaw = waddle * 0.24 * prof.pelvisSway * Math.min(1.1, runT);
-      target.pelvisRoll = -waddle * 0.11 * prof.pelvisSway * Math.min(1.1, runT);
-      target.pelvisPitch = 0.06 * Math.min(1.1, runT);
+      target.pelvisYaw = gait.pelvisYaw;
+      target.pelvisRoll = gait.pelvisRoll;
+      target.pelvisPitch = gait.pelvisPitch + prof.stancePosturePitch * 0.25;
 
-      // Authentic OPPOSITE-PHASE counter-pumping arms (Left leg forward -> Right arm forward, Left arm back!)
-      target.lArmDrop = -prof.runArmDrop + (isHuskyPrance ? Math.abs(waddle) * 0.18 : 0);
-      target.rArmDrop = hasWeapon ? prof.runArmDrop * 0.68 : prof.runArmDrop - (isHuskyPrance ? Math.abs(waddle) * 0.18 : 0);
-      target.lArmSwing = -0.14 - waddle * armAmp;
-      target.rArmSwing = hasWeapon ? 0.58 - waddle * 0.3 : 0.14 - waddle * armAmp;
-      target.lElbow = -(0.52 + Math.max(0, waddle) * 0.46);
-      target.rElbow = hasWeapon ? 0.68 : 0.52 + Math.max(0, -waddle) * 0.46;
+      // Opposite-phase counter-pumping arms + species personality (Dino tucked T-Rex arms, Husky prance flair!)
+      const pranceBounce = isHuskyPrance ? gait.gaitLift * 1.4 : 0;
+      target.lArmDrop = -prof.runArmDrop + pranceBounce;
+      target.rArmDrop = hasWeapon ? prof.runArmDrop * 0.68 : prof.runArmDrop - pranceBounce;
+      target.lArmSwing = isDinoStalk ? gait.lArmSwing * 0.65 - 0.12 : gait.lArmSwing;
+      target.rArmSwing = hasWeapon
+        ? 0.58 + gait.rArmSwing * 0.28
+        : isDinoStalk
+        ? gait.rArmSwing * 0.65 + 0.12
+        : gait.rArmSwing;
+      target.lElbow = isDinoStalk ? gait.lElbow * 1.18 : gait.lElbow;
+      target.rElbow = hasWeapon ? 0.68 : isDinoStalk ? gait.rElbow * 1.18 : gait.rElbow;
+      target.lWristFlex = gait.lWristFlex;
+      target.rWristFlex = hasWeapon ? 0.08 : gait.rWristFlex;
+      target.lFistCurl = isSprinting ? 0.78 : 0.45;
+      target.rFistCurl = hasWeapon ? 0.95 : isSprinting ? 0.78 : 0.45;
 
-      target.spinePitch = (isSprinting ? 0.24 : 0.14) * Math.min(1.1, runT);
-      target.spineYaw = -waddle * (isSprinting ? 0.34 : 0.22);
-      target.spineRoll = waddle * 0.08;
-      target.headPitch = -(isSprinting ? 0.15 : 0.08);
-      target.earFlop = Math.sin(rig.walkPhase * 2 - 0.5) * 0.18 * Math.max(0.7, prof.earBounceScale);
-      target.collarSwingX = -(0.16 + Math.abs(waddle) * 0.22);
-      target.collarSwingZ = waddle * 0.16;
-      target.tailWagY = Math.sin(rig.walkPhase * 1.25) * 0.52 * prof.tailWagScale;
-      target.tailWagX = prof.tailBasePitch + 0.12 + Math.abs(waddle) * 0.08;
+      const speedRatio = THREE.MathUtils.clamp(horizSpeed / 8.0, 0.15, 1.15);
+      const accelPitch = THREE.MathUtils.clamp(rig.curFwdAccel * 0.01, -0.14, 0.14);
+      const turnBankRoll = THREE.MathUtils.clamp(-rig.curYawRate * speedRatio * 0.024, -0.16, 0.16);
+      // Head leads into turns ahead of the thorax!
+      const turnHeadLead = THREE.MathUtils.clamp(rig.curYawRate * speedRatio * 0.036, -0.32, 0.32);
+
+      target.spinePitch =
+        (isSprinting ? 0.23 : 0.13) * Math.min(1.1, runT) +
+        prof.stancePosturePitch * 0.65 +
+        accelPitch;
+      target.spineYaw = gait.spineYaw;
+      target.spineRoll = gait.spineRoll + turnBankRoll;
+      target.headPitch =
+        -(isSprinting ? 0.15 : 0.08) -
+        prof.stancePosturePitch * 0.35 +
+        gait.headBobPitch -
+        accelPitch * 0.45;
+      target.headYaw = turnHeadLead - gait.spineYaw * 0.28;
+      target.headRoll = turnBankRoll * 0.6;
+
+      // Braking knee absorption when decelerating hard
+      if (rig.curFwdAccel < -3.5) {
+        const brake = THREE.MathUtils.clamp((-rig.curFwdAccel - 3.5) / 14, 0, 1);
+        target.lKnee = Math.min(prof.maxKneeBend, target.lKnee + brake * 0.28);
+        target.rKnee = Math.min(prof.maxKneeBend, target.rKnee + brake * 0.28);
+      }
+
+      const earBounce = Math.sin(rig.walkPhase * 2 - 0.65) * 0.19 * Math.max(0.7, prof.earBounceScale);
+      target.lEarPitch = earBounce - (isSprinting ? 0.12 : 0.04);
+      target.rEarPitch = earBounce - (isSprinting ? 0.12 : 0.04);
+      target.jawOpen = isExhausted
+        ? 0.3 + Math.abs(Math.sin(time * 10)) * 0.12
+        : isSprinting
+        ? 0.16
+        : 0.06;
+      target.tonguePitch = isSprinting || isExhausted ? 0.24 : 0.06;
+      target.tongueWag = Math.sin(rig.walkPhase) * (isSprinting ? 0.18 : 0.06);
+      target.collarSwingX = -(0.15 + gait.gaitLift * 1.5);
+      target.collarSwingZ = -gait.pelvisYaw * 0.65;
+      target.tailWagY = -gait.pelvisYaw * 1.45 * prof.tailWagScale;
+      target.tailWagX = prof.tailBasePitch + 0.12 + gait.gaitLift * 0.55;
     } else {
-      const breathe = Math.sin(time * 3.1 + idPhase);
-      const huskyTilt = rig.animal === 'husky' ? Math.sin(time * 1.15 + idPhase) * 0.09 : 0;
-      target.lArmDrop = -prof.idleArmDrop + breathe * 0.025;
-      target.rArmDrop = hasWeapon ? prof.idleArmDrop * 0.68 : prof.idleArmDrop - breathe * 0.025;
-      target.lArmSwing = -0.14;
-      target.rArmSwing = hasWeapon ? 0.48 : 0.14;
+      // LIVING, BREATHING ORGANIC IDLE (Zero Metronome Bobbing!)
+      modeOmegaScale = 0.84;
+      const idle = evaluateOrganicIdle(time, idPhase, rig.animal, prof);
+      target.pelvisRoll = idle.pelvisRoll;
+      target.pelvisYaw = idle.pelvisYaw;
+      target.lKnee = idle.lKnee;
+      target.rKnee = idle.rKnee;
+      target.lShoulderShrug = Math.max(0, idle.breath) * 0.04;
+      target.rShoulderShrug = Math.max(0, idle.breath) * 0.04;
+      target.lArmDrop = -prof.idleArmDrop + idle.breath * 0.025 - idle.weightShift * 0.028;
+      target.rArmDrop = hasWeapon
+        ? prof.idleArmDrop * 0.68
+        : prof.idleArmDrop - idle.breath * 0.025 - idle.weightShift * 0.028;
+      target.lArmSwing = -0.14 + idle.spineYaw * 0.35;
+      target.rArmSwing = hasWeapon ? 0.48 : 0.14 + idle.spineYaw * 0.35;
       target.lElbow = -prof.idleElbow;
       target.rElbow = hasWeapon ? 0.64 : prof.idleElbow;
-      target.spinePitch = breathe * 0.024;
-      target.spineYaw = Math.sin(time * 1.5 + idPhase) * 0.06 * prof.idleSwagger;
-      target.headRoll = Math.sin(time * 1.5 + idPhase) * 0.055 + huskyTilt;
-      target.headYaw = Math.sin(time * 1.15 + idPhase) * 0.09 * prof.idleSwagger;
-      target.earFlop = Math.sin(time * 3.1 + idPhase - 0.6) * 0.07 * Math.max(0.7, prof.earBounceScale);
-      target.jawOpen = isExhausted ? 0.26 + Math.abs(Math.sin(time * 10)) * 0.12 : 0.03;
-      target.collarSwingX = -Math.max(0, breathe) * 0.05;
-      target.tailWagY = Math.sin(time * 4.9 + idPhase) * 0.3 * prof.tailWagScale;
-      target.tailWagX = prof.tailBasePitch + breathe * 0.04;
+      target.spinePitch = idle.spinePitch;
+      target.spineYaw = idle.spineYaw;
+      target.spineRoll = idle.spineRoll;
+      target.headPitch = idle.headPitch;
+      target.headYaw = idle.headYaw;
+      target.headRoll = idle.headRoll;
+      target.lEarPitch = idle.lEarPitch;
+      target.rEarPitch = idle.rEarPitch;
+      target.lEarRoll = idle.lEarRoll;
+      target.rEarRoll = idle.rEarRoll;
+      target.jawOpen = isExhausted
+        ? 0.28 + Math.abs(Math.sin(time * 10)) * 0.12
+        : 0.03 + Math.max(0, idle.breath) * 0.045;
+      target.tonguePitch = isExhausted ? 0.32 : rig.animal === 'corgi' ? 0.06 : 0;
+      target.collarSwingX = -Math.max(0, idle.breath) * 0.05;
+      target.collarSwingZ = -idle.spineRoll * 0.5;
+      target.tailWagY = idle.tailWagY;
+      target.tailWagX = idle.tailWagX;
+
+      // Braking settle crouch right after coming to a sudden stop
+      if (rig.curFwdAccel < -2.5) {
+        const brake = THREE.MathUtils.clamp((-rig.curFwdAccel - 2.5) / 14, 0, 1);
+        target.lKnee = Math.min(prof.maxKneeBend, target.lKnee + brake * 0.3);
+        target.rKnee = Math.min(prof.maxKneeBend, target.rKnee + brake * 0.3);
+        target.spinePitch -= brake * 0.12;
+      }
     }
 
     // Crisp landing knee-bend absorption crouch right after touching down
@@ -5597,9 +7229,9 @@ export class AnimalMeshFactory {
       !isKo &&
       !isFrozen
     ) {
-      const crouch = THREE.MathUtils.clamp((-rig.squash - 0.14) / 0.22, 0, 1);
-      target.lLegSwing -= crouch * 0.32;
-      target.rLegSwing -= crouch * 0.32;
+      const crouch = THREE.MathUtils.clamp((-rig.squash - 0.14) / 0.22, 0, 1) * prof.stompWeight;
+      target.lLegSwing -= crouch * 0.3;
+      target.rLegSwing -= crouch * 0.3;
       target.lKnee = Math.min(prof.maxKneeBend, target.lKnee + crouch * 0.62);
       target.rKnee = Math.min(prof.maxKneeBend, target.rKnee + crouch * 0.62);
       target.spinePitch += crouch * 0.18;
@@ -5610,10 +7242,14 @@ export class AnimalMeshFactory {
     if (stumbleVal > 0 && !isKo && !isFrozen && !isCarried) {
       const stW = THREE.MathUtils.clamp(stumbleVal / 0.3, 0.3, 1);
       const wobble = Math.sin(time * 19 + idPhase);
+      target.lFistCurl = 0.0;
+      target.rFistCurl = 0.0;
       target.lKnee = Math.min(prof.maxKneeBend, target.lKnee + stW * (0.38 + wobble * 0.22));
       target.rKnee = Math.min(prof.maxKneeBend, target.rKnee + stW * (0.38 - wobble * 0.22));
-      target.lArmDrop += stW * (0.38 + wobble * 0.22);
-      target.rArmDrop -= stW * (0.38 - wobble * 0.22);
+      target.lArmDrop += stW * (0.4 + wobble * 0.24);
+      target.rArmDrop -= stW * (0.4 - wobble * 0.24);
+      target.lWristFlex += stW * wobble * 0.35;
+      target.rWristFlex -= stW * wobble * 0.35;
       target.headPitch -= stW * 0.24;
       target.headRoll += stW * wobble * 0.26;
       target.pelvisRoll += stW * wobble * 0.16;
@@ -5630,8 +7266,10 @@ export class AnimalMeshFactory {
       snapshot.action !== 'dodge'
     ) {
       const panic = Math.sin(time * 22);
-      target.lArmDrop = prof.raiseArmDrop * 0.92 + panic * 0.08;
-      target.rArmDrop = -prof.raiseArmDrop * 0.92 - panic * 0.08;
+      target.lShoulderShrug = 0.22;
+      target.rShoulderShrug = 0.22;
+      target.lArmDrop = prof.raiseArmDrop * 0.94 + panic * 0.08;
+      target.rArmDrop = -prof.raiseArmDrop * 0.94 - panic * 0.08;
       target.lArmSwing = -0.35;
       target.rArmSwing = 0.35;
       target.lElbow = -0.25;
@@ -5647,70 +7285,338 @@ export class AnimalMeshFactory {
     }
 
     if (isShocked) {
+      modeOmegaScale = 1.45;
+      isSnappyStrike = true;
       const jitter = Math.sin(time * 62);
-      target.lArmDrop = -0.15 + jitter * 0.26;
-      target.rArmDrop = 0.15 - jitter * 0.26;
-      target.headRoll += jitter * 0.22;
-      target.jawOpen = 0.36;
-      target.tailWagY = jitter * 0.55 * prof.tailWagScale;
+      target.lFistCurl = -0.2;
+      target.rFistCurl = -0.2;
+      target.lArmDrop = -0.15 + jitter * 0.28;
+      target.rArmDrop = 0.15 - jitter * 0.28;
+      target.headRoll += jitter * 0.24;
+      target.jawOpen = 0.38;
+      target.tailWagY = jitter * 0.58 * prof.tailWagScale;
     }
 
-    const skelBlend =
+    const isCombatStrike =
+      isSnappyStrike ||
       snapshot.action === 'punch' ||
       snapshot.action === 'dropkick' ||
       snapshot.action === 'headbutt' ||
       snapshot.action === 'dodge' ||
-      isShocked
-        ? 26
-        : 16;
-    this.blendCustomSkeletonState(rig.customSkelState, target, skelBlend, dt);
+      isShocked;
+    this.stepCustomSkeletonSprings(rig, target, modeOmegaScale, isCombatStrike, dt);
     this.applyCustomSkeletonPose(rig);
     const useLeftHand = snapshot.action === 'punch' && snapshot.punchHand === 'left' && !hasWeapon;
     this.syncCustomBoneAttachments(rig, useLeftHand);
   }
 
-  private blendCustomSkeletonState(
-    cur: CustomSkeletalPoseState,
+  /**
+   * Per-chain 2nd-order damped spring dynamics & hierarchical overlapping action engine:
+   * - Proximal-to-distal natural frequency cascade (Pelvis -> Lumbar Spine -> Mid/Thorax Spine -> Shoulders/Arms -> Wrists)
+   * - Independent asymmetric ear springs + 4-bone ear-tip whip coupled to vertical & angular head inertia
+   * - Underdamped metallic collar charm pendulum & 2-segment traveling S-wave tail physics
+   */
+  private stepCustomSkeletonSprings(
+    rig: AnimalRig,
     target: CustomSkeletalPoseState,
-    speed: number,
+    modeOmegaScale: number,
+    isSnappyStrike: boolean,
     dt: number
   ): void {
-    cur.pelvisPitch = dampVal(cur.pelvisPitch, target.pelvisPitch, speed, dt);
-    cur.pelvisYaw = dampVal(cur.pelvisYaw, target.pelvisYaw, speed, dt);
-    cur.pelvisRoll = dampVal(cur.pelvisRoll, target.pelvisRoll, speed, dt);
-    cur.lArmDrop = dampVal(cur.lArmDrop, target.lArmDrop, speed, dt);
-    cur.rArmDrop = dampVal(cur.rArmDrop, target.rArmDrop, speed, dt);
-    cur.lArmSwing = dampVal(cur.lArmSwing, target.lArmSwing, speed, dt);
-    cur.rArmSwing = dampVal(cur.rArmSwing, target.rArmSwing, speed, dt);
-    cur.lArmSpread = dampVal(cur.lArmSpread, target.lArmSpread, speed, dt);
-    cur.rArmSpread = dampVal(cur.rArmSpread, target.rArmSpread, speed, dt);
-    cur.lElbow = dampVal(cur.lElbow, target.lElbow, speed, dt);
-    cur.rElbow = dampVal(cur.rElbow, target.rElbow, speed, dt);
-    cur.lLegSwing = dampVal(cur.lLegSwing, target.lLegSwing, speed, dt);
-    cur.rLegSwing = dampVal(cur.rLegSwing, target.rLegSwing, speed, dt);
-    cur.lLegSpread = dampVal(cur.lLegSpread, target.lLegSpread, speed, dt);
-    cur.rLegSpread = dampVal(cur.rLegSpread, target.rLegSpread, speed, dt);
-    cur.lLegYaw = dampVal(cur.lLegYaw, target.lLegYaw, speed, dt);
-    cur.rLegYaw = dampVal(cur.rLegYaw, target.rLegYaw, speed, dt);
-    cur.lKnee = dampVal(cur.lKnee, target.lKnee, speed, dt);
-    cur.rKnee = dampVal(cur.rKnee, target.rKnee, speed, dt);
-    cur.lAnkle = dampVal(cur.lAnkle, target.lAnkle, speed, dt);
-    cur.rAnkle = dampVal(cur.rAnkle, target.rAnkle, speed, dt);
-    cur.spinePitch = dampVal(cur.spinePitch, target.spinePitch, speed, dt);
-    cur.spineYaw = dampVal(cur.spineYaw, target.spineYaw, speed, dt);
-    cur.spineRoll = dampVal(cur.spineRoll, target.spineRoll, speed, dt);
-    cur.headPitch = dampVal(cur.headPitch, target.headPitch, speed, dt);
-    cur.headYaw = dampVal(cur.headYaw, target.headYaw, speed, dt);
-    cur.headRoll = dampVal(cur.headRoll, target.headRoll, speed, dt);
-    cur.earFlop = dampVal(cur.earFlop, target.earFlop, speed, dt);
-    cur.jawOpen = dampVal(cur.jawOpen, target.jawOpen, speed, dt);
-    cur.collarSwingX = dampVal(cur.collarSwingX, target.collarSwingX, speed, dt);
-    cur.collarSwingZ = dampVal(cur.collarSwingZ, target.collarSwingZ, speed, dt);
-    cur.tailWagY = dampVal(cur.tailWagY, target.tailWagY, speed, dt);
-    cur.tailWagX = dampVal(cur.tailWagX, target.tailWagX, speed, dt);
-    cur.weaponRotX = dampVal(cur.weaponRotX, target.weaponRotX, speed, dt);
-    cur.weaponRotY = dampVal(cur.weaponRotY, target.weaponRotY, speed, dt);
-    cur.weaponRotZ = dampVal(cur.weaponRotZ, target.weaponRotZ, speed, dt);
+    const cur = rig.customSkelState;
+    const vel = rig.customSkelVel;
+    const prof = SPECIES_SKEL_PROFILE[rig.animal] ?? SPECIES_SKEL_PROFILE.corgi;
+    const baseOmega = (isSnappyStrike ? 46 : 33) * prof.springOmegaScale * modeOmegaScale;
+
+    // 1. Pelvis (leads the kinetic chain)
+    const pelOmega = baseOmega * 1.1;
+    const pelZeta = isSnappyStrike ? 0.72 : 0.82;
+    stepSpring1D(cur.pelvisPitch, vel.pelvisPitch, target.pelvisPitch, pelOmega, pelZeta, dt);
+    cur.pelvisPitch = SCRATCH_SPRING_VAL;
+    vel.pelvisPitch = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.pelvisYaw, vel.pelvisYaw, target.pelvisYaw, pelOmega, pelZeta, dt);
+    cur.pelvisYaw = SCRATCH_SPRING_VAL;
+    vel.pelvisYaw = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.pelvisRoll, vel.pelvisRoll, target.pelvisRoll, pelOmega, pelZeta, dt);
+    cur.pelvisRoll = SCRATCH_SPRING_VAL;
+    vel.pelvisRoll = SCRATCH_SPRING_VEL;
+
+    // 2. Legs, Knees & Ankles (high fidelity so foot contacts & shin snaps stay razor-crisp!)
+    const legOmega = baseOmega * 1.16;
+    const legZeta = isSnappyStrike ? 0.7 : 0.84;
+    stepSpring1D(cur.lLegSwing, vel.lLegSwing, target.lLegSwing, legOmega, legZeta, dt);
+    cur.lLegSwing = SCRATCH_SPRING_VAL;
+    vel.lLegSwing = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.rLegSwing, vel.rLegSwing, target.rLegSwing, legOmega, legZeta, dt);
+    cur.rLegSwing = SCRATCH_SPRING_VAL;
+    vel.rLegSwing = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.lLegSpread, vel.lLegSpread, target.lLegSpread, legOmega, legZeta, dt);
+    cur.lLegSpread = SCRATCH_SPRING_VAL;
+    vel.lLegSpread = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.rLegSpread, vel.rLegSpread, target.rLegSpread, legOmega, legZeta, dt);
+    cur.rLegSpread = SCRATCH_SPRING_VAL;
+    vel.rLegSpread = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.lLegYaw, vel.lLegYaw, target.lLegYaw, legOmega, legZeta, dt);
+    cur.lLegYaw = SCRATCH_SPRING_VAL;
+    vel.lLegYaw = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.rLegYaw, vel.rLegYaw, target.rLegYaw, legOmega, legZeta, dt);
+    cur.rLegYaw = SCRATCH_SPRING_VAL;
+    vel.rLegYaw = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.lKnee, vel.lKnee, target.lKnee, legOmega * 1.04, legZeta, dt);
+    cur.lKnee = SCRATCH_SPRING_VAL;
+    vel.lKnee = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.rKnee, vel.rKnee, target.rKnee, legOmega * 1.04, legZeta, dt);
+    cur.rKnee = SCRATCH_SPRING_VAL;
+    vel.rKnee = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.lAnkle, vel.lAnkle, target.lAnkle, legOmega * 1.06, legZeta, dt);
+    cur.lAnkle = SCRATCH_SPRING_VAL;
+    vel.lAnkle = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.rAnkle, vel.rAnkle, target.rAnkle, legOmega * 1.06, legZeta, dt);
+    cur.rAnkle = SCRATCH_SPRING_VAL;
+    vel.rAnkle = SCRATCH_SPRING_VEL;
+
+    // 3. Cascaded Spine (lower spine_a leads -> mid/upper thorax lags slightly for organic S-curve overlap!)
+    const spLowOmega = baseOmega * 0.96;
+    const spLowZeta = isSnappyStrike ? 0.72 : 0.78;
+    stepSpring1D(cur.spinePitch, vel.spinePitch, target.spinePitch, spLowOmega, spLowZeta, dt);
+    cur.spinePitch = SCRATCH_SPRING_VAL;
+    vel.spinePitch = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.spineYaw, vel.spineYaw, target.spineYaw, spLowOmega, spLowZeta, dt);
+    cur.spineYaw = SCRATCH_SPRING_VAL;
+    vel.spineYaw = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.spineRoll, vel.spineRoll, target.spineRoll, spLowOmega, spLowZeta, dt);
+    cur.spineRoll = SCRATCH_SPRING_VAL;
+    vel.spineRoll = SCRATCH_SPRING_VEL;
+
+    const spTopOmega = baseOmega * 0.78;
+    const spTopZeta = isSnappyStrike ? 0.68 : 0.74;
+    stepSpring1D(cur.spineMidPitch, vel.spineMidPitch, target.spinePitch, spTopOmega, spTopZeta, dt);
+    cur.spineMidPitch = SCRATCH_SPRING_VAL;
+    vel.spineMidPitch = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.spineMidYaw, vel.spineMidYaw, target.spineYaw, spTopOmega, spTopZeta, dt);
+    cur.spineMidYaw = SCRATCH_SPRING_VAL;
+    vel.spineMidYaw = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.spineMidRoll, vel.spineMidRoll, target.spineRoll, spTopOmega, spTopZeta, dt);
+    cur.spineMidRoll = SCRATCH_SPRING_VAL;
+    vel.spineMidRoll = SCRATCH_SPRING_VEL;
+
+    // 4. Clavicles, Upper Arms & Forearms (explosive whip + subtle impact overshoot on punches, loose swing in gait)
+    const armOmega = isSnappyStrike ? baseOmega * 1.14 : baseOmega * 0.88;
+    const armZeta = isSnappyStrike ? 0.65 : 0.72;
+    stepSpring1D(cur.lShoulderShrug, vel.lShoulderShrug, target.lShoulderShrug, armOmega, 0.76, dt);
+    cur.lShoulderShrug = SCRATCH_SPRING_VAL;
+    vel.lShoulderShrug = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.rShoulderShrug, vel.rShoulderShrug, target.rShoulderShrug, armOmega, 0.76, dt);
+    cur.rShoulderShrug = SCRATCH_SPRING_VAL;
+    vel.rShoulderShrug = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.lShoulderProtract, vel.lShoulderProtract, target.lShoulderProtract, armOmega, armZeta, dt);
+    cur.lShoulderProtract = SCRATCH_SPRING_VAL;
+    vel.lShoulderProtract = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.rShoulderProtract, vel.rShoulderProtract, target.rShoulderProtract, armOmega, armZeta, dt);
+    cur.rShoulderProtract = SCRATCH_SPRING_VAL;
+    vel.rShoulderProtract = SCRATCH_SPRING_VEL;
+
+    stepSpring1D(cur.lArmDrop, vel.lArmDrop, target.lArmDrop, armOmega, armZeta, dt);
+    cur.lArmDrop = SCRATCH_SPRING_VAL;
+    vel.lArmDrop = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.rArmDrop, vel.rArmDrop, target.rArmDrop, armOmega, armZeta, dt);
+    cur.rArmDrop = SCRATCH_SPRING_VAL;
+    vel.rArmDrop = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.lArmSwing, vel.lArmSwing, target.lArmSwing, armOmega, armZeta, dt);
+    cur.lArmSwing = SCRATCH_SPRING_VAL;
+    vel.lArmSwing = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.rArmSwing, vel.rArmSwing, target.rArmSwing, armOmega, armZeta, dt);
+    cur.rArmSwing = SCRATCH_SPRING_VAL;
+    vel.rArmSwing = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.lArmSpread, vel.lArmSpread, target.lArmSpread, armOmega, armZeta, dt);
+    cur.lArmSpread = SCRATCH_SPRING_VAL;
+    vel.lArmSpread = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.rArmSpread, vel.rArmSpread, target.rArmSpread, armOmega, armZeta, dt);
+    cur.rArmSpread = SCRATCH_SPRING_VAL;
+    vel.rArmSpread = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.lElbow, vel.lElbow, target.lElbow, armOmega * 1.05, armZeta, dt);
+    cur.lElbow = SCRATCH_SPRING_VAL;
+    vel.lElbow = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.rElbow, vel.rElbow, target.rElbow, armOmega * 1.05, armZeta, dt);
+    cur.rElbow = SCRATCH_SPRING_VAL;
+    vel.rElbow = SCRATCH_SPRING_VEL;
+
+    // 5. Wrists & Fist Curls (trailing forearm velocity for natural paw drag & whip!)
+    const wristOmega = 24 * prof.springOmegaScale;
+    const lWristTarget = target.lWristFlex - THREE.MathUtils.clamp(vel.lArmSwing * 0.014, -0.25, 0.25);
+    const rWristTarget = target.rWristFlex - THREE.MathUtils.clamp(vel.rArmSwing * 0.014, -0.25, 0.25);
+    stepSpring1D(cur.lWristFlex, vel.lWristFlex, lWristTarget, wristOmega, 0.56, dt);
+    cur.lWristFlex = SCRATCH_SPRING_VAL;
+    vel.lWristFlex = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.rWristFlex, vel.rWristFlex, rWristTarget, wristOmega, 0.56, dt);
+    cur.rWristFlex = SCRATCH_SPRING_VAL;
+    vel.rWristFlex = SCRATCH_SPRING_VEL;
+    stepSpring1D(
+      cur.lWristDrop,
+      vel.lWristDrop,
+      target.lWristDrop - THREE.MathUtils.clamp(vel.lArmDrop * 0.012, -0.22, 0.22),
+      wristOmega,
+      0.58,
+      dt
+    );
+    cur.lWristDrop = SCRATCH_SPRING_VAL;
+    vel.lWristDrop = SCRATCH_SPRING_VEL;
+    stepSpring1D(
+      cur.rWristDrop,
+      vel.rWristDrop,
+      target.rWristDrop - THREE.MathUtils.clamp(vel.rArmDrop * 0.012, -0.22, 0.22),
+      wristOmega,
+      0.58,
+      dt
+    );
+    cur.rWristDrop = SCRATCH_SPRING_VAL;
+    vel.rWristDrop = SCRATCH_SPRING_VEL;
+
+    stepSpring1D(cur.lFistCurl, vel.lFistCurl, target.lFistCurl, 34, 0.85, dt);
+    cur.lFistCurl = SCRATCH_SPRING_VAL;
+    vel.lFistCurl = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.rFistCurl, vel.rFistCurl, target.rFistCurl, 34, 0.85, dt);
+    cur.rFistCurl = SCRATCH_SPRING_VAL;
+    vel.rFistCurl = SCRATCH_SPRING_VEL;
+
+    // 6. Head, Jaw & Bouncy Panting Tongue
+    const headOmega = baseOmega * 0.86;
+    stepSpring1D(cur.headPitch, vel.headPitch, target.headPitch, headOmega, 0.74, dt);
+    cur.headPitch = SCRATCH_SPRING_VAL;
+    vel.headPitch = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.headYaw, vel.headYaw, target.headYaw, headOmega, 0.76, dt);
+    cur.headYaw = SCRATCH_SPRING_VAL;
+    vel.headYaw = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.headRoll, vel.headRoll, target.headRoll, headOmega, 0.72, dt);
+    cur.headRoll = SCRATCH_SPRING_VAL;
+    vel.headRoll = SCRATCH_SPRING_VEL;
+
+    stepSpring1D(cur.jawOpen, vel.jawOpen, target.jawOpen, 32, 0.68, dt);
+    cur.jawOpen = SCRATCH_SPRING_VAL;
+    vel.jawOpen = SCRATCH_SPRING_VEL;
+
+    const tongueInertia = THREE.MathUtils.clamp(-rig.bodyVelY * 0.14 - rig.squashVel * 0.06, -0.22, 0.24);
+    stepSpring1D(cur.tonguePitch, vel.tonguePitch, target.tonguePitch + tongueInertia, 20, 0.38, dt);
+    cur.tonguePitch = SCRATCH_SPRING_VAL;
+    vel.tonguePitch = SCRATCH_SPRING_VEL;
+    stepSpring1D(
+      cur.tongueWag,
+      vel.tongueWag,
+      target.tongueWag - THREE.MathUtils.clamp(vel.headYaw * 0.04, -0.2, 0.2),
+      19,
+      0.4,
+      dt
+    );
+    cur.tongueWag = SCRATCH_SPRING_VAL;
+    vel.tongueWag = SCRATCH_SPRING_VEL;
+
+    // 7. Asymmetric Left/Right Ears + 4-Bone Ear-Tip Whip (inertial bounce from vertical velocity, head pitch & turn rate!)
+    const earInertiaPitch =
+      THREE.MathUtils.clamp(
+        -rig.squashVel * 0.075 - rig.bodyVelY * 0.11 - vel.headPitch * 0.025,
+        -0.34,
+        0.34
+      ) * Math.max(0.5, prof.earBounceScale * 0.75);
+    const earTurnAsym = THREE.MathUtils.clamp(rig.curYawRate * 0.022, -0.16, 0.16);
+    const lEarTarget = target.earFlop + target.lEarPitch + earInertiaPitch + earTurnAsym;
+    const rEarTarget = target.earFlop + target.rEarPitch + earInertiaPitch - earTurnAsym;
+
+    stepSpring1D(cur.earFlop, vel.earFlop, target.earFlop + earInertiaPitch, prof.earOmega, prof.earZeta, dt);
+    cur.earFlop = SCRATCH_SPRING_VAL;
+    vel.earFlop = SCRATCH_SPRING_VEL;
+
+    stepSpring1D(cur.lEarPitch, vel.lEarPitch, lEarTarget, prof.earOmega, prof.earZeta, dt);
+    cur.lEarPitch = SCRATCH_SPRING_VAL;
+    vel.lEarPitch = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.rEarPitch, vel.rEarPitch, rEarTarget, prof.earOmega, prof.earZeta, dt);
+    cur.rEarPitch = SCRATCH_SPRING_VAL;
+    vel.rEarPitch = SCRATCH_SPRING_VEL;
+
+    const lEarRollTarget =
+      target.lEarRoll + cur.lEarPitch * 0.28 + THREE.MathUtils.clamp(-vel.headRoll * 0.025, -0.2, 0.2);
+    const rEarRollTarget =
+      target.rEarRoll - cur.rEarPitch * 0.28 + THREE.MathUtils.clamp(-vel.headRoll * 0.025, -0.2, 0.2);
+    stepSpring1D(cur.lEarRoll, vel.lEarRoll, lEarRollTarget, prof.earOmega * 0.92, prof.earZeta, dt);
+    cur.lEarRoll = SCRATCH_SPRING_VAL;
+    vel.lEarRoll = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.rEarRoll, vel.rEarRoll, rEarRollTarget, prof.earOmega * 0.92, prof.earZeta, dt);
+    cur.rEarRoll = SCRATCH_SPRING_VAL;
+    vel.rEarRoll = SCRATCH_SPRING_VEL;
+
+    // Distal ear-tip segments lag behind ear base creating a traveling plush wave
+    const tipOmega = prof.earOmega * 0.72;
+    const tipZeta = Math.max(0.32, prof.earZeta * 0.82);
+    stepSpring1D(
+      cur.lEarTipPitch,
+      vel.lEarTipPitch,
+      cur.lEarPitch * 1.12 - THREE.MathUtils.clamp(vel.lEarPitch * 0.022, -0.28, 0.28),
+      tipOmega,
+      tipZeta,
+      dt
+    );
+    cur.lEarTipPitch = SCRATCH_SPRING_VAL;
+    vel.lEarTipPitch = SCRATCH_SPRING_VEL;
+    stepSpring1D(
+      cur.rEarTipPitch,
+      vel.rEarTipPitch,
+      cur.rEarPitch * 1.12 - THREE.MathUtils.clamp(vel.rEarPitch * 0.022, -0.28, 0.28),
+      tipOmega,
+      tipZeta,
+      dt
+    );
+    cur.rEarTipPitch = SCRATCH_SPRING_VAL;
+    vel.rEarTipPitch = SCRATCH_SPRING_VEL;
+
+    // 8. Underdamped Metallic Collar Medallion Pendulum
+    const collarTargetX =
+      target.collarSwingX +
+      THREE.MathUtils.clamp(-vel.spineMidPitch * 0.032 - rig.bodyVelY * 0.14, -0.36, 0.25);
+    const collarTargetZ =
+      target.collarSwingZ +
+      THREE.MathUtils.clamp(vel.spineMidRoll * 0.036 + rig.curYawRate * 0.026, -0.35, 0.35);
+    stepSpring1D(cur.collarSwingX, vel.collarSwingX, collarTargetX, 21, 0.36, dt);
+    cur.collarSwingX = SCRATCH_SPRING_VAL;
+    vel.collarSwingX = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.collarSwingZ, vel.collarSwingZ, collarTargetZ, 21, 0.36, dt);
+    cur.collarSwingZ = SCRATCH_SPRING_VAL;
+    vel.collarSwingZ = SCRATCH_SPRING_VEL;
+
+    // 9. 2-Segment Traveling S-Wave Tail (rig_tail_01 base -> rig_tail_02 trailing whip + centrifugal turn drag!)
+    const turnTailDrag = THREE.MathUtils.clamp(rig.curYawRate * 0.048 * prof.tailWagScale, -0.45, 0.45);
+    const tailBaseTargetY = target.tailWagY + turnTailDrag;
+    const tailBaseTargetX =
+      target.tailWagX + THREE.MathUtils.clamp(-rig.bodyVelY * 0.12, -0.22, 0.22);
+    stepSpring1D(cur.tailWagY, vel.tailWagY, tailBaseTargetY, prof.tailOmega, prof.tailZeta, dt);
+    cur.tailWagY = SCRATCH_SPRING_VAL;
+    vel.tailWagY = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.tailWagX, vel.tailWagX, tailBaseTargetX, prof.tailOmega, prof.tailZeta + 0.08, dt);
+    cur.tailWagX = SCRATCH_SPRING_VAL;
+    vel.tailWagX = SCRATCH_SPRING_VEL;
+
+    const tailTipOmega = prof.tailOmega * 0.68;
+    const tailTipZeta = Math.max(0.34, prof.tailZeta * 0.84);
+    const tailTipTargetY =
+      cur.tailWagY * 1.16 - THREE.MathUtils.clamp(vel.tailWagY * 0.034, -0.48, 0.48);
+    const tailTipTargetX =
+      cur.tailWagX * 1.05 - THREE.MathUtils.clamp(vel.tailWagX * 0.026, -0.28, 0.28);
+    stepSpring1D(cur.tailTipWagY, vel.tailTipWagY, tailTipTargetY, tailTipOmega, tailTipZeta, dt);
+    cur.tailTipWagY = SCRATCH_SPRING_VAL;
+    vel.tailTipWagY = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.tailTipWagX, vel.tailTipWagX, tailTipTargetX, tailTipOmega, tailTipZeta + 0.06, dt);
+    cur.tailTipWagX = SCRATCH_SPRING_VAL;
+    vel.tailTipWagX = SCRATCH_SPRING_VEL;
+
+    // 10. Weapon orientation
+    const wepOmega = baseOmega * 1.15;
+    stepSpring1D(cur.weaponRotX, vel.weaponRotX, target.weaponRotX, wepOmega, 0.72, dt);
+    cur.weaponRotX = SCRATCH_SPRING_VAL;
+    vel.weaponRotX = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.weaponRotY, vel.weaponRotY, target.weaponRotY, wepOmega, 0.72, dt);
+    cur.weaponRotY = SCRATCH_SPRING_VAL;
+    vel.weaponRotY = SCRATCH_SPRING_VEL;
+    stepSpring1D(cur.weaponRotZ, vel.weaponRotZ, target.weaponRotZ, wepOmega, 0.72, dt);
+    cur.weaponRotZ = SCRATCH_SPRING_VAL;
+    vel.weaponRotZ = SCRATCH_SPRING_VEL;
   }
 
   private applyCustomSkeletonPose(rig: AnimalRig): void {
@@ -5725,19 +7631,127 @@ export class AnimalMeshFactory {
       THREE.MathUtils.clamp(s.pelvisYaw, -0.45, 0.45),
       THREE.MathUtils.clamp(s.pelvisRoll, -0.25, 0.25)
     );
-    setBoneCharEuler(bones.get('rig_spine_a'), s.spinePitch * 0.42, s.spineYaw * 0.4, s.spineRoll * 0.42);
-    setBoneCharEuler(bones.get('rig_thorax'), s.spinePitch * 0.58, s.spineYaw * 0.6, s.spineRoll * 0.58);
+
+    // Distribute S-curve lagged spine across rig_spine_a -> rig_spine_b (when present on Corgi!) -> rig_thorax
+    const spineB = bones.get('rig_spine_b');
+    if (spineB) {
+      setBoneCharEuler(
+        bones.get('rig_spine_a'),
+        s.spinePitch * 0.32,
+        s.spineYaw * 0.3,
+        s.spineRoll * 0.32
+      );
+      setBoneCharEuler(
+        spineB,
+        (s.spinePitch * 0.4 + s.spineMidPitch * 0.6) * 0.33,
+        (s.spineYaw * 0.4 + s.spineMidYaw * 0.6) * 0.34,
+        (s.spineRoll * 0.4 + s.spineMidRoll * 0.6) * 0.33
+      );
+      setBoneCharEuler(
+        bones.get('rig_thorax'),
+        s.spineMidPitch * 0.35,
+        s.spineMidYaw * 0.36,
+        s.spineMidRoll * 0.35
+      );
+    } else {
+      setBoneCharEuler(
+        bones.get('rig_spine_a'),
+        s.spinePitch * 0.44,
+        s.spineYaw * 0.42,
+        s.spineRoll * 0.44
+      );
+      setBoneCharEuler(
+        bones.get('rig_thorax'),
+        s.spineMidPitch * 0.56,
+        s.spineMidYaw * 0.58,
+        s.spineMidRoll * 0.56
+      );
+    }
+
     // Rotate rig_cervical_a (parent of cranium, snout, eyes, ears, jaw & tongue) so upper & lower jaws stay 100% locked
-    setBoneCharEuler(bones.get('rig_cervical_a') ?? bones.get('rig_cranium'), s.headPitch, s.headYaw, s.headRoll);
-    setBoneCharEuler(bones.get('rig_pinna_l_01'), s.earFlop, 0, s.earFlop * 0.3);
-    setBoneCharEuler(bones.get('rig_pinna_l_02'), s.earFlop * 0.55, 0, 0);
-    setBoneCharEuler(bones.get('rig_pinna_r_01'), s.earFlop, 0, -s.earFlop * 0.3);
-    setBoneCharEuler(bones.get('rig_pinna_r_02'), s.earFlop * 0.55, 0, 0);
-    setBoneCharEuler(bones.get('rig_jaw_01'), s.jawOpen, 0, 0);
-    setBoneCharEuler(bones.get('rig_humerus_l'), s.lArmSpread, s.lArmSwing, s.lArmDrop);
+    setBoneCharEuler(
+      bones.get('rig_cervical_a') ?? bones.get('rig_cranium'),
+      THREE.MathUtils.clamp(s.headPitch, -0.75, 0.78),
+      THREE.MathUtils.clamp(s.headYaw, -0.68, 0.68),
+      THREE.MathUtils.clamp(s.headRoll, -0.48, 0.48)
+    );
+
+    // Asymmetric left/right ear base + 4-bone distal tip whip (Corgi 01..04, Golden/Husky/Otter 01)
+    const lEarP = THREE.MathUtils.clamp(s.lEarPitch, -0.58, 0.58);
+    const rEarP = THREE.MathUtils.clamp(s.rEarPitch, -0.58, 0.58);
+    const lEarR = THREE.MathUtils.clamp(s.lEarRoll, -0.42, 0.42);
+    const rEarR = THREE.MathUtils.clamp(s.rEarRoll, -0.42, 0.42);
+    const lTipP = THREE.MathUtils.clamp(s.lEarTipPitch, -0.65, 0.65);
+    const rTipP = THREE.MathUtils.clamp(s.rEarTipPitch, -0.65, 0.65);
+    setBoneCharEuler(bones.get('rig_pinna_l_01'), lEarP, 0, lEarR);
+    setBoneCharEuler(bones.get('rig_pinna_l_02'), lTipP * 0.42, 0, lEarR * 0.25);
+    setBoneCharEuler(bones.get('rig_pinna_l_03'), lTipP * 0.34, 0, 0);
+    setBoneCharEuler(bones.get('rig_pinna_l_04'), lTipP * 0.26, 0, 0);
+    setBoneCharEuler(bones.get('rig_pinna_r_01'), rEarP, 0, rEarR);
+    setBoneCharEuler(bones.get('rig_pinna_r_02'), rTipP * 0.42, 0, rEarR * 0.25);
+    setBoneCharEuler(bones.get('rig_pinna_r_03'), rTipP * 0.34, 0, 0);
+    setBoneCharEuler(bones.get('rig_pinna_r_04'), rTipP * 0.26, 0, 0);
+
+    // Jaw & lively panting/lolling tongue (Corgi)
+    setBoneCharEuler(bones.get('rig_jaw_01'), THREE.MathUtils.clamp(s.jawOpen, 0, 0.58), 0, 0);
+    const tPitch = THREE.MathUtils.clamp(s.tonguePitch, -0.15, 0.48) * Math.min(1, s.jawOpen * 3.5);
+    const tWag = THREE.MathUtils.clamp(s.tongueWag, -0.4, 0.4) * Math.min(1, s.jawOpen * 3.5);
+    setBoneCharEuler(bones.get('rig_lingual_02'), tPitch * 0.55, tWag * 0.5, 0);
+    setBoneCharEuler(bones.get('rig_lingual_03'), tPitch * 0.45, tWag * 0.5, 0);
+
+    // Clavicles (shoulder shrug & punch protraction on Corgi; subtle humerus carry-over on auto-rigged species)
+    const hasClavicle = bones.has('rig_clavicle_l');
+    if (hasClavicle) {
+      setBoneCharEuler(
+        bones.get('rig_clavicle_l'),
+        0,
+        THREE.MathUtils.clamp(-s.lShoulderProtract, -0.34, 0.26),
+        THREE.MathUtils.clamp(s.lShoulderShrug, -0.18, 0.32)
+      );
+      setBoneCharEuler(
+        bones.get('rig_clavicle_r'),
+        0,
+        THREE.MathUtils.clamp(s.rShoulderProtract, -0.26, 0.34),
+        THREE.MathUtils.clamp(-s.rShoulderShrug, -0.32, 0.18)
+      );
+    }
+
+    const clavCarryL = hasClavicle ? 0 : s.lShoulderShrug * 0.35;
+    const clavCarryR = hasClavicle ? 0 : -s.rShoulderShrug * 0.35;
+    setBoneCharEuler(bones.get('rig_humerus_l'), s.lArmSpread, s.lArmSwing, s.lArmDrop + clavCarryL);
     setBoneCharEuler(bones.get('rig_radius_l'), 0, s.lElbow * prof.elbowScale, 0);
-    setBoneCharEuler(bones.get('rig_humerus_r'), s.rArmSpread, s.rArmSwing, s.rArmDrop);
+    setBoneCharEuler(
+      bones.get('rig_carpus_l'),
+      0,
+      THREE.MathUtils.clamp(s.lWristFlex, -0.52, 0.52),
+      THREE.MathUtils.clamp(s.lWristDrop, -0.45, 0.45)
+    );
+
+    setBoneCharEuler(bones.get('rig_humerus_r'), s.rArmSpread, s.rArmSwing, s.rArmDrop + clavCarryR);
     setBoneCharEuler(bones.get('rig_radius_r'), 0, s.rElbow * prof.elbowScale, 0);
+    setBoneCharEuler(
+      bones.get('rig_carpus_r'),
+      0,
+      THREE.MathUtils.clamp(s.rWristFlex, -0.52, 0.52),
+      THREE.MathUtils.clamp(s.rWristDrop, -0.45, 0.45)
+    );
+
+    // Expressive finger/thumb fist-clench vs open-paw splay (Corgi 62-bone rig)
+    if (bones.has('rig_digit_l_01')) {
+      const lc = THREE.MathUtils.clamp(s.lFistCurl, -0.25, 1.05);
+      const rc = THREE.MathUtils.clamp(s.rFistCurl, -0.25, 1.05);
+      setBoneCharEuler(bones.get('rig_digit_l_01'), 0, -lc * 0.25, -lc * 0.46);
+      setBoneCharEuler(bones.get('rig_digit_l_02'), 0, -lc * 0.2, -lc * 0.52);
+      setBoneCharEuler(bones.get('rig_digit_l_03'), 0, -lc * 0.15, -lc * 0.42);
+      setBoneCharEuler(bones.get('rig_pollex_l_01'), 0, -lc * 0.36, -lc * 0.32);
+      setBoneCharEuler(bones.get('rig_pollex_l_02'), 0, -lc * 0.3, -lc * 0.28);
+
+      setBoneCharEuler(bones.get('rig_digit_r_01'), 0, rc * 0.25, rc * 0.46);
+      setBoneCharEuler(bones.get('rig_digit_r_02'), 0, rc * 0.2, rc * 0.52);
+      setBoneCharEuler(bones.get('rig_digit_r_03'), 0, rc * 0.15, rc * 0.42);
+      setBoneCharEuler(bones.get('rig_pollex_r_01'), 0, rc * 0.36, rc * 0.32);
+      setBoneCharEuler(bones.get('rig_pollex_r_02'), 0, rc * 0.3, rc * 0.28);
+    }
 
     const maxKickLim = prof.maxKickFemur + 0.04;
     const maxKneeLim = prof.maxKneeBend + 0.06;
@@ -5777,10 +7791,25 @@ export class AnimalMeshFactory {
       0,
       0
     );
-    setBoneCharEuler(bones.get('rig_neckband_02'), s.collarSwingX, 0, s.collarSwingZ);
-    // Articulated 2-segment tail wag across croc, otter, dino, golden, husky (no-op if species lacks tail bones)
-    setBoneCharEuler(bones.get('rig_tail_01'), s.tailWagX * 0.55, s.tailWagY * 0.58, 0);
-    setBoneCharEuler(bones.get('rig_tail_02'), s.tailWagX * 0.45, s.tailWagY * 0.85, 0);
+    setBoneCharEuler(
+      bones.get('rig_neckband_02'),
+      THREE.MathUtils.clamp(s.collarSwingX, -0.55, 0.45),
+      0,
+      THREE.MathUtils.clamp(s.collarSwingZ, -0.5, 0.5)
+    );
+    // True 2-segment traveling S-wave tail across croc, otter, dino, golden, husky (no-op if species lacks tail bones)
+    setBoneCharEuler(
+      bones.get('rig_tail_01'),
+      THREE.MathUtils.clamp(s.tailWagX * 0.56, -0.45, 0.52),
+      THREE.MathUtils.clamp(s.tailWagY * 0.56, -0.78, 0.78),
+      0
+    );
+    setBoneCharEuler(
+      bones.get('rig_tail_02'),
+      THREE.MathUtils.clamp(s.tailTipWagX * 0.48, -0.48, 0.55),
+      THREE.MathUtils.clamp(s.tailTipWagY * 0.78, -0.95, 0.95),
+      0
+    );
   }
 
   private getBoneTransformInContainer(
@@ -6021,7 +8050,9 @@ export class AnimalMeshFactory {
   }
 
   private applyWingFlutter(rig: AnimalRig, targetFlap: number, dt: number): void {
-    rig.curWingFlap = dampVal(rig.curWingFlap, targetFlap, 18, dt);
+    stepSpring1D(rig.curWingFlap, rig.wingFlapVel, targetFlap, 26, 0.56, dt);
+    rig.curWingFlap = SCRATCH_SPRING_VAL;
+    rig.wingFlapVel = SCRATCH_SPRING_VEL;
     const flap = rig.curWingFlap;
     // Symmetric flapping around shoulder hinges (-1 left, +1 right)
     rig.wingLeftPivot.rotation.set(0.06, -(0.34 + flap), -(0.12 - flap * 0.28));
@@ -6076,14 +8107,40 @@ export class AnimalMeshFactory {
     capeX: number,
     capeZ: number
   ): void {
-    rig.curBodyY = dampVal(rig.curBodyY, bodyY, speed, dt);
-    rig.curBodyRotX = dampVal(rig.curBodyRotX, bodyRotX, speed, dt);
-    rig.curBodyRotY = dampVal(rig.curBodyRotY, bodyRotY, speed, dt);
-    rig.curBodyRotZ = dampVal(rig.curBodyRotZ, bodyRotZ, speed, dt);
-    rig.curScarfX = dampVal(rig.curScarfX, scarfX, 12, dt);
-    rig.curScarfZ = dampVal(rig.curScarfZ, scarfZ, 12, dt);
-    rig.curCapeX = dampVal(rig.curCapeX, capeX, 12, dt);
-    rig.curCapeZ = dampVal(rig.curCapeZ, capeZ, 12, dt);
+    const bodyOmega = speed * 1.18;
+    const bodyZeta = speed >= 30 ? 0.72 : 0.82;
+    stepSpring1D(rig.curBodyY, rig.bodyVelY, bodyY, bodyOmega, bodyZeta, dt);
+    rig.curBodyY = SCRATCH_SPRING_VAL;
+    rig.bodyVelY = SCRATCH_SPRING_VEL;
+
+    stepSpring1D(rig.curBodyRotX, rig.bodyRotVelX, bodyRotX, bodyOmega, bodyZeta, dt);
+    rig.curBodyRotX = SCRATCH_SPRING_VAL;
+    rig.bodyRotVelX = SCRATCH_SPRING_VEL;
+
+    stepSpring1D(rig.curBodyRotY, rig.bodyRotVelY, bodyRotY, bodyOmega, bodyZeta, dt);
+    rig.curBodyRotY = SCRATCH_SPRING_VAL;
+    rig.bodyRotVelY = SCRATCH_SPRING_VEL;
+
+    stepSpring1D(rig.curBodyRotZ, rig.bodyRotVelZ, bodyRotZ, bodyOmega, bodyZeta, dt);
+    rig.curBodyRotZ = SCRATCH_SPRING_VAL;
+    rig.bodyRotVelZ = SCRATCH_SPRING_VEL;
+
+    // 2nd-order billowing cloth dynamics for wool scarf & hero cape (coupled to body vertical/rotational inertia!)
+    const clothLift = THREE.MathUtils.clamp(-rig.bodyVelY * 0.12, -0.18, 0.34);
+    const clothSwayZ = THREE.MathUtils.clamp(-rig.bodyRotVelY * 0.025, -0.35, 0.35);
+    stepSpring1D(rig.curScarfX, rig.scarfVelX, scarfX + clothLift, 16, 0.48, dt);
+    rig.curScarfX = SCRATCH_SPRING_VAL;
+    rig.scarfVelX = SCRATCH_SPRING_VEL;
+    stepSpring1D(rig.curScarfZ, rig.scarfVelZ, scarfZ + clothSwayZ, 16, 0.48, dt);
+    rig.curScarfZ = SCRATCH_SPRING_VAL;
+    rig.scarfVelZ = SCRATCH_SPRING_VEL;
+
+    stepSpring1D(rig.curCapeX, rig.capeVelX, capeX + clothLift * 1.15, 14.5, 0.44, dt);
+    rig.curCapeX = SCRATCH_SPRING_VAL;
+    rig.capeVelX = SCRATCH_SPRING_VEL;
+    stepSpring1D(rig.curCapeZ, rig.capeVelZ, capeZ + clothSwayZ * 1.1, 14.5, 0.44, dt);
+    rig.curCapeZ = SCRATCH_SPRING_VAL;
+    rig.capeVelZ = SCRATCH_SPRING_VEL;
 
     rig.bodyPivot.position.y = rig.curBodyY;
     rig.bodyPivot.scale.set(sxz, sy, sxz);
