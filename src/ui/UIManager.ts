@@ -20,6 +20,7 @@ import {
   LOBBY_STICKERS,
   MAP_IDS,
   MAPS,
+  normalizeBotDifficulty,
   normalizeLoadout,
   PHYSICS,
   SKIN_IDS,
@@ -41,6 +42,7 @@ import type {
   AnimalId,
   BossId,
   BotDifficulty,
+  CameraZoomPreset,
   ControlPresetId,
   CustomMapDefinition,
   CustomMapPiece,
@@ -211,6 +213,7 @@ export interface UIManagerCallbacks {
   onToggleBgm: () => void;
   onToggleQuality: () => void;
   onToggleFullscreen: () => void;
+  onCycleCameraZoom?: () => void;
   onEmote: (emote: EmoteType) => void;
   onSelectSpectatorItem?: (item: SpectatorItemType) => void;
   onVoteMap?: (map: MapId) => void;
@@ -325,7 +328,8 @@ export class UIManager {
   private soloMode: SoloMode = 'classic';
   private soloBossId: BossId = 'magma_rex';
   private soloCustomMap: CustomMapDefinition | null = null;
-  private botDifficulty: BotDifficulty = 'normal';
+  private botDifficulty: BotDifficulty = 'medium';
+  private cameraZoomPreset: CameraZoomPreset = 'close';
   private soloMap: MapChoice = 'random';
   private soloBotCount = 3;
   private soloTargetScore: number = PHYSICS.DEFAULT_TARGET_SCORE;
@@ -444,6 +448,7 @@ export class UIManager {
   private hudMuteBtn: HTMLButtonElement | null = null;
   private hudBgmBtn: HTMLButtonElement | null = null;
   private hudQualityBtn: HTMLButtonElement | null = null;
+  private hudZoomBtn: HTMLButtonElement | null = null;
   private hudTouchBtn: HTMLButtonElement | null = null;
   private hudPhotoBtn: HTMLButtonElement | null = null;
   private hudTopEl: HTMLElement | null = null;
@@ -551,7 +556,7 @@ export class UIManager {
       this.soloBossId = opts.bossId;
     }
     if (opts.botDifficulty !== undefined) {
-      this.botDifficulty = opts.botDifficulty;
+      this.botDifficulty = normalizeBotDifficulty(opts.botDifficulty);
     }
     if (opts.localCoop !== undefined) {
       this.localCoop = opts.localCoop;
@@ -1040,11 +1045,12 @@ export class UIManager {
         value: id,
         label: `${BOT_DIFFICULTIES[id].emoji} ${BOT_DIFFICULTIES[id].name}`,
       })),
-      this.botDifficulty,
+      normalizeBotDifficulty(this.botDifficulty),
       (val) => {
         this.botDifficulty = val;
       }
     );
+    diffPills.classList.add('ap-diff-pill-group');
     diffRow.append(diffLabel, diffPills);
     soloCard.appendChild(diffRow);
 
@@ -1803,6 +1809,7 @@ export class UIManager {
     snowfallEnabled?: boolean;
     isMultiplayer: boolean;
     botDifficulty?: BotDifficulty;
+    cameraZoomPreset?: CameraZoomPreset;
   }): void {
     this.screenMode = 'match';
     this.localPlayerId = opts.localPlayerId;
@@ -1821,7 +1828,10 @@ export class UIManager {
     this.photoModeActive = false;
     this.lastIntroRoundKey = '';
     if (opts.botDifficulty) {
-      this.botDifficulty = opts.botDifficulty;
+      this.botDifficulty = normalizeBotDifficulty(opts.botDifficulty);
+    }
+    if (opts.cameraZoomPreset) {
+      this.cameraZoomPreset = opts.cameraZoomPreset;
     }
     this.lastHazardWarning = null;
     this.lastRoundText = 'Hiệp 1';
@@ -1987,6 +1997,16 @@ export class UIManager {
       btn.blur();
       this.callbacks.onToggleQuality();
     });
+    const zoomBtn = document.createElement('button');
+    zoomBtn.type = 'button';
+    zoomBtn.className = 'ap-btn ap-btn-sm ap-hud-zoom-btn';
+    zoomBtn.title = 'Đổi tầm nhìn Gần / Vừa / Rộng (hoặc lăn chuột giữa)';
+    zoomBtn.addEventListener('click', () => {
+      zoomBtn.blur();
+      this.callbacks.onCycleCameraZoom?.();
+    });
+    this.hudZoomBtn = zoomBtn;
+    this.syncCameraZoomPreset(this.cameraZoomPreset);
     this.hudMuteBtn = this.makeIconBtn(this.muted ? '🔇' : '🔊', 'Tắt/Bật hiệu ứng', (btn) => {
       btn.blur();
       this.callbacks.onToggleMute();
@@ -2021,6 +2041,7 @@ export class UIManager {
     });
     topRight.append(
       this.hudQualityBtn,
+      zoomBtn,
       this.hudMuteBtn,
       this.hudBgmBtn,
       photoBtn,
@@ -2279,10 +2300,17 @@ export class UIManager {
     this.syncTouchOverlayVisibility();
   }
 
+  syncCameraZoomPreset(preset: CameraZoomPreset): void {
+    this.cameraZoomPreset = preset;
+    if (!this.hudZoomBtn) return;
+    const label = preset === 'close' ? 'Gần' : preset === 'medium' ? 'Vừa' : 'Rộng';
+    this.hudZoomBtn.textContent = `🔍 ${label}`;
+  }
+
   showSoloPause(visible: boolean, difficulty?: BotDifficulty): void {
     this.soloPaused = visible;
     if (difficulty) {
-      this.botDifficulty = difficulty;
+      this.botDifficulty = normalizeBotDifficulty(difficulty);
     }
     if (this.pauseDiffGroupEl) {
       const buttons = this.pauseDiffGroupEl.querySelectorAll('button');
@@ -3700,9 +3728,10 @@ export class UIManager {
           value: id,
           label: `${BOT_DIFFICULTIES[id].emoji} ${BOT_DIFFICULTIES[id].name}`,
         })),
-        lobby.settings.botDifficulty ?? 'normal',
+        normalizeBotDifficulty(lobby.settings.botDifficulty),
         (botDifficulty) => this.callbacks.onLobbyUpdateSettings({ botDifficulty })
       );
+      lobbyDiffPills.classList.add('ap-diff-pill-group');
 
       const botWrap = document.createElement('div');
       botWrap.append(botLabel, botPills);
@@ -3739,7 +3768,7 @@ export class UIManager {
           : lobby.settings.map === 'random'
             ? 'Ngẫu nhiên'
             : MAPS[lobby.settings.map].name;
-      const diffMeta = BOT_DIFFICULTIES[lobby.settings.botDifficulty ?? 'normal'];
+      const diffMeta = BOT_DIFFICULTIES[normalizeBotDifficulty(lobby.settings.botDifficulty)];
       const summary = document.createElement('div');
       summary.style.fontSize = '13.5px';
       summary.style.fontWeight = '700';
@@ -4097,12 +4126,13 @@ export class UIManager {
         value: id,
         label: `${BOT_DIFFICULTIES[id].emoji} ${BOT_DIFFICULTIES[id].name}`,
       })),
-      this.botDifficulty,
+      normalizeBotDifficulty(this.botDifficulty),
       (val) => {
         this.botDifficulty = val;
         this.callbacks.onChangeSoloDifficulty(val);
       }
     );
+    diffPills.classList.add('ap-diff-pill-group');
     this.pauseDiffGroupEl = diffPills;
     diffBox.append(diffLbl, diffPills);
 
@@ -4782,13 +4812,29 @@ export class UIManager {
         }
         body.innerHTML = '';
 
-        // Ergonomic Preset Switcher (Office vs Classic) + Mouse Cheat-Sheet
+        // Preset Switcher (Official Party Animals vs Office) + Mouse Cheat-Sheet
         const presetWrap = document.createElement('div');
         presetWrap.className = 'ap-preset-bar';
+        const partyBtn = document.createElement('button');
+        partyBtn.type = 'button';
+        partyBtn.className = `ap-btn ap-btn-sm ap-preset-btn${this.controlPreset === 'party_animals' ? ' is-active' : ''}`;
+        partyBtn.textContent = '🐾 Party Animals Chuẩn (Gốc — Mặc định)';
+        partyBtn.addEventListener('click', () => {
+          cleanupCapture();
+          this.controlPreset = 'party_animals';
+          const next = this.callbacks.onSelectControlPreset?.('party_animals');
+          if (next) {
+            draft = { ...next };
+            this.keybinds = { ...next };
+          }
+          this.syncMatchControlsText();
+          renderKeys();
+        });
+
         const officeBtn = document.createElement('button');
         officeBtn.type = 'button';
         officeBtn.className = `ap-btn ap-btn-sm ap-preset-btn${this.controlPreset === 'office' ? ' is-active' : ''}`;
-        officeBtn.textContent = '🖱️ Dân Văn Phòng (WASD + Chuột — Dễ nhất)';
+        officeBtn.textContent = '🖱️ Dân Văn Phòng (Chuột Phải Ôm)';
         officeBtn.addEventListener('click', () => {
           cleanupCapture();
           this.controlPreset = 'office';
@@ -4800,27 +4846,14 @@ export class UIManager {
           this.syncMatchControlsText();
           renderKeys();
         });
-
-        const classicBtn = document.createElement('button');
-        classicBtn.type = 'button';
-        classicBtn.className = `ap-btn ap-btn-sm ap-preset-btn${this.controlPreset === 'classic' ? ' is-active' : ''}`;
-        classicBtn.textContent = '⌨️ Cổ Điển (2 Tay — WASD + J/K/L)';
-        classicBtn.addEventListener('click', () => {
-          cleanupCapture();
-          this.controlPreset = 'classic';
-          const next = this.callbacks.onSelectControlPreset?.('classic');
-          if (next) {
-            draft = { ...next };
-            this.keybinds = { ...next };
-          }
-          this.syncMatchControlsText();
-          renderKeys();
-        });
-        presetWrap.append(officeBtn, classicBtn);
+        presetWrap.append(partyBtn, officeBtn);
 
         const mouseBadge = document.createElement('div');
         mouseBadge.className = 'ap-mouse-summary-card';
-        mouseBadge.innerHTML = `<span style="white-space:nowrap">🖱️ <strong>Trái</strong>: Đấm/Gồng</span> · <span style="white-space:nowrap">🖱️ <strong>Phải</strong> / <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.grab))}</span>: Ôm &amp; Nhặt</span> · <span style="white-space:nowrap">🖱️ <strong>Giữa</strong> / <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.dropkick))}</span>: Đá Bay</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.jump))}</span>: Nhảy</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.dodge))}</span>: Né</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.guard))}</span>: Đỡ</span> · <span style="white-space:nowrap"><span class="ap-kbd">X</span>: Chiêu Cuối</span>`;
+        mouseBadge.innerHTML =
+          this.controlPreset === 'party_animals'
+            ? `<span style="white-space:nowrap"><span class="ap-kbd">WASD</span> Chạy</span> · <span style="white-space:nowrap"><span class="ap-kbd">Shift</span> Tăng tốc</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.jump))}</span> Nhảy</span> · <span style="white-space:nowrap">🖱️ <strong>Trái</strong>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.punch))}</span>: Đấm</span> · <span style="white-space:nowrap">🖱️ <strong>Phải</strong>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.dropkick))}</span>: Đá/Ném</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.grab))}</span>/<span class="ap-kbd">E</span>: Ôm</span> · <span style="white-space:nowrap">🖱️ <strong>Giữa</strong>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.headbutt))}</span>: Húc</span> · <span style="white-space:nowrap"><span class="ap-kbd">Shift+L</span>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.dodge))}</span>: Lăn né</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.guard))}</span>: Đỡ</span> · <span style="white-space:nowrap"><span class="ap-kbd">X</span>: ULT</span>`
+            : `<span style="white-space:nowrap">🖱️ <strong>Trái</strong>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.punch))}</span>: Đấm/Gồng</span> · <span style="white-space:nowrap">🖱️ <strong>Phải</strong>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.grab))}</span>: Ôm &amp; Nhặt</span> · <span style="white-space:nowrap">🖱️ <strong>Giữa</strong>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.dropkick))}</span>: Đá Bay</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.jump))}</span>: Nhảy</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.headbutt))}</span>: Húc</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.dodge))}</span>: Né</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.guard))}</span>: Đỡ</span> · <span style="white-space:nowrap"><span class="ap-kbd">X</span>: ULT</span>`;
 
         const grid = document.createElement('div');
         grid.className = 'ap-keybind-grid';
@@ -4868,10 +4901,10 @@ export class UIManager {
         const resetBtn = document.createElement('button');
         resetBtn.type = 'button';
         resetBtn.className = 'ap-btn ap-btn-yellow ap-btn-sm';
-        resetBtn.textContent = '↺ Khôi phục mặc định (Dân Văn Phòng)';
+        resetBtn.textContent = '↺ Khôi phục mặc định (Party Animals)';
         resetBtn.addEventListener('click', () => {
           cleanupCapture();
-          this.controlPreset = 'office';
+          this.controlPreset = 'party_animals';
           const def = this.callbacks.onResetKeybinds?.() ?? { ...DEFAULT_KEYBINDS };
           draft = { ...def };
           this.keybinds = { ...def };
@@ -5137,13 +5170,19 @@ export class UIManager {
   private buildMatchControlsHtml(): string {
     const k = this.keybinds;
     const mv = `${this.escapeHtml(this.formatKeyCode(k.moveUp))}${this.escapeHtml(this.formatKeyCode(k.moveLeft))}${this.escapeHtml(this.formatKeyCode(k.moveDown))}${this.escapeHtml(this.formatKeyCode(k.moveRight))}`;
-    return `<span class="ap-kbd">${mv}</span> Chạy · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.jump))}</span> Nhảy · <span class="ap-kbd">🖱️ Trái</span>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.punch))}</span> Đấm · <span class="ap-kbd">🖱️ Phải</span>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.grab))}</span> Ôm/Nhặt · <span class="ap-kbd">🖱️ Giữa</span>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.dropkick))}</span> Đá bay · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.headbutt))}</span> Húc · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.dodge))}</span> Né · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.guard))}</span> Đỡ · <span class="ap-kbd">X</span> Chiêu cuối`;
+    if (this.controlPreset === 'party_animals') {
+      return `<span class="ap-kbd">${mv}</span> Chạy · <span class="ap-kbd">Shift</span> Tăng tốc · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.jump))}</span> Nhảy · <span class="ap-kbd">Trái/${this.escapeHtml(this.formatKeyCode(k.punch))}</span> Đấm · <span class="ap-kbd">Phải/${this.escapeHtml(this.formatKeyCode(k.dropkick))}</span> Đá/Ném · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.grab))}/E</span> Ôm · <span class="ap-kbd">Giữa/${this.escapeHtml(this.formatKeyCode(k.headbutt))}</span> Húc · <span class="ap-kbd">Shift+L/${this.escapeHtml(this.formatKeyCode(k.dodge))}</span> Lăn né · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.guard))}</span> Đỡ · <span class="ap-kbd">X</span> ULT`;
+    }
+    return `<span class="ap-kbd">Trái/${this.escapeHtml(this.formatKeyCode(k.punch))}</span> Đấm · <span class="ap-kbd">Phải/${this.escapeHtml(this.formatKeyCode(k.grab))}</span> Ôm · <span class="ap-kbd">Giữa/${this.escapeHtml(this.formatKeyCode(k.dropkick))}</span> Đá bay · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.jump))}</span> Nhảy · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.headbutt))}</span> Húc · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.dodge))}</span> Né · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.guard))}</span> Đỡ · <span class="ap-kbd">X</span> ULT`;
   }
 
   private buildFirstHintHtml(): string {
     const k = this.keybinds;
     const mv = `${this.escapeHtml(this.formatKeyCode(k.moveUp))}${this.escapeHtml(this.formatKeyCode(k.moveLeft))}${this.escapeHtml(this.formatKeyCode(k.moveDown))}${this.escapeHtml(this.formatKeyCode(k.moveRight))}`;
-    return `💡 <span class="ap-kbd">${mv}</span> Chạy · <span class="ap-kbd">🖱️ Trái</span> Đấm · <span class="ap-kbd">🖱️ Phải</span>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.grab))}</span> Ôm/Nhặt · <span class="ap-kbd">🖱️ Giữa</span>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.dropkick))}</span> Đá · <span class="ap-kbd">X</span> Chiêu cuối · <span class="ap-kbd">P</span> Chụp ảnh!`;
+    if (this.controlPreset === 'party_animals') {
+      return `💡 <span class="ap-kbd">${mv}</span> Chạy · <span class="ap-kbd">Shift</span> Tăng tốc · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.jump))}</span> Nhảy · <span class="ap-kbd">Trái/${this.escapeHtml(this.formatKeyCode(k.punch))}</span> Đấm · <span class="ap-kbd">Phải/${this.escapeHtml(this.formatKeyCode(k.dropkick))}</span> Đá/Ném · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.grab))}/E</span> Ôm · <span class="ap-kbd">X</span> ULT · <span class="ap-kbd">P</span> Chụp ảnh!`;
+    }
+    return `💡 <span class="ap-kbd">${mv}</span> Chạy · <span class="ap-kbd">Trái/${this.escapeHtml(this.formatKeyCode(k.punch))}</span> Đấm · <span class="ap-kbd">Phải/${this.escapeHtml(this.formatKeyCode(k.grab))}</span> Ôm · <span class="ap-kbd">Giữa/${this.escapeHtml(this.formatKeyCode(k.dropkick))}</span> Đá bay · <span class="ap-kbd">X</span> ULT · <span class="ap-kbd">P</span> Chụp ảnh!`;
   }
 
   private syncMatchControlsText(): void {
@@ -5831,6 +5870,7 @@ export class UIManager {
     this.hudMuteBtn = null;
     this.hudBgmBtn = null;
     this.hudQualityBtn = null;
+    this.hudZoomBtn = null;
     this.hudTouchBtn = null;
     this.hudPhotoBtn = null;
     this.hudTopEl = null;

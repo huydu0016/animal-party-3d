@@ -36,7 +36,6 @@ import {
   ANIMAL_IDS,
   BOSS_IDS,
   BOSSES,
-  BOT_DIFFICULTY_IDS,
   BOT_NAMES,
   BOT_PERSONALITY_IDS,
   DEFAULT_CUSTOM_RULES,
@@ -44,6 +43,7 @@ import {
   loadoutPrimaryAccessory,
   LOBBY_STICKERS,
   MAP_IDS,
+  normalizeBotDifficulty,
   normalizeLoadout,
   PHYSICS,
   PLAYER_COLORS,
@@ -552,7 +552,7 @@ export class RoomManager {
             map: 'random',
             botCount: 3,
             targetScore: PHYSICS.DEFAULT_TARGET_SCORE,
-            botDifficulty: 'normal',
+            botDifficulty: 'medium',
             gameMode: 'brawl',
             customRules: { ...DEFAULT_CUSTOM_RULES },
             bossId: 'magma_rex',
@@ -917,7 +917,7 @@ export class RoomManager {
           map: room.settings.map,
           targetScore: room.settings.targetScore,
           roster,
-          botDifficulty: room.settings.botDifficulty ?? 'normal',
+          botDifficulty: normalizeBotDifficulty(room.settings.botDifficulty),
           gameMode,
           bossId: room.settings.bossId,
           customMap: room.settings.customMap,
@@ -1763,10 +1763,7 @@ export class RoomManager {
   }
 
   private sanitizeBotDifficulty(difficulty: unknown): BotDifficulty {
-    if (typeof difficulty === 'string' && BOT_DIFFICULTY_IDS.includes(difficulty as BotDifficulty)) {
-      return difficulty as BotDifficulty;
-    }
-    return 'normal';
+    return normalizeBotDifficulty(difficulty);
   }
 
   private sanitizeGameMode(mode: unknown): GameMode {

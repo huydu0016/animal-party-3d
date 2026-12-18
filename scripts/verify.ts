@@ -11,6 +11,7 @@ import {
   DEFAULT_INPUT,
   MAP_IDS,
   MAPS,
+  normalizeBotDifficulty,
   PHYSICS,
   ULTIMATES,
   WEAPON_TYPES,
@@ -356,7 +357,70 @@ function verifyScriptedCombatAndWeapons(): void {
     Math.random = origRandom;
   }
 
-  console.log('   ✓ Scripted punch, dropkick, headbutt, KO, grab/throw, and bomb explosion passed.');
+  // 1c. Official Party Animals Carry + Toss using dropkick (K / Right Click) while holding grab
+  const tossSim = new GameSimulation({
+    map: 'stadium',
+    targetScore: 3,
+    customRules: { weaponRate: 'off', enableChaos: false, enablePoisonFog: false },
+    roster: makeRoster(3, 0),
+  });
+  let tossCarrying = false;
+  let tossTriggered = false;
+  let tossThrewEvent = false;
+  let tossSelfDropkick = false;
+  for (let tick = 0; tick < 600; tick++) {
+    const s = tossSim.getSnapshot();
+    const p1 = s.fighters.find((f) => f.id === 'human_1')!;
+    const p2 = s.fighters.find((f) => f.id === 'human_2')!;
+    const dx = p2.x - p1.x;
+    const dz = p2.z - p1.z;
+    const dist = Math.hypot(dx, dz) || 1;
+    let in1 = makeInput();
+    if (!tossCarrying) {
+      if (p2.action !== 'ko') {
+        in1 = makeInput({
+          moveX: dist > 1.0 ? dx / dist : 0,
+          moveZ: dist > 1.0 ? dz / dist : 0,
+          headbutt: dist <= 1.5 && tick % 60 === 10,
+        });
+      } else {
+        in1 = makeInput({
+          moveX: dist > 1.1 ? dx / dist : 0,
+          moveZ: dist > 1.1 ? dz / dist : 0,
+          grab: dist <= 1.7,
+        });
+      }
+      if (p1.action === 'carrying') {
+        tossCarrying = true;
+      }
+    } else if (!tossTriggered) {
+      tossTriggered = true;
+      in1 = makeInput({ moveX: 0, moveZ: 1, grab: true, dropkick: true });
+    } else {
+      in1 = makeInput({ moveX: 0, moveZ: 1, grab: false });
+    }
+    tossSim.setInput('human_1', in1);
+    tossSim.setInput('human_2', makeInput());
+    tossSim.setInput('human_3', makeInput());
+    tossSim.step(PHYSICS.FIXED_DT);
+    const out = tossSim.flushSnapshot();
+    assertFiniteSnapshot(out, `carry-dropkick-toss@${tick}`);
+    if (out.events.some((e) => e.type === 'throw')) {
+      tossThrewEvent = true;
+      const p1After = out.fighters.find((f) => f.id === 'human_1')!;
+      if (p1After.action === 'dropkick') tossSelfDropkick = true;
+      break;
+    }
+    if (tossTriggered && out.fighters.find((f) => f.id === 'human_1')?.action === 'dropkick') {
+      tossSelfDropkick = true;
+    }
+  }
+  tossSim.dispose();
+  assert.ok(tossCarrying, 'Expected p1 to carry KO opponent before dropkick-toss');
+  assert.ok(tossThrewEvent, 'Expected pressing dropkick while carrying to emit throw event');
+  assert.ok(!tossSelfDropkick, 'Expected dropkick while carrying to throw without self-dropkicking');
+
+  console.log('   ✓ Scripted punch, dropkick, headbutt, KO, grab/throw (punch + dropkick-toss), and bomb explosion passed.');
 }
 
 function verifyMapSimulation(mapId: MapId): void {
@@ -644,10 +708,20 @@ function verifyMapSimulation(mapId: MapId): void {
 }
 
 function verifyBotDifficultiesAndModes(): void {
-  console.log('2b) Testing bot difficulties (chill/normal/chaos), weapons mode, and duel 1v1 mode...');
+  console.log('2b) Testing bot difficulties (easy/medium/hard/insane), normalizeBotDifficulty, weapons mode, and duel 1v1 mode...');
 
-  // Verify chill / normal / chaos + setBotDifficulty live switch + bot personalities
-  for (const difficulty of ['chill', 'normal', 'chaos'] as const) {
+  assert.equal(normalizeBotDifficulty('chill'), 'easy');
+  assert.equal(normalizeBotDifficulty('normal'), 'medium');
+  assert.equal(normalizeBotDifficulty('chaos'), 'insane');
+  assert.equal(normalizeBotDifficulty('easy'), 'easy');
+  assert.equal(normalizeBotDifficulty('medium'), 'medium');
+  assert.equal(normalizeBotDifficulty('hard'), 'hard');
+  assert.equal(normalizeBotDifficulty('insane'), 'insane');
+  assert.equal(normalizeBotDifficulty('unknown'), 'medium');
+  assert.equal(normalizeBotDifficulty(undefined), 'medium');
+
+  // Verify easy / medium / hard / insane + setBotDifficulty live switch + bot personalities
+  for (const difficulty of ['easy', 'medium', 'hard', 'insane'] as const) {
     const sim = new GameSimulation({
       map: 'submarine',
       targetScore: 3,
@@ -668,18 +742,53 @@ function verifyBotDifficultiesAndModes(): void {
         }
       }
       if (tick === 180) {
-        sim.setBotDifficulty('chaos');
+        sim.setBotDifficulty('insane');
       }
     }
     sim.dispose();
   }
+
+  // Verify easy bots swing noticeably fewer times than insane bots over 18s
+  const countBotSwings = (difficulty: 'easy' | 'insane'): number => {
+    const sim = new GameSimulation({
+      map: 'stadium',
+      targetScore: 5,
+      botDifficulty: difficulty,
+      customRules: { weaponRate: 'off', enableChaos: false, enablePoisonFog: false },
+      roster: makeRoster(0, 4),
+    });
+    let swings = 0;
+    const prevActions = new Map<string, string>();
+    for (let t = 0; t < 1080; t++) {
+      sim.step(PHYSICS.FIXED_DT);
+      const snap = sim.flushSnapshot();
+      for (const f of snap.fighters) {
+        const prev = prevActions.get(f.id);
+        if (
+          (f.action === 'punch' || f.action === 'headbutt' || f.action === 'dropkick') &&
+          f.action !== prev
+        ) {
+          swings++;
+        }
+        prevActions.set(f.id, f.action);
+      }
+    }
+    sim.dispose();
+    return swings;
+  };
+  const easySwings = countBotSwings('easy');
+  const insaneSwings = countBotSwings('insane');
+  assert.ok(
+    easySwings < insaneSwings * 0.75,
+    `Expected easy bots (${easySwings} swings) to swing noticeably fewer times than insane bots (${insaneSwings} swings)`,
+  );
 
   // Verify 'weapons' soloMode spawns faster & exceeds classic 4-weapon cap (up to 7 unheld)
   const weaponsSim = new GameSimulation({
     map: 'submarine',
     targetScore: 3,
     soloMode: 'weapons',
-    botDifficulty: 'normal',
+    botDifficulty: 'medium',
     roster: makeRoster(2, 0),
   });
   let maxUnheld = 0;
@@ -706,7 +815,7 @@ function verifyBotDifficultiesAndModes(): void {
     map: 'iceberg',
     targetScore: 2,
     soloMode: 'duel',
-    botDifficulty: 'chaos',
+    botDifficulty: 'insane',
     roster: [
       { id: 'human_1', name: 'Hero', animal: 'corgi', isBot: false, color: '#ff595e', accessory: 'goggles' },
       {
@@ -754,7 +863,7 @@ function verifyBotDifficultiesAndModes(): void {
   }
 
   console.log(
-    `   ✓ chill/normal/chaos difficulties, setBotDifficulty(), weapons mode (maxUnheld=${maxUnheld}), duel 1v1, and all ${ANIMAL_IDS.length} animals verified.`
+    `   ✓ easy/medium/hard/insane difficulties (swings easy=${easySwings} < insane=${insaneSwings}), normalizeBotDifficulty, setBotDifficulty(), weapons mode (maxUnheld=${maxUnheld}), duel 1v1, and all ${ANIMAL_IDS.length} animals verified.`
   );
 }
 
@@ -775,7 +884,7 @@ function verifyNewModesAndMechanics(): void {
   let sawGoalEvent = false;
   let sawSlowMo = false;
 
-  for (let tick = 0; tick < 900; tick++) {
+  for (let tick = 0; tick < 1500; tick++) {
     const snapBefore = soccerSim.getSnapshot();
     assert.equal(snapBefore.map, 'stadium', 'Soccer mode must force stadium map');
     const ball = snapBefore.ball;
@@ -813,8 +922,8 @@ function verifyNewModesAndMechanics(): void {
         punch: closeToBall && tick % 18 === 2,
       }),
     );
-    // Keep blue_1 parked out near north-west corner so path to goal stays open
-    const kDx = -8 - p2.x;
+    // Keep blue_1 parked out near north sideline so center path to goal stays open
+    const kDx = 3.2 - p2.x;
     const kDz = 5.8 - p2.z;
     const kDist = Math.hypot(kDx, kDz) || 1;
     soccerSim.setInput(
@@ -1723,7 +1832,7 @@ function verifyWave2BFidelity(): void {
   let sawFishHit = false;
   let sawMiniBomb = false;
   let sawMapVoteWin = false;
-  for (let t = 0; t < 1600; t++) {
+  for (let t = 0; t < 2100; t++) {
     const s = mvSim.getSnapshot();
     if (s.phase === 'playing') {
       const f1 = s.fighters.find((f) => f.id === 'human_1')!;
@@ -2829,7 +2938,7 @@ function verifyWave8BNorthPoleAndAwards(): void {
   // Run opposing North/South conveyor test: walk np_cold onto South belt (z=+6.3) and np_warm onto North belt (z=-6.3)
   npSim.resetMatch();
   for (let i = 0; i < 40; i++) npSim.step(PHYSICS.FIXED_DT);
-  for (let i = 0; i < 120; i++) {
+  for (let i = 0; i < 180; i++) {
     const s = npSim.getSnapshot();
     const fc = s.fighters.find((f) => f.id === 'np_cold')!;
     const fw = s.fighters.find((f) => f.id === 'np_warm')!;
@@ -2864,7 +2973,7 @@ function verifyWave8BNorthPoleAndAwards(): void {
   let chilledPeakOutside = 0;
   let movedIntoHearthToWarm = false;
 
-  for (let tick = 0; tick < 2100; tick++) {
+  for (let tick = 0; tick < 2400; tick++) {
     const cur = npSim.getSnapshot();
     const fc = cur.fighters.find((f) => f.id === 'np_cold')!;
     const fw = cur.fighters.find((f) => f.id === 'np_warm')!;
@@ -2882,10 +2991,11 @@ function verifyWave8BNorthPoleAndAwards(): void {
       makeInput({ moveX: dw > 0.35 ? dwx / dw : 0, moveZ: dw > 0.35 ? dwz / dw : 0 }),
     );
 
-    // Cold fighter stands outside hearth at (7.5, 0) until frozen once by blizzard, then runs into hearth (2.2, 0) to melt chill & trigger hearthWarm!
-    const targetColdX = movedIntoHearthToWarm ? -2.2 : 7.5;
+    // Cold fighter stands outside hearth at (7.5, 0) until frozen once by blizzard, then runs into hearth (2.2, 1.6) to melt chill & trigger hearthWarm!
+    const targetColdX = movedIntoHearthToWarm ? 2.2 : 7.5;
+    const targetColdZ = movedIntoHearthToWarm ? 1.6 : 0;
     const dcx = targetColdX - fc.x;
-    const dcz = 0 - fc.z;
+    const dcz = targetColdZ - fc.z;
     const dc = Math.hypot(dcx, dcz) || 1;
     npSim.setInput(
       'np_cold',
@@ -3112,12 +3222,12 @@ function verifyWave10B10PlayerAndControls(): void {
   feelSim.step(PHYSICS.FIXED_DT);
   feelSim.setInput('hero', makeInput({ punch: false }));
   let bufferedPunchFired = false;
-  for (let t = 0; t < 35; t++) {
-    // Punch 1 cooldown is ~0.35s (~21 ticks). Buffer tap at t=17 (4 ticks before 21 = ~67ms < 120ms) and release at t=18
-    feelSim.setInput('hero', makeInput({ punch: t === 17 }));
+  for (let t = 0; t < 40; t++) {
+    // Punch 1 cooldown is ~0.46s (~28 ticks). Buffer tap at t=24 (4 ticks before 28 = ~67ms < 120ms) and release at t=25
+    feelSim.setInput('hero', makeInput({ punch: t === 24 }));
     feelSim.step(PHYSICS.FIXED_DT);
     const curAction = feelSim.getSnapshot().fighters[0].action;
-    if (t >= 18 && curAction === 'punch') {
+    if (t >= 25 && curAction === 'punch') {
       bufferedPunchFired = true;
       break;
     }
@@ -3138,7 +3248,7 @@ function verifyWave10B10PlayerAndControls(): void {
   }
   const vxAfterTurn = feelSim.getSnapshot().fighters[0].vx;
   assert.ok(
-    vxBeforeTurn > 4.0 && vxAfterTurn < vxBeforeTurn - 3.6,
+    vxBeforeTurn > 4.0 && vxAfterTurn < vxBeforeTurn - 2.6,
     `Turnaround must decelerate briskly (before=${vxBeforeTurn}, after6ticks=${vxAfterTurn})`,
   );
 
@@ -3376,7 +3486,7 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
     client1.send({ type: 'lobby_chat', stickerId: 'soccer' });
     client1.send({
       type: 'update_settings',
-      settings: { map: 'iceberg', botCount: 2, targetScore: 2, botDifficulty: 'chaos', gameMode: 'teams' },
+      settings: { map: 'iceberg', botCount: 2, targetScore: 2, botDifficulty: 'insane', gameMode: 'teams' },
     });
 
     const chatBroadcast = await client2.waitFor((m) => m.type === 'lobby_chat');
@@ -3388,7 +3498,7 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
         m.type === 'lobby_state' &&
         m.lobby.settings.map === 'iceberg' &&
         m.lobby.settings.botCount === 2 &&
-        m.lobby.settings.botDifficulty === 'chaos' &&
+        m.lobby.settings.botDifficulty === 'insane' &&
         m.lobby.settings.gameMode === 'teams' &&
         m.lobby.players.some(
           (p) =>

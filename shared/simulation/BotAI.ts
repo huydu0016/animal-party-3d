@@ -6,7 +6,7 @@ import type {
   GameSnapshot,
   PlayerInput,
 } from '../types';
-import { DEFAULT_INPUT } from '../constants';
+import { DEFAULT_INPUT, normalizeBotDifficulty } from '../constants';
 import type { ArenaHandle } from './ArenaBuilder';
 
 interface BotMemory {
@@ -15,6 +15,8 @@ interface BotMemory {
   dropkickCooldown: number;
   jumpCooldown: number;
   emoteCooldown: number;
+  defenseCooldown: number;
+  guardHoldTimer: number;
   grabHoldTimer: number;
   koMashTimer: number;
   strafeSign: number;
@@ -36,53 +38,93 @@ interface DifficultyTuning {
   bombAimThreshold: number;
   emoteChance: number;
   sprintWhenChasing: boolean;
+  moveThrottle: number;
+  missChance: number;
+  guardChance: number;
+  dodgeChance: number;
+  ultChance: number;
 }
 
 const DIFFICULTY_TUNING: Record<BotDifficulty, DifficultyTuning> = {
-  chill: {
-    decisionMin: 0.7,
-    decisionRange: 0.5,
-    attackMin: 0.9,
-    attackRange: 0.4,
-    dropkickCd: 6.0,
-    dropkickChance: 0.03,
-    headbuttChance: 0.14,
-    koMashInterval: 0.28,
-    koHuntRange: 3.2,
-    weaponRushBias: 0.5,
-    bombAimThreshold: 0.42,
-    emoteChance: 0.15,
+  easy: {
+    decisionMin: 1.15,
+    decisionRange: 0.75,
+    attackMin: 1.75,
+    attackRange: 0.85,
+    dropkickCd: 10.5,
+    dropkickChance: 0.02,
+    headbuttChance: 0.07,
+    koMashInterval: 0.55,
+    koHuntRange: 2.2,
+    weaponRushBias: 0.22,
+    bombAimThreshold: 0.35,
+    emoteChance: 0.18,
     sprintWhenChasing: false,
+    moveThrottle: 0.68,
+    missChance: 0.32,
+    guardChance: 0.04,
+    dodgeChance: 0.03,
+    ultChance: 0.15,
   },
-  normal: {
-    decisionMin: 0.35,
-    decisionRange: 0.45,
-    attackMin: 0.45,
-    attackRange: 0.28,
-    dropkickCd: 3.6,
-    dropkickChance: 0.08,
-    headbuttChance: 0.26,
-    koMashInterval: 0.16,
-    koHuntRange: 4.5,
-    weaponRushBias: 1.4,
-    bombAimThreshold: 0.58,
-    emoteChance: 0.09,
+  medium: {
+    decisionMin: 0.75,
+    decisionRange: 0.55,
+    attackMin: 1.15,
+    attackRange: 0.6,
+    dropkickCd: 7.2,
+    dropkickChance: 0.04,
+    headbuttChance: 0.14,
+    koMashInterval: 0.34,
+    koHuntRange: 3.4,
+    weaponRushBias: 0.8,
+    bombAimThreshold: 0.5,
+    emoteChance: 0.12,
+    sprintWhenChasing: false,
+    moveThrottle: 0.84,
+    missChance: 0.15,
+    guardChance: 0.12,
+    dodgeChance: 0.1,
+    ultChance: 0.4,
+  },
+  hard: {
+    decisionMin: 0.42,
+    decisionRange: 0.34,
+    attackMin: 0.66,
+    attackRange: 0.36,
+    dropkickCd: 4.2,
+    dropkickChance: 0.1,
+    headbuttChance: 0.24,
+    koMashInterval: 0.19,
+    koHuntRange: 4.8,
+    weaponRushBias: 1.6,
+    bombAimThreshold: 0.64,
+    emoteChance: 0.08,
     sprintWhenChasing: true,
+    moveThrottle: 0.94,
+    missChance: 0.04,
+    guardChance: 0.26,
+    dodgeChance: 0.24,
+    ultChance: 0.75,
   },
-  chaos: {
-    decisionMin: 0.18,
-    decisionRange: 0.14,
-    attackMin: 0.24,
-    attackRange: 0.14,
-    dropkickCd: 1.9,
+  insane: {
+    decisionMin: 0.22,
+    decisionRange: 0.16,
+    attackMin: 0.34,
+    attackRange: 0.18,
+    dropkickCd: 2.3,
     dropkickChance: 0.18,
-    headbuttChance: 0.36,
-    koMashInterval: 0.08,
-    koHuntRange: 6.0,
+    headbuttChance: 0.34,
+    koMashInterval: 0.1,
+    koHuntRange: 6.2,
     weaponRushBias: 2.6,
-    bombAimThreshold: 0.72,
-    emoteChance: 0.07,
+    bombAimThreshold: 0.74,
+    emoteChance: 0.06,
     sprintWhenChasing: true,
+    moveThrottle: 1.0,
+    missChance: 0.0,
+    guardChance: 0.44,
+    dodgeChance: 0.4,
+    ultChance: 1.0,
   },
 };
 
@@ -107,6 +149,8 @@ export class BotAI {
         dropkickCooldown: 2.0 + ((seed >>> 0) % 4) * 0.6,
         jumpCooldown: 1.2 + ((seed >>> 0) % 3) * 0.5,
         emoteCooldown: 3.0 + ((seed >>> 0) % 5) * 1.1,
+        defenseCooldown: 0,
+        guardHoldTimer: 0,
         grabHoldTimer: 0,
         koMashTimer: 0,
         strafeSign: (seed & 1) === 0 ? 1 : -1,
@@ -132,23 +176,27 @@ export class BotAI {
     snapshot: GameSnapshot,
     arena: ArenaHandle,
     dt: number,
-    difficulty: BotDifficulty = 'normal',
+    difficulty: BotDifficulty = 'medium',
   ): PlayerInput {
     if (!bot.alive || snapshot.phase !== 'playing' || bot.isDummy || bot.action === 'downed') {
       return { ...DEFAULT_INPUT };
     }
 
     const mem = this.getMemory(bot.id);
-    const tuning = DIFFICULTY_TUNING[difficulty] ?? DIFFICULTY_TUNING.normal;
+    const safeDifficulty = normalizeBotDifficulty(difficulty);
+    const tuning = DIFFICULTY_TUNING[safeDifficulty];
     const personality: BotPersonality = bot.personality ?? 'brawler';
 
     mem.decisionTimer -= dt;
+    const isDecisionTick = mem.decisionTimer <= 0;
     mem.actionCooldown = Math.max(0, mem.actionCooldown - dt);
     mem.dropkickCooldown = Math.max(0, mem.dropkickCooldown - dt);
     mem.jumpCooldown = Math.max(0, mem.jumpCooldown - dt);
     mem.emoteCooldown = Math.max(0, mem.emoteCooldown - dt);
+    mem.defenseCooldown = Math.max(0, mem.defenseCooldown - dt);
+    mem.guardHoldTimer = Math.max(0, mem.guardHoldTimer - dt);
 
-    if (mem.decisionTimer <= 0) {
+    if (isDecisionTick) {
       mem.decisionTimer = tuning.decisionMin + this.nextRand(mem) * tuning.decisionRange;
       if (this.nextRand(mem) < 0.35) {
         mem.strafeSign *= -1;
@@ -287,7 +335,7 @@ export class BotAI {
         ...DEFAULT_INPUT,
         moveX,
         moveZ,
-        sprint: difficulty === 'chaos' && !tooCloseToEdge && bot.stamina > 25,
+        sprint: safeDifficulty === 'insane' && !tooCloseToEdge && bot.stamina > 25,
         jump,
         punch,
         grab,
@@ -727,7 +775,9 @@ export class BotAI {
             const perp = Math.abs(-dx * uz + dz * ux);
             if (along >= 0 && along <= (tl.length ?? 12) && perp <= tl.radius + 1.1) {
               if (bot.grounded) jump = true;
-              dodge = true;
+              if (this.nextRand(mem) < Math.max(0.25, tuning.dodgeChance)) {
+                dodge = true;
+              }
               dodgeBossDanger = true;
               break;
             }
@@ -765,9 +815,9 @@ export class BotAI {
               p.ownerId === '__boss__' &&
               Math.hypot(p.x - bot.x, p.z - bot.z) < 2.2,
           );
-          if (incomingOrb) {
+          if (incomingOrb && this.nextRand(mem) < Math.max(0.15, tuning.guardChance)) {
             guard = true;
-          } else {
+          } else if (!incomingOrb) {
             const dx = b.x - bot.x;
             const dz = b.z - bot.z;
             const d = Math.hypot(dx, dz) || 1;
@@ -780,8 +830,12 @@ export class BotAI {
               }
             }
             if (d <= 4.2 && mem.actionCooldown <= 0) {
-              punch = true;
-              if ((bot.ultCharge ?? 0) >= 100) ult = true;
+              if (this.nextRand(mem) >= tuning.missChance) {
+                punch = true;
+              }
+              if ((bot.ultCharge ?? 0) >= 100 && isDecisionTick && this.nextRand(mem) < tuning.ultChance) {
+                ult = true;
+              }
               mem.actionCooldown = tuning.attackMin + this.nextRand(mem) * tuning.attackRange;
             }
           }
@@ -822,7 +876,7 @@ export class BotAI {
           (distToKoth > koth.radius * 0.72 || Math.abs(bot.y - koth.y) > 1.35);
 
         const weaponScanRadius =
-          personality === 'trickster' ? 14.5 : difficulty === 'chaos' ? 11.5 : 10.0;
+          personality === 'trickster' ? 14.5 : safeDifficulty === 'insane' ? 11.5 : 10.0;
         const weaponTarget = !bot.weaponId
           ? this.findBestWeapon(bot, snapshot, arena, mustRushKoth ? 3.5 : weaponScanRadius)
           : null;
@@ -876,7 +930,12 @@ export class BotAI {
           const dist = Math.hypot(dx, dz) || 1;
           moveX = dx / dist;
           moveZ = dz / dist;
-          sprint = (tuning.sprintWhenChasing || personality === 'grappler') && dist > 2.0 && bot.stamina > 22;
+          sprint =
+            (tuning.sprintWhenChasing ||
+              (safeDifficulty !== 'easy' && personality === 'grappler') ||
+              (safeDifficulty === 'medium' && dist > 6.5)) &&
+            dist > 2.0 &&
+            bot.stamina > 22;
           if (dist <= 1.68) {
             grab = true;
           }
@@ -887,7 +946,9 @@ export class BotAI {
           moveX = dx / dist;
           moveZ = dz / dist;
           sprint =
-            (tuning.sprintWhenChasing || personality === 'trickster') &&
+            (tuning.sprintWhenChasing ||
+              (safeDifficulty !== 'easy' && personality === 'trickster') ||
+              (safeDifficulty === 'medium' && dist > 6.5)) &&
             dist > 2.4 &&
             bot.stamina > 25;
           if (dist <= 1.72) {
@@ -930,7 +991,11 @@ export class BotAI {
             for (const prop of snapshot.mapProps) {
               if (prop.cooldown > 0 || prop.kind === 'jump_pad') continue;
               if (Math.hypot(prop.x - bot.x, prop.z - bot.z) < 1.65) {
-                if (prop.kind === 'cannon' || (prop.kind === 'hazard_button' && difficulty !== 'chill')) {
+                const allowHazardBtn =
+                  safeDifficulty === 'hard' ||
+                  safeDifficulty === 'insane' ||
+                  (safeDifficulty === 'medium' && this.nextRand(mem) < 0.5);
+                if (prop.kind === 'cannon' || (prop.kind === 'hazard_button' && allowHazardBtn)) {
                   punch = true;
                   mem.actionCooldown = tuning.attackMin + 0.3;
                   break;
@@ -940,18 +1005,28 @@ export class BotAI {
           }
 
           // Smart defensive dodge/guard against enemy heavy charges or dropkicks
-          if (
+          if (mem.guardHoldTimer > 0 && (bot.guardHp ?? 100) > 15 && !bot.weaponId) {
+            guard = true;
+          } else if (
             !bot.weaponId &&
             enemyDist < 2.8 &&
+            mem.defenseCooldown <= 0 &&
             (chaseTarget.action === 'charge' ||
               chaseTarget.action === 'dropkick' ||
               chaseTarget.action === 'headbutt')
           ) {
-            if (personality === 'acrobat' && bot.stamina > 18 && mem.actionCooldown <= 0) {
+            mem.defenseCooldown = 0.35 + this.nextRand(mem) * 0.25;
+            const dodgeProb =
+              personality === 'acrobat'
+                ? Math.min(0.65, tuning.dodgeChance * 1.45)
+                : tuning.dodgeChance;
+            const defRoll = this.nextRand(mem);
+            if (bot.stamina > 18 && mem.actionCooldown <= 0 && defRoll < dodgeProb) {
               dodge = true;
-              mem.actionCooldown = 0.55;
-            } else if ((bot.guardHp ?? 100) > 20 && difficulty === 'chaos' && this.nextRand(mem) < 0.45) {
+              mem.actionCooldown = Math.max(0.65, tuning.attackMin);
+            } else if ((bot.guardHp ?? 100) > 20 && defRoll < dodgeProb + tuning.guardChance) {
               guard = true;
+              mem.guardHoldTimer = 0.35;
             }
           }
 
@@ -970,9 +1045,9 @@ export class BotAI {
           moveZ = vz / vLen;
 
           sprint =
-            tuning.sprintWhenChasing &&
-            dist > (difficulty === 'chaos' ? 2.5 : 3.5) &&
-            bot.stamina > 32;
+            bot.stamina > 32 &&
+            ((tuning.sprintWhenChasing && dist > (safeDifficulty === 'insane' ? 2.5 : 3.5)) ||
+              (safeDifficulty === 'medium' && dist > 6.5));
 
           // Playful chill pause/emote when far away
           if (
@@ -981,7 +1056,7 @@ export class BotAI {
             dist > 3.2 &&
             this.nextRand(mem) < tuning.emoteChance * dt * 2.5
           ) {
-            emote = difficulty === 'chill' ? 'wave' : 'dance';
+            emote = safeDifficulty === 'easy' ? 'wave' : 'dance';
             mem.emoteCooldown = 8.0 + this.nextRand(mem) * 5.0;
           }
 
@@ -1055,31 +1130,37 @@ export class BotAI {
                 : tuning.dropkickCd;
 
             if (bot.weaponType === 'banana' && enemyDist <= 3.6) {
-              punch = true;
-              mem.actionCooldown = 0.75 + this.nextRand(mem) * 0.45;
+              if (this.nextRand(mem) >= tuning.missChance) {
+                punch = true;
+              }
+              mem.actionCooldown = Math.max(0.75, tuning.attackMin) + this.nextRand(mem) * 0.45;
             } else if (enemyDist <= attackRange && aligned) {
-              const roll = this.nextRand(mem);
-              const wantsHeadbutt =
-                !bot.weaponType &&
-                (chaseTarget.hp <= 50 || personality === 'brawler') &&
-                roll < headbuttWeight;
-
-              if (wantsHeadbutt) {
-                headbutt = true;
-                mem.actionCooldown = tuning.attackMin + 0.32;
-              } else if (bot.weaponType || roll < 1 - dropkickWeight || mem.dropkickCooldown > 0) {
-                punch = true;
+              if (tuning.missChance > 0 && this.nextRand(mem) < tuning.missChance) {
                 mem.actionCooldown = tuning.attackMin + this.nextRand(mem) * tuning.attackRange;
-              } else if (
-                bot.stamina > 32 &&
-                arena.isOverSafeGround(bot.x + fx * 4.4, bot.z + fz * 4.4, 0.55)
-              ) {
-                dropkick = true;
-                mem.actionCooldown = tuning.attackMin + 0.45;
-                mem.dropkickCooldown = dropkickReset;
               } else {
-                punch = true;
-                mem.actionCooldown = tuning.attackMin + 0.1;
+                const roll = this.nextRand(mem);
+                const wantsHeadbutt =
+                  !bot.weaponType &&
+                  (chaseTarget.hp <= 50 || personality === 'brawler') &&
+                  roll < headbuttWeight;
+
+                if (wantsHeadbutt) {
+                  headbutt = true;
+                  mem.actionCooldown = tuning.attackMin + 0.32;
+                } else if (bot.weaponType || roll < 1 - dropkickWeight || mem.dropkickCooldown > 0) {
+                  punch = true;
+                  mem.actionCooldown = tuning.attackMin + this.nextRand(mem) * tuning.attackRange;
+                } else if (
+                  bot.stamina > 32 &&
+                  arena.isOverSafeGround(bot.x + fx * 4.4, bot.z + fz * 4.4, 0.55)
+                ) {
+                  dropkick = true;
+                  mem.actionCooldown = tuning.attackMin + 0.45;
+                  mem.dropkickCooldown = dropkickReset;
+                } else {
+                  punch = true;
+                  mem.actionCooldown = tuning.attackMin + 0.1;
+                }
               }
             } else if (
               !bot.weaponType &&
@@ -1091,9 +1172,13 @@ export class BotAI {
               arena.isOverSafeGround(bot.x + fx * 4.5, bot.z + fz * 4.5, 0.55) &&
               this.nextRand(mem) < dropkickWeight
             ) {
-              dropkick = true;
-              mem.actionCooldown = tuning.attackMin + 0.45;
-              mem.dropkickCooldown = dropkickReset;
+              if (tuning.missChance > 0 && this.nextRand(mem) < tuning.missChance) {
+                mem.actionCooldown = tuning.attackMin + 0.3;
+              } else {
+                dropkick = true;
+                mem.actionCooldown = tuning.attackMin + 0.45;
+                mem.dropkickCooldown = dropkickReset;
+              }
             }
           }
         } else {
@@ -1121,7 +1206,12 @@ export class BotAI {
       }
     }
 
-    if ((bot.ultCharge ?? 0) >= 100 && !(bot.ultActiveTimer && bot.ultActiveTimer > 0)) {
+    if (
+      (bot.ultCharge ?? 0) >= 100 &&
+      !(bot.ultActiveTimer && bot.ultActiveTimer > 0) &&
+      isDecisionTick &&
+      this.nextRand(mem) < tuning.ultChance
+    ) {
       if (
         (snapshot.boss && snapshot.boss.hp > 0 && Math.hypot(snapshot.boss.x - bot.x, snapshot.boss.z - bot.z) < 8.5) ||
         (nearestEnemy && this.distXZ(bot, nearestEnemy) < 6.8)
@@ -1133,7 +1223,7 @@ export class BotAI {
     // 7. Edge avoidance & wind counter-steering (skip center override during submarine stair climb or gauntlet race)
     const safe =
       (hazardUrgent && snapshot.map === 'submarine') || snapshot.hazard.map === 'gauntlet'
-        ? { moveX, moveZ, sprint, jump }
+        ? { moveX, moveZ, sprint, jump, recovering: hazardUrgent }
         : this.applyEdgeAndHazardSafety(
             bot,
             moveX,
@@ -1145,10 +1235,13 @@ export class BotAI {
             safeAnchor,
           );
 
+    const isRecovering = hazardUrgent || bombDanger || safe.recovering;
+    const throttle = isRecovering ? 1.0 : tuning.moveThrottle;
+
     return {
       ...DEFAULT_INPUT,
-      moveX: safe.moveX,
-      moveZ: safe.moveZ,
+      moveX: safe.moveX * throttle,
+      moveZ: safe.moveZ * throttle,
       sprint: safe.sprint,
       jump: safe.jump,
       punch,
@@ -1171,11 +1264,12 @@ export class BotAI {
     snapshot: GameSnapshot,
     arena: ArenaHandle,
     safeAnchor: { x: number; z: number },
-  ): { moveX: number; moveZ: number; sprint: boolean; jump: boolean } {
+  ): { moveX: number; moveZ: number; sprint: boolean; jump: boolean; recovering: boolean } {
     let mx = moveX;
     let mz = moveZ;
     let sp = sprint;
     let jp = jump;
+    let recovering = false;
 
     if (snapshot.hazard.map === 'skywing' && snapshot.hazard.windStrength > 1.5) {
       const windFactor = Math.min(0.65, snapshot.hazard.windStrength / 16);
@@ -1187,6 +1281,7 @@ export class BotAI {
     const aheadSafe = arena.isOverSafeGround(bot.x + mx * 1.6, bot.z + mz * 1.6, 0.35);
 
     if (!onSafe || !aheadSafe) {
+      recovering = true;
       const toCenterX = safeAnchor.x - bot.x;
       const toCenterZ = safeAnchor.z - bot.z;
       const len = Math.hypot(toCenterX, toCenterZ) || 1;
@@ -1215,7 +1310,7 @@ export class BotAI {
       mz = 0;
     }
 
-    return { moveX: mx, moveZ: mz, sprint: sp, jump: jp };
+    return { moveX: mx, moveZ: mz, sprint: sp, jump: jp, recovering };
   }
 
   private getSafeAnchor(

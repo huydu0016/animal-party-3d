@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { BossSnapshot, GameEvent, MapId, TrailId } from '../../shared/types';
 import { ULTIMATES } from '../../shared/constants';
+import { isSharedPbrTexture, tagSharedPbr } from './PbrAssetLibrary';
 
 const SWING_EDGE_WARM_TINT = new THREE.Color(0xfff4d2);
 const MAX_TEXT_TEXTURE_CACHE = 96;
@@ -25,6 +26,14 @@ interface ActorPoseHint {
 interface ParticleItem {
   mesh: THREE.Mesh;
   mat: THREE.MeshBasicMaterial;
+  sprite: THREE.Sprite;
+  spriteMat: THREE.SpriteMaterial;
+  useSprite: boolean;
+  isStreak: boolean;
+  spriteScaleMul: number;
+  spin2d: number;
+  fadeInRatio: number;
+  pos: THREE.Vector3;
   vel: THREE.Vector3;
   rotSpeed: THREE.Vector3;
   life: number;
@@ -63,8 +72,12 @@ type ParticleShape =
   | 'ribbon';
 
 interface FireballItem {
-  mesh: THREE.Mesh;
-  mat: THREE.MeshBasicMaterial;
+  group: THREE.Group;
+  coreSprite: THREE.Sprite;
+  coreMat: THREE.SpriteMaterial;
+  haloSprite: THREE.Sprite;
+  haloMat: THREE.SpriteMaterial;
+  spinSpeed: number;
   vel: THREE.Vector3;
   life: number;
   maxLife: number;
@@ -107,9 +120,11 @@ interface DecalItem {
 interface KoBeamItem {
   group: THREE.Group;
   outerMesh: THREE.Mesh;
-  outerMat: THREE.MeshBasicMaterial;
+  outerMat: THREE.ShaderMaterial;
   coreMesh: THREE.Mesh;
-  coreMat: THREE.MeshBasicMaterial;
+  coreMat: THREE.ShaderMaterial;
+  spineMesh: THREE.Mesh;
+  spineMat: THREE.MeshBasicMaterial;
   life: number;
   maxLife: number;
   widthScale: number;
@@ -119,8 +134,10 @@ interface KoBeamItem {
 
 interface LightningBoltItem {
   group: THREE.Group;
-  segments: THREE.Mesh[];
-  mat: THREE.MeshBasicMaterial;
+  outerSegments: THREE.Mesh[];
+  coreSegments: THREE.Mesh[];
+  outerMat: THREE.MeshBasicMaterial;
+  coreMat: THREE.MeshBasicMaterial;
   life: number;
   maxLife: number;
   baseOpacity: number;
@@ -131,8 +148,10 @@ interface BossLaserItem {
   group: THREE.Group;
   outerMesh: THREE.Mesh;
   coreMesh: THREE.Mesh;
-  outerMat: THREE.MeshBasicMaterial;
-  coreMat: THREE.MeshBasicMaterial;
+  spineMesh: THREE.Mesh;
+  outerMat: THREE.ShaderMaterial;
+  coreMat: THREE.ShaderMaterial;
+  spineMat: THREE.MeshBasicMaterial;
 }
 
 interface SwingArcItem {
@@ -151,10 +170,10 @@ interface SwingArcItem {
 }
 
 interface FinisherStarItem {
-  mesh: THREE.Mesh;
-  mat: THREE.MeshBasicMaterial;
+  sprite: THREE.Sprite;
+  mat: THREE.SpriteMaterial;
   vel: THREE.Vector3;
-  rotSpeed: THREE.Vector3;
+  spinSpeed: number;
   life: number;
   maxLife: number;
   startScale: number;
@@ -198,6 +217,14 @@ const EMOTE_TEXT_MAP: Record<string, string> = {
   help: '🆘 CỨU!',
 };
 
+function makeVfxSeededRng(seedInit: number): () => number {
+  let s = seedInit >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
 function easeOutBack(u: number): number {
   const c1 = 1.70158;
   const c3 = c1 + 1;
@@ -205,7 +232,7 @@ function easeOutBack(u: number): number {
 }
 
 /**
- * Builds a curved crescent smear ribbon with smooth alpha/brightness falloff via vertex colors.
+ * Builds a silky curved crescent slash ribbon with smooth UVs + chromatic vertex-color gradient.
  */
 function createCrescentArcGeometry(
   innerR: number,
@@ -216,33 +243,35 @@ function createCrescentArcGeometry(
   coreBias = false
 ): THREE.BufferGeometry {
   const positions: number[] = [];
+  const uvs: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
 
   for (let i = 0; i <= segments; i++) {
     const u = i / segments;
     const angle = startAngle + u * sweepAngle;
-    // Taper width toward tail (u=0) and sharp leading tip (u=1)
-    const widthProfile = Math.sin(Math.pow(u, 0.72) * Math.PI);
-    const localInner = THREE.MathUtils.lerp(outerR - 0.04, innerR, widthProfile);
+    // Taper width smoothly toward feathered tail (u=0) and sharp leading crest (u=1)
+    const widthProfile = Math.sin(Math.pow(u, 0.7) * Math.PI);
+    const localInner = THREE.MathUtils.lerp(outerR - 0.03, innerR, widthProfile);
     const localOuter = outerR;
 
     const cosA = Math.cos(angle);
     const sinA = Math.sin(angle);
 
-    // Note: rotateX(-PI/2) + rotateY(-PI/2) maps (cos, sin) to local sweep matching original swingArc
     positions.push(cosA * localInner, 0, -sinA * localInner);
     positions.push(cosA * localOuter, 0, -sinA * localOuter);
 
-    const leadBright = Math.pow(u, coreBias ? 1.4 : 0.78);
-    const tailFade = Math.sin(u * Math.PI);
-    const innerLum = (coreBias ? 0.6 : 0.36) * leadBright * (0.38 + 0.62 * tailFade);
-    const outerLum = (coreBias ? 1.0 : 0.96) * (0.36 + 0.64 * leadBright);
+    uvs.push(u, 0);
+    uvs.push(u, 1);
 
-    // Rich tail-to-hot-tip chromatic smear tint multiplied smoothly with outerMat.color
-    const rTint = THREE.MathUtils.lerp(0.68, 1.0, leadBright);
-    const gTint = THREE.MathUtils.lerp(0.76, 0.99, Math.pow(u, 1.15));
-    const bTint = THREE.MathUtils.lerp(1.0, 0.94, Math.pow(u, 1.8));
+    const leadBright = Math.pow(u, coreBias ? 1.35 : 0.74);
+    const tailFade = Math.sin(u * Math.PI);
+    const innerLum = (coreBias ? 0.65 : 0.42) * leadBright * (0.35 + 0.65 * tailFade);
+    const outerLum = (coreBias ? 1.0 : 0.98) * (0.38 + 0.62 * leadBright);
+
+    const rTint = THREE.MathUtils.lerp(0.72, 1.0, leadBright);
+    const gTint = THREE.MathUtils.lerp(0.78, 0.99, Math.pow(u, 1.12));
+    const bTint = THREE.MathUtils.lerp(1.0, 0.95, Math.pow(u, 1.75));
     colors.push(innerLum * rTint, innerLum * gTint, innerLum * bTint);
     colors.push(outerLum * rTint, outerLum * gTint, outerLum * bTint);
 
@@ -255,16 +284,169 @@ function createCrescentArcGeometry(
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
 }
 
+/**
+ * Builds intersecting axial planes along Z (or Y when vertical=true) for volumetric streaks,
+ * lightning plasma filaments, and inner beam cores with zero hard box/cylinder edges.
+ */
+function createCrossBeamGeometry(
+  width: number,
+  axisStart: number,
+  axisEnd: number,
+  planes = 2,
+  uvLongitudinalX = false,
+  verticalY = false
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const halfW = width * 0.5;
+
+  for (let p = 0; p < planes; p++) {
+    const theta = (p / planes) * Math.PI + (planes === 2 ? Math.PI * 0.25 : 0);
+    const dx = Math.cos(theta) * halfW;
+    const dy = Math.sin(theta) * halfW;
+    const base = p * 4;
+
+    if (verticalY) {
+      positions.push(
+        -dx, axisStart, -dy,
+        dx, axisStart, dy,
+        -dx, axisEnd, -dy,
+        dx, axisEnd, dy
+      );
+    } else {
+      positions.push(
+        -dx, -dy, axisStart,
+        dx, dy, axisStart,
+        -dx, -dy, axisEnd,
+        dx, dy, axisEnd
+      );
+    }
+
+    if (uvLongitudinalX) {
+      // U (0..1) runs from tail (axisStart) to leading head (axisEnd) for 256x64 sparkStreakTex
+      uvs.push(0, 0, 0, 1, 1, 0, 1, 1);
+    } else {
+      // U (0..1) runs across width, V (0..1) runs along beam axis for 128x256 beamGlowTex
+      uvs.push(0, 0, 1, 0, 0, 1, 1, 1);
+    }
+
+    indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds a gently curved, tapered ribbon/feather strip with smooth UVs (replacing flat boxes).
+ */
+function createCurvedFlutterGeometry(length: number, width: number, archHeight: number): THREE.BufferGeometry {
+  const segs = 5;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  for (let i = 0; i <= segs; i++) {
+    const u = i / segs;
+    const x = (u - 0.5) * length;
+    const taper = Math.sin(Math.pow(u, 0.8) * Math.PI * 0.92 + 0.12);
+    const halfW = width * 0.5 * Math.max(0.18, taper);
+    const zArch = Math.sin(u * Math.PI) * archHeight;
+
+    positions.push(x, -halfW, zArch);
+    positions.push(x, halfW, zArch);
+    uvs.push(u, 0);
+    uvs.push(u, 1);
+
+    if (i < segs) {
+      const base = i * 2;
+      indices.push(base, base + 1, base + 2);
+      indices.push(base + 1, base + 3, base + 2);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+const VOLUMETRIC_BEAM_VERT = /* glsl */ `
+varying vec2 vUv;
+varying vec3 vViewNormal;
+varying vec3 vViewDir;
+void main() {
+  vUv = uv;
+  vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+  vViewNormal = normalize(normalMatrix * normal);
+  vViewDir = normalize(-mvPos.xyz);
+  gl_Position = projectionMatrix * mvPos;
+}
+`;
+
+const VOLUMETRIC_BEAM_FRAG = /* glsl */ `
+uniform vec3 uColor;
+uniform float uOpacity;
+uniform float uTime;
+uniform float uRimPower;
+uniform float uTipFadeStart;
+varying vec2 vUv;
+varying vec3 vViewNormal;
+varying vec3 vViewDir;
+void main() {
+  float facing = abs(dot(normalize(vViewNormal), normalize(vViewDir)));
+  float radialGlow = pow(clamp(facing, 0.0, 1.0), uRimPower);
+  float baseFade = smoothstep(0.0, 0.11, vUv.y);
+  float tipFade = 1.0 - smoothstep(uTipFadeStart, 1.0, vUv.y);
+  float plasmaWave = 0.85 + 0.15 * sin(vUv.y * 26.0 - uTime * 18.0 + sin(vUv.x * 12.56637) * 1.2);
+  float alpha = radialGlow * baseFade * tipFade * plasmaWave * uOpacity;
+  vec3 hotColor = mix(uColor, vec3(1.0), radialGlow * 0.34);
+  gl_FragColor = vec4(hotColor, alpha);
+}
+`;
+
+function createVolumetricBeamMaterial(
+  colorHex: number,
+  opacity: number,
+  rimPower: number,
+  tipFadeStart: number
+): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(colorHex) },
+      uOpacity: { value: opacity },
+      uTime: { value: 0 },
+      uRimPower: { value: rimPower },
+      uTipFadeStart: { value: tipFadeStart },
+    },
+    vertexShader: VOLUMETRIC_BEAM_VERT,
+    fragmentShader: VOLUMETRIC_BEAM_FRAG,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+}
+
 export class VfxManager {
   public readonly root = new THREE.Group();
 
   private currentMap: MapId = 'submarine';
+  private vfxTime = 0;
   private readonly particles: ParticleItem[] = [];
   private readonly fireballs: FireballItem[] = [];
   private readonly rings: RingItem[] = [];
@@ -277,35 +459,45 @@ export class VfxManager {
   private readonly lightningBolts: LightningBoltItem[] = [];
   private readonly bossLasers: BossLaserItem[] = [];
   private readonly textTextureCache = new Map<string, THREE.CanvasTexture>();
+  private readonly ownedVfxTextures = new Set<THREE.Texture>();
   private readonly popupThrottle = new Map<string, number>();
 
-  private readonly sparkGeo = new THREE.OctahedronGeometry(0.13, 0);
-  private readonly sparkStreakGeo = new THREE.OctahedronGeometry(0.11, 0);
-  private readonly puffGeo = new THREE.SphereGeometry(0.17, 10, 8);
-  private readonly dropGeo = new THREE.SphereGeometry(0.13, 8, 8);
-  private readonly featherGeo = new THREE.PlaneGeometry(0.24, 0.11);
-  private readonly chipGeo = new THREE.BoxGeometry(0.19, 0.042, 0.088);
-  private readonly crystalGeo = new THREE.OctahedronGeometry(0.14, 0);
-  private readonly snowflakeGeo = this.createStarGeometry(0.145, 0.04, 6);
-  private readonly ribbonGeo = new THREE.PlaneGeometry(0.26, 0.085);
-  private readonly fireballGeo = new THREE.SphereGeometry(0.65, 16, 12);
-  private readonly starGeo = this.createStarGeometry(0.23, 0.088, 4);
-  private readonly ringGeo = new THREE.RingGeometry(0.32, 0.52, 28);
-  private readonly decalStreakGeo = new THREE.PlaneGeometry(0.15, 0.86);
-  private readonly decalScorchGeo = new THREE.CircleGeometry(0.9, 20);
-  private readonly koBeamOuterGeo = new THREE.CylinderGeometry(0.42, 2.05, 26, 18, 1, true);
-  private readonly koBeamCoreGeo = new THREE.CylinderGeometry(0.16, 0.78, 26, 12, 1, true);
-  private readonly lightningSegGeo = new THREE.BoxGeometry(0.068, 0.068, 1);
-  private readonly laserOuterGeo = new THREE.CylinderGeometry(0.44, 0.44, 1, 14, 1, true);
-  private readonly laserCoreGeo = new THREE.CylinderGeometry(0.18, 0.18, 1, 10, 1, true);
-  private readonly scorchTex: THREE.CanvasTexture;
-  private readonly swingArcGeo = createCrescentArcGeometry(0.62, 1.28, -Math.PI * 0.44, Math.PI * 0.88, 22, false);
-  private readonly swingCoreGeo = createCrescentArcGeometry(0.96, 1.29, -Math.PI * 0.36, Math.PI * 0.78, 20, true);
-  private readonly batArcGeo = createCrescentArcGeometry(0.7, 1.54, -Math.PI * 0.62, Math.PI * 1.22, 28, false);
-  private readonly batCoreGeo = createCrescentArcGeometry(1.14, 1.55, -Math.PI * 0.52, Math.PI * 1.12, 26, true);
-  private readonly trailRibGeo = createCrescentArcGeometry(0.46, 1.62, -Math.PI * 0.68, Math.PI * 1.24, 28, false);
-  private readonly confettiGeo = new THREE.PlaneGeometry(0.19, 0.1);
-  private readonly starConfettiGeo = this.createStarGeometry(0.12, 0.052, 5);
+  // High-res soft procedural VFX textures (all registered via tagSharedPbr + ownedVfxTextures)
+  private readonly softGlowTex: THREE.Texture;
+  private readonly smokeWispTex: THREE.Texture;
+  private readonly firePlasmaTex: THREE.Texture;
+  private readonly shockwaveTex: THREE.Texture;
+  private readonly sparkStreakTex: THREE.Texture;
+  private readonly flareStarTex: THREE.Texture;
+  private readonly splashSprayTex: THREE.Texture;
+  private readonly arcTrailTex: THREE.Texture;
+  private readonly beamGlowTex: THREE.Texture;
+  private readonly skateStreakTex: THREE.Texture;
+  private readonly scorchTex: THREE.Texture;
+
+  // Soft volumetric & ribbon geometries (zero Octahedron, Sphere, Box, or hard Ring primitives)
+  private readonly streakCrossGeo = createCrossBeamGeometry(0.18, -0.46, 0.24, 2, true, false);
+  private readonly featherGeo = createCurvedFlutterGeometry(0.28, 0.13, 0.028);
+  private readonly ribbonGeo = createCurvedFlutterGeometry(0.3, 0.1, 0.036);
+  private readonly chipGeo = createCurvedFlutterGeometry(0.22, 0.085, 0.018);
+  private readonly shockwavePlaneGeo = new THREE.PlaneGeometry(1.32, 1.32);
+  private readonly decalStreakGeo = new THREE.PlaneGeometry(0.22, 0.96);
+  private readonly decalScorchGeo = new THREE.PlaneGeometry(1.85, 1.85);
+  private readonly koBeamOuterGeo = new THREE.CylinderGeometry(0.55, 2.35, 26, 24, 1, true);
+  private readonly koBeamCoreGeo = new THREE.CylinderGeometry(0.22, 0.92, 26, 20, 1, true);
+  private readonly koBeamSpineGeo = createCrossBeamGeometry(1.35, 0, 26, 3, false, true);
+  private readonly lightningOuterSegGeo = createCrossBeamGeometry(0.26, -0.5, 0.5, 2, false, false);
+  private readonly lightningCoreSegGeo = createCrossBeamGeometry(0.095, -0.5, 0.5, 2, false, false);
+  private readonly laserOuterGeo = new THREE.CylinderGeometry(0.52, 0.52, 1, 20, 1, true);
+  private readonly laserCoreGeo = new THREE.CylinderGeometry(0.21, 0.21, 1, 16, 1, true);
+  private readonly laserSpineGeo = createCrossBeamGeometry(0.46, 0, 1, 2, false, false);
+  private readonly swingArcGeo = createCrescentArcGeometry(0.58, 1.32, -Math.PI * 0.46, Math.PI * 0.92, 34, false);
+  private readonly swingCoreGeo = createCrescentArcGeometry(0.92, 1.33, -Math.PI * 0.38, Math.PI * 0.82, 32, true);
+  private readonly batArcGeo = createCrescentArcGeometry(0.66, 1.58, -Math.PI * 0.64, Math.PI * 1.26, 40, false);
+  private readonly batCoreGeo = createCrescentArcGeometry(1.1, 1.59, -Math.PI * 0.54, Math.PI * 1.16, 38, true);
+  private readonly trailRibGeo = createCrescentArcGeometry(0.44, 1.66, -Math.PI * 0.7, Math.PI * 1.28, 40, false);
+  private readonly confettiGeo = createCurvedFlutterGeometry(0.21, 0.11, 0.022);
+  private readonly starConfettiGeo = new THREE.PlaneGeometry(0.28, 0.28);
 
   private readonly seenEventIds = new Set<string>();
   private readonly seenEventOrder: string[] = [];
@@ -318,12 +510,10 @@ export class VfxManager {
   private readonly boltAxisB = new THREE.Vector3();
   private readonly boltDir = new THREE.Vector3();
   private readonly boltMid = new THREE.Vector3();
+  private readonly ringTintTemp = new THREE.Color();
 
   constructor() {
-    this.sparkStreakGeo.scale(0.36, 0.36, 2.35);
-    this.dropGeo.scale(0.82, 1.35, 0.82);
-    this.crystalGeo.scale(0.46, 1.55, 0.46);
-    this.ringGeo.rotateX(-Math.PI / 2);
+    this.shockwavePlaneGeo.rotateX(-Math.PI / 2);
     this.decalStreakGeo.rotateX(-Math.PI / 2);
     this.decalScorchGeo.rotateX(-Math.PI / 2);
     this.koBeamOuterGeo.translate(0, 13, 0);
@@ -332,7 +522,18 @@ export class VfxManager {
     this.laserOuterGeo.translate(0, 0, 0.5);
     this.laserCoreGeo.rotateX(Math.PI / 2);
     this.laserCoreGeo.translate(0, 0, 0.5);
-    this.scorchTex = this.createScorchTexture();
+
+    this.softGlowTex = this.registerOwnedVfxTexture(this.createSoftGlowTexture());
+    this.smokeWispTex = this.registerOwnedVfxTexture(this.createSmokeWispTexture());
+    this.firePlasmaTex = this.registerOwnedVfxTexture(this.createFirePlasmaTexture());
+    this.shockwaveTex = this.registerOwnedVfxTexture(this.createShockwaveTexture());
+    this.sparkStreakTex = this.registerOwnedVfxTexture(this.createSparkStreakTexture());
+    this.flareStarTex = this.registerOwnedVfxTexture(this.createFlareStarTexture());
+    this.splashSprayTex = this.registerOwnedVfxTexture(this.createSplashSprayTexture());
+    this.arcTrailTex = this.registerOwnedVfxTexture(this.createArcTrailTexture());
+    this.beamGlowTex = this.registerOwnedVfxTexture(this.createBeamGlowTexture());
+    this.skateStreakTex = this.registerOwnedVfxTexture(this.createSkateStreakTexture());
+    this.scorchTex = this.registerOwnedVfxTexture(this.createScorchTexture());
 
     this.swingArcGeo.rotateY(-Math.PI / 2);
     this.swingCoreGeo.rotateY(-Math.PI / 2);
@@ -340,20 +541,43 @@ export class VfxManager {
     this.batCoreGeo.rotateY(-Math.PI / 2);
     this.trailRibGeo.rotateY(-Math.PI / 2);
 
-    // Pre-allocate particle pool (460 to support multi-stage explosions, bouncing sparks, snow & holiday fireworks)
+    // Pre-allocate hybrid particle pool (460: camera-facing volumetric sprites + 3D velocity streaks/ribbons)
     for (let i = 0; i < 460; i++) {
       const mat = new THREE.MeshBasicMaterial({
         color: 0xffffff,
+        map: this.sparkStreakTex,
         transparent: true,
         opacity: 1,
+        blending: THREE.AdditiveBlending,
         side: THREE.DoubleSide,
+        depthWrite: false,
       });
-      const mesh = new THREE.Mesh(this.sparkGeo, mat);
+      const mesh = new THREE.Mesh(this.streakCrossGeo, mat);
       mesh.visible = false;
       this.root.add(mesh);
+
+      const spriteMat = new THREE.SpriteMaterial({
+        color: 0xffffff,
+        map: this.smokeWispTex,
+        transparent: true,
+        opacity: 1,
+        depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(spriteMat);
+      sprite.visible = false;
+      this.root.add(sprite);
+
       this.particles.push({
         mesh,
         mat,
+        sprite,
+        spriteMat,
+        useSprite: true,
+        isStreak: false,
+        spriteScaleMul: 0.52,
+        spin2d: 0,
+        fadeInRatio: 0.14,
+        pos: new THREE.Vector3(),
         vel: new THREE.Vector3(),
         rotSpeed: new THREE.Vector3(),
         life: 0,
@@ -381,20 +605,40 @@ export class VfxManager {
       });
     }
 
-    // Pre-allocate multi-stage fireball & flash core pool (24)
+    // Pre-allocate layered volumetric plasma fireball & atmospheric bloom corona pool (24)
     for (let i = 0; i < 24; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0xffffff,
+      const group = new THREE.Group();
+      group.visible = false;
+
+      const haloMat = new THREE.SpriteMaterial({
+        color: 0xff8c24,
+        map: this.softGlowTex,
         transparent: true,
-        opacity: 1,
+        opacity: 0.72,
+        blending: THREE.AdditiveBlending,
         depthWrite: false,
       });
-      const mesh = new THREE.Mesh(this.fireballGeo, mat);
-      mesh.visible = false;
-      this.root.add(mesh);
+      const haloSprite = new THREE.Sprite(haloMat);
+
+      const coreMat = new THREE.SpriteMaterial({
+        color: 0xffffff,
+        map: this.firePlasmaTex,
+        transparent: true,
+        opacity: 1,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const coreSprite = new THREE.Sprite(coreMat);
+
+      group.add(haloSprite, coreSprite);
+      this.root.add(group);
       this.fireballs.push({
-        mesh,
-        mat,
+        group,
+        coreSprite,
+        coreMat,
+        haloSprite,
+        haloMat,
+        spinSpeed: (i % 2 === 0 ? 1 : -1) * (1.2 + (i % 5) * 0.35),
         vel: new THREE.Vector3(),
         life: 0,
         maxLife: 0.48,
@@ -409,16 +653,18 @@ export class VfxManager {
       });
     }
 
-    // Pre-allocate shockwave & ripple ring pool (42)
+    // Pre-allocate pixel-smooth shockwave & water ripple wavefront pool (42 — zero polygonal RingGeometry edges)
     for (let i = 0; i < 42; i++) {
       const mat = new THREE.MeshBasicMaterial({
         color: 0xffffff,
+        map: this.shockwaveTex,
         transparent: true,
         opacity: 0.85,
+        blending: THREE.AdditiveBlending,
         side: THREE.DoubleSide,
         depthWrite: false,
       });
-      const mesh = new THREE.Mesh(this.ringGeo, mat);
+      const mesh = new THREE.Mesh(this.shockwavePlaneGeo, mat);
       mesh.rotation.order = 'YXZ';
       mesh.visible = false;
       this.root.add(mesh);
@@ -436,7 +682,7 @@ export class VfxManager {
       });
     }
 
-    // Pre-allocate multi-layered anime/Pixar motion-trail weapon swing arc pool (24)
+    // Pre-allocate silky alpha-feathered motion-blur weapon slash crescent pool (24)
     for (let i = 0; i < 24; i++) {
       const group = new THREE.Group();
       group.rotation.order = 'YXZ';
@@ -444,9 +690,10 @@ export class VfxManager {
 
       const edgeGlowMat = new THREE.MeshBasicMaterial({
         color: 0xffb703,
+        map: this.arcTrailTex,
         vertexColors: true,
         transparent: true,
-        opacity: 0.68,
+        opacity: 0.76,
         blending: THREE.AdditiveBlending,
         side: THREE.DoubleSide,
         depthWrite: false,
@@ -456,9 +703,11 @@ export class VfxManager {
 
       const outerMat = new THREE.MeshBasicMaterial({
         color: 0xffe066,
+        map: this.arcTrailTex,
         vertexColors: true,
         transparent: true,
-        opacity: 0.92,
+        opacity: 0.94,
+        blending: THREE.AdditiveBlending,
         side: THREE.DoubleSide,
         depthWrite: false,
       });
@@ -466,15 +715,16 @@ export class VfxManager {
 
       const coreMat = new THREE.MeshBasicMaterial({
         color: 0xffffff,
+        map: this.arcTrailTex,
         vertexColors: true,
         transparent: true,
-        opacity: 0.95,
+        opacity: 0.98,
         blending: THREE.AdditiveBlending,
         side: THREE.DoubleSide,
         depthWrite: false,
       });
       const coreMesh = new THREE.Mesh(this.swingCoreGeo, coreMat);
-      coreMesh.position.y = 0.016;
+      coreMesh.position.y = 0.014;
 
       group.add(edgeGlowMesh, outerMesh, coreMesh);
       this.root.add(group);
@@ -494,22 +744,24 @@ export class VfxManager {
       });
     }
 
-    // Pre-allocate comic finisher star burst pool (40)
+    // Pre-allocate sleek optical 4-point lens-flare finisher burst pool (40)
     for (let i = 0; i < 40; i++) {
-      const mat = new THREE.MeshBasicMaterial({
+      const mat = new THREE.SpriteMaterial({
         color: 0xffd13b,
+        map: this.flareStarTex,
         transparent: true,
         opacity: 1,
-        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
       });
-      const mesh = new THREE.Mesh(this.starGeo, mat);
-      mesh.visible = false;
-      this.root.add(mesh);
+      const sprite = new THREE.Sprite(mat);
+      sprite.visible = false;
+      this.root.add(sprite);
       this.finisherStars.push({
-        mesh,
+        sprite,
         mat,
         vel: new THREE.Vector3(),
-        rotSpeed: new THREE.Vector3(),
+        spinSpeed: 4,
         life: 0,
         maxLife: 0.6,
         startScale: 1.5,
@@ -542,12 +794,17 @@ export class VfxManager {
       });
     }
 
-    // Pre-allocate celebratory golden podium confetti pool (110)
+    // Pre-allocate celebratory golden podium confetti & optical sparkle pool (110)
     for (let i = 0; i < 110; i++) {
       const isStar = i % 5 === 0;
-      const colorHex = isStar ? 0xffd700 : CONFETTI_COLORS[i % CONFETTI_COLORS.length];
+      const colorHex = isStar ? 0xffea75 : CONFETTI_COLORS[i % CONFETTI_COLORS.length];
       const mat = new THREE.MeshBasicMaterial({
         color: colorHex,
+        map: isStar ? this.flareStarTex : this.arcTrailTex,
+        transparent: true,
+        opacity: isStar ? 0.96 : 0.94,
+        blending: isStar ? THREE.AdditiveBlending : THREE.NormalBlending,
+        depthWrite: !isStar,
         side: THREE.DoubleSide,
       });
       const mesh = new THREE.Mesh(isStar ? this.starConfettiGeo : this.confettiGeo, mat);
@@ -562,10 +819,11 @@ export class VfxManager {
       });
     }
 
-    // Pre-allocate pooled floor decals (64 — ice-skate scratches & blast scorches)
+    // Pre-allocate pooled floor decals (64 — feathered ice-skate scratches & soft blast scorches)
     for (let i = 0; i < 64; i++) {
       const mat = new THREE.MeshBasicMaterial({
         color: 0xffffff,
+        map: this.skateStreakTex,
         transparent: true,
         opacity: 0.5,
         depthWrite: false,
@@ -592,30 +850,28 @@ export class VfxManager {
       });
     }
 
-    // Pre-allocate colossal Smash-style KO sky-beam pillars (12)
+    // Pre-allocate volumetric Fresnel KO sky-beam pillars (12 — zero hard cylinder edges)
     for (let i = 0; i < 12; i++) {
       const group = new THREE.Group();
       group.visible = false;
-      const outerMat = new THREE.MeshBasicMaterial({
-        color: 0xffd13b,
-        transparent: true,
-        opacity: 0.42,
-        blending: THREE.AdditiveBlending,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      });
+      const outerMat = createVolumetricBeamMaterial(0xffd13b, 0.52, 1.95, 0.55);
       const outerMesh = new THREE.Mesh(this.koBeamOuterGeo, outerMat);
 
-      const coreMat = new THREE.MeshBasicMaterial({
+      const coreMat = createVolumetricBeamMaterial(0xffffff, 0.72, 3.1, 0.62);
+      const coreMesh = new THREE.Mesh(this.koBeamCoreGeo, coreMat);
+
+      const spineMat = new THREE.MeshBasicMaterial({
         color: 0xffffff,
+        map: this.beamGlowTex,
         transparent: true,
-        opacity: 0.55,
+        opacity: 0.68,
         blending: THREE.AdditiveBlending,
         side: THREE.DoubleSide,
         depthWrite: false,
       });
-      const coreMesh = new THREE.Mesh(this.koBeamCoreGeo, coreMat);
-      group.add(outerMesh, coreMesh);
+      const spineMesh = new THREE.Mesh(this.koBeamSpineGeo, spineMat);
+
+      group.add(outerMesh, coreMesh, spineMesh);
       this.root.add(group);
       this.koBeams.push({
         group,
@@ -623,6 +879,8 @@ export class VfxManager {
         outerMat,
         coreMesh,
         coreMat,
+        spineMesh,
+        spineMat,
         life: 0,
         maxLife: 0.75,
         widthScale: 1,
@@ -631,28 +889,44 @@ export class VfxManager {
       });
     }
 
-    // Pre-allocate jagged 3D lightning arcs (16 bolts × 8 segments)
+    // Pre-allocate dual-shell glowing plasma lightning arcs (16 bolts × 8 segments — zero BoxGeometry bricks)
     for (let i = 0; i < 16; i++) {
       const group = new THREE.Group();
       group.visible = false;
-      const mat = new THREE.MeshBasicMaterial({
+      const outerMat = new THREE.MeshBasicMaterial({
         color: 0x38e8ff,
+        map: this.beamGlowTex,
         transparent: true,
-        opacity: 0.88,
+        opacity: 0.85,
         blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
         depthWrite: false,
       });
-      const segments: THREE.Mesh[] = [];
+      const coreMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        map: this.beamGlowTex,
+        transparent: true,
+        opacity: 0.96,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const outerSegments: THREE.Mesh[] = [];
+      const coreSegments: THREE.Mesh[] = [];
       for (let s = 0; s < 8; s++) {
-        const seg = new THREE.Mesh(this.lightningSegGeo, mat);
-        group.add(seg);
-        segments.push(seg);
+        const outerSeg = new THREE.Mesh(this.lightningOuterSegGeo, outerMat);
+        const coreSeg = new THREE.Mesh(this.lightningCoreSegGeo, coreMat);
+        group.add(outerSeg, coreSeg);
+        outerSegments.push(outerSeg);
+        coreSegments.push(coreSeg);
       }
       this.root.add(group);
       this.lightningBolts.push({
         group,
-        segments,
-        mat,
+        outerSegments,
+        coreSegments,
+        outerMat,
+        coreMat,
         life: 0,
         maxLife: 0.22,
         baseOpacity: 0.88,
@@ -660,31 +934,27 @@ export class VfxManager {
       });
     }
 
-    // Pre-allocate 3D Mecha-Void Laser Beam pool (4)
+    // Pre-allocate volumetric Mecha-Void Laser Beam pool (4 — Fresnel shader hull + soft plasma spine)
     for (let i = 0; i < 4; i++) {
       const group = new THREE.Group();
       group.visible = false;
-      const outerMat = new THREE.MeshBasicMaterial({
-        color: 0xc026d3,
-        transparent: true,
-        opacity: 0.48,
-        blending: THREE.AdditiveBlending,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      });
+      const outerMat = createVolumetricBeamMaterial(0xc026d3, 0.58, 2.0, 0.86);
       const outerMesh = new THREE.Mesh(this.laserOuterGeo, outerMat);
-      const coreMat = new THREE.MeshBasicMaterial({
-        color: 0xe0f2fe,
+      const coreMat = createVolumetricBeamMaterial(0xf0f9ff, 0.92, 3.25, 0.9);
+      const coreMesh = new THREE.Mesh(this.laserCoreGeo, coreMat);
+      const spineMat = new THREE.MeshBasicMaterial({
+        color: 0xf5d0fe,
+        map: this.beamGlowTex,
         transparent: true,
-        opacity: 0.85,
+        opacity: 0.8,
         blending: THREE.AdditiveBlending,
         side: THREE.DoubleSide,
         depthWrite: false,
       });
-      const coreMesh = new THREE.Mesh(this.laserCoreGeo, coreMat);
-      group.add(outerMesh, coreMesh);
+      const spineMesh = new THREE.Mesh(this.laserSpineGeo, spineMat);
+      group.add(outerMesh, coreMesh, spineMesh);
       this.root.add(group);
-      this.bossLasers.push({ group, outerMesh, coreMesh, outerMat, coreMat });
+      this.bossLasers.push({ group, outerMesh, coreMesh, spineMesh, outerMat, coreMat, spineMat });
     }
   }
 
@@ -2028,8 +2298,8 @@ export class VfxManager {
       slot.endScaleZ = 1.15;
       slot.baseOpacity = 0.42;
       slot.mesh.geometry = this.decalStreakGeo;
-      if (slot.mat.map !== null) {
-        slot.mat.map = null;
+      if (slot.mat.map !== this.skateStreakTex) {
+        slot.mat.map = this.skateStreakTex;
         slot.mat.needsUpdate = true;
       }
       slot.mat.color.setHex(0xf1f9ff);
@@ -2189,7 +2459,8 @@ export class VfxManager {
         startScale: 0.55,
         endScale: 0.1,
         baseOpacity: 0.82,
-        shape: Math.random() > 0.35 ? 'puff' : 'spark',
+        shape: Math.random() > 0.35 ? 'snowflake' : 'puff',
+        twinkleSpeed: 14,
       });
     }
   }
@@ -2234,10 +2505,17 @@ export class VfxManager {
       slot.heightScale = heightScale;
       slot.group.position.set(x, y - 0.5, z);
       slot.group.scale.set(widthScale, heightScale, widthScale);
-      slot.outerMat.color.setHex(colorHex);
-      slot.outerMat.opacity = 0.42;
-      slot.coreMat.color.setHex(0xffffff).lerp(slot.outerMat.color, 0.25);
-      slot.coreMat.opacity = 0.56;
+      const outerCol = slot.outerMat.uniforms.uColor.value as THREE.Color;
+      outerCol.setHex(colorHex);
+      slot.outerMat.uniforms.uOpacity.value = 0.52;
+      slot.outerMat.uniforms.uTime.value = this.vfxTime;
+      const coreCol = slot.coreMat.uniforms.uColor.value as THREE.Color;
+      coreCol.setHex(0xffffff).lerp(outerCol, 0.22);
+      slot.coreMat.uniforms.uOpacity.value = 0.72;
+      slot.coreMat.uniforms.uTime.value = this.vfxTime;
+      slot.spineMat.color.setHex(0xffffff).lerp(outerCol, 0.18);
+      slot.spineMat.opacity = 0.68;
+      slot.spineMesh.rotation.y = Math.random() * Math.PI;
       slot.group.visible = true;
     }
 
@@ -2291,8 +2569,10 @@ export class VfxManager {
     slot.life = 0;
     slot.maxLife = 0.22;
     slot.baseOpacity = opacity;
-    slot.mat.color.setHex(colorHex);
-    slot.mat.opacity = opacity;
+    slot.outerMat.color.setHex(colorHex);
+    slot.outerMat.opacity = opacity * 0.9;
+    slot.coreMat.color.setHex(0xffffff).lerp(slot.outerMat.color, 0.18);
+    slot.coreMat.opacity = Math.min(1, opacity * 1.08);
 
     this.boltDir.set(x2 - x1, y2 - y1, z2 - z1);
     const totalLen = Math.max(0.1, this.boltDir.length());
@@ -2315,23 +2595,32 @@ export class VfxManager {
         THREE.MathUtils.lerp(z1, z2, u)
       );
       if (i > 0 && i < 8) {
-        const jA = (Math.random() - 0.5) * 2 * jitterScale;
-        const jB = (Math.random() - 0.5) * 2 * jitterScale;
+        const envelope = Math.sin(u * Math.PI);
+        const jA = (Math.random() - 0.5) * 2 * jitterScale * (0.45 + 0.55 * envelope);
+        const jB = (Math.random() - 0.5) * 2 * jitterScale * (0.45 + 0.55 * envelope);
         pt.addScaledVector(this.boltAxisA, jA);
         pt.addScaledVector(this.boltAxisB, jB);
       }
     }
 
-    const thickness = Math.max(0.65, Math.min(2.8, totalLen * 0.08));
+    const thickness = Math.max(0.7, Math.min(2.8, totalLen * 0.085));
     for (let s = 0; s < 8; s++) {
       const a = this.boltPointsTemp[s];
       const b = this.boltPointsTemp[s + 1];
       this.boltMid.addVectors(a, b).multiplyScalar(0.5);
       const segLen = Math.max(0.05, a.distanceTo(b));
-      const mesh = slot.segments[s];
-      mesh.position.copy(this.boltMid);
-      mesh.lookAt(b);
-      mesh.scale.set(thickness, thickness, segLen * 1.08);
+      const endTaper = 0.72 + 0.28 * Math.sin(((s + 0.5) / 8) * Math.PI);
+      const segThickness = thickness * endTaper;
+
+      const outerMesh = slot.outerSegments[s];
+      outerMesh.position.copy(this.boltMid);
+      outerMesh.lookAt(b);
+      outerMesh.scale.set(segThickness, segThickness, segLen * 1.12);
+
+      const coreMesh = slot.coreSegments[s];
+      coreMesh.position.copy(this.boltMid);
+      coreMesh.lookAt(b);
+      coreMesh.scale.set(segThickness, segThickness, segLen * 1.1);
     }
     slot.group.visible = true;
   }
@@ -2445,8 +2734,12 @@ export class VfxManager {
       beam.group.position.set(t.x, t.y + 0.94, t.z);
       beam.group.rotation.set(0, t.angle ?? 0, 0);
       beam.group.scale.set(pulse, pulse, len);
-      beam.outerMat.opacity = 0.44 + Math.sin(time * 28) * 0.1;
-      beam.coreMat.opacity = 0.82;
+      beam.outerMat.uniforms.uOpacity.value = 0.54 + Math.sin(time * 28) * 0.1;
+      beam.outerMat.uniforms.uTime.value = time;
+      beam.coreMat.uniforms.uOpacity.value = 0.9 + Math.sin(time * 42) * 0.08;
+      beam.coreMat.uniforms.uTime.value = time;
+      beam.spineMat.opacity = 0.78 + Math.sin(time * 34) * 0.12;
+      beam.spineMesh.rotation.z = time * 4.5;
     }
     for (let i = used; i < this.bossLasers.length; i++) {
       this.bossLasers[i].group.visible = false;
@@ -2464,34 +2757,314 @@ export class VfxManager {
     return oldest;
   }
 
-  private createScorchTexture(): THREE.CanvasTexture {
-    const canvas = document.createElement('canvas');
-    canvas.width = 128;
-    canvas.height = 128;
-    const ctx = canvas.getContext('2d')!;
-    const grad = ctx.createRadialGradient(64, 64, 6, 64, 64, 62);
-    grad.addColorStop(0, 'rgba(18, 14, 22, 0.88)');
-    grad.addColorStop(0.42, 'rgba(34, 24, 26, 0.62)');
-    grad.addColorStop(0.75, 'rgba(48, 32, 24, 0.22)');
-    grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 128, 128);
-    // Subtle jagged soot rays around crater rim
-    ctx.strokeStyle = 'rgba(24, 18, 22, 0.35)';
-    ctx.lineWidth = 4;
-    ctx.lineCap = 'round';
-    for (let i = 0; i < 12; i++) {
-      const a = (i / 12) * Math.PI * 2 + (i % 2) * 0.12;
-      const rIn = 22 + (i % 3) * 6;
-      const rOut = 48 + (i % 2) * 10;
-      ctx.beginPath();
-      ctx.moveTo(64 + Math.cos(a) * rIn, 64 + Math.sin(a) * rIn);
-      ctx.lineTo(64 + Math.cos(a) * rOut, 64 + Math.sin(a) * rOut);
-      ctx.stroke();
-    }
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.SRGBColorSpace;
+  private registerOwnedVfxTexture(tex: THREE.Texture): THREE.Texture {
+    tagSharedPbr(tex);
+    this.ownedVfxTextures.add(tex);
     return tex;
+  }
+
+  private createProceduralVfxTexture(
+    width: number,
+    height: number,
+    draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void
+  ): THREE.Texture {
+    if (typeof document !== 'undefined') {
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.clearRect(0, 0, width, height);
+        draw(ctx, width, height);
+        const tex = new THREE.CanvasTexture(canvas);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.wrapS = THREE.ClampToEdgeWrapping;
+        tex.wrapT = THREE.ClampToEdgeWrapping;
+        return tex;
+      }
+    }
+    const data = new Uint8Array(4 * 4 * 4);
+    for (let y = 0; y < 4; y++) {
+      for (let x = 0; x < 4; x++) {
+        const dx = (x - 1.5) / 1.5;
+        const dy = (y - 1.5) / 1.5;
+        const falloff = Math.max(0, 1 - Math.sqrt(dx * dx + dy * dy) * 0.72);
+        const idx = (y * 4 + x) * 4;
+        data[idx] = 255;
+        data[idx + 1] = 255;
+        data[idx + 2] = 255;
+        data[idx + 3] = Math.round(falloff * 255);
+      }
+    }
+    const fallback = new THREE.DataTexture(data, 4, 4, THREE.RGBAFormat);
+    fallback.colorSpace = THREE.SRGBColorSpace;
+    fallback.needsUpdate = true;
+    return fallback;
+  }
+
+  private createSoftGlowTexture(): THREE.Texture {
+    return this.createProceduralVfxTexture(128, 128, (ctx, w) => {
+      const c = w * 0.5;
+      const g = ctx.createRadialGradient(c, c, 0, c, c, c - 2);
+      g.addColorStop(0, 'rgba(255,255,255,1)');
+      g.addColorStop(0.24, 'rgba(255,255,255,0.72)');
+      g.addColorStop(0.55, 'rgba(255,255,255,0.24)');
+      g.addColorStop(0.84, 'rgba(255,255,255,0.05)');
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, w, w);
+    });
+  }
+
+  private createSmokeWispTexture(): THREE.Texture {
+    return this.createProceduralVfxTexture(128, 128, (ctx, w) => {
+      const c = w * 0.5;
+      const rng = makeVfxSeededRng(0x510ce1);
+      for (let i = 0; i < 14; i++) {
+        const ang = (i / 14) * Math.PI * 2 + rng() * 0.45;
+        const dist = (i < 3 ? 0.08 : 0.22 + rng() * 0.2) * c;
+        const px = c + Math.cos(ang) * dist;
+        const py = c + Math.sin(ang) * dist;
+        const rad = (0.34 + rng() * 0.24) * c;
+        const g = ctx.createRadialGradient(px, py, 0, px, py, rad);
+        g.addColorStop(0, `rgba(255,255,255,${(0.24 + rng() * 0.14).toFixed(3)})`);
+        g.addColorStop(0.58, 'rgba(255,255,255,0.09)');
+        g.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(px, py, rad, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalCompositeOperation = 'destination-in';
+      const mask = ctx.createRadialGradient(c, c, c * 0.18, c, c, c - 3);
+      mask.addColorStop(0, 'rgba(255,255,255,1)');
+      mask.addColorStop(0.68, 'rgba(255,255,255,0.76)');
+      mask.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = mask;
+      ctx.fillRect(0, 0, w, w);
+      ctx.globalCompositeOperation = 'source-over';
+    });
+  }
+
+  private createFirePlasmaTexture(): THREE.Texture {
+    return this.createProceduralVfxTexture(128, 128, (ctx, w) => {
+      const c = w * 0.5;
+      const base = ctx.createRadialGradient(c, c, 2, c, c, c - 3);
+      base.addColorStop(0, 'rgba(255,255,255,1)');
+      base.addColorStop(0.36, 'rgba(255,250,235,0.88)');
+      base.addColorStop(0.7, 'rgba(255,220,180,0.34)');
+      base.addColorStop(1, 'rgba(255,180,120,0)');
+      ctx.fillStyle = base;
+      ctx.fillRect(0, 0, w, w);
+      const rng = makeVfxSeededRng(0xf17e99);
+      for (let i = 0; i < 10; i++) {
+        const ang = (i / 10) * Math.PI * 2 + rng() * 0.3;
+        const px = c + Math.cos(ang) * c * (0.2 + rng() * 0.22);
+        const py = c + Math.sin(ang) * c * (0.2 + rng() * 0.22);
+        const rad = c * (0.26 + rng() * 0.18);
+        const lobe = ctx.createRadialGradient(px, py, 0, px, py, rad);
+        lobe.addColorStop(0, 'rgba(255,255,255,0.42)');
+        lobe.addColorStop(0.65, 'rgba(255,236,200,0.14)');
+        lobe.addColorStop(1, 'rgba(255,200,150,0)');
+        ctx.fillStyle = lobe;
+        ctx.beginPath();
+        ctx.arc(px, py, rad, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    });
+  }
+
+  private createShockwaveTexture(): THREE.Texture {
+    return this.createProceduralVfxTexture(256, 256, (ctx, w) => {
+      const c = w * 0.5;
+      const g = ctx.createRadialGradient(c, c, 0, c, c, c - 2);
+      g.addColorStop(0, 'rgba(255,255,255,0)');
+      g.addColorStop(0.42, 'rgba(255,255,255,0.02)');
+      g.addColorStop(0.56, 'rgba(255,255,255,0.16)');
+      g.addColorStop(0.66, 'rgba(255,255,255,0.08)');
+      g.addColorStop(0.77, 'rgba(255,255,255,0.68)');
+      g.addColorStop(0.83, 'rgba(255,255,255,1)');
+      g.addColorStop(0.9, 'rgba(255,255,255,0.34)');
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, w, w);
+    });
+  }
+
+  private createSparkStreakTexture(): THREE.Texture {
+    return this.createProceduralVfxTexture(256, 64, (ctx, w, h) => {
+      const lon = ctx.createLinearGradient(0, 0, w, 0);
+      lon.addColorStop(0, 'rgba(255,255,255,0)');
+      lon.addColorStop(0.28, 'rgba(255,255,255,0.22)');
+      lon.addColorStop(0.68, 'rgba(255,255,255,0.78)');
+      lon.addColorStop(0.86, 'rgba(255,255,255,1)');
+      lon.addColorStop(0.96, 'rgba(255,255,255,0.55)');
+      lon.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = lon;
+      ctx.fillRect(0, 0, w, h);
+      ctx.globalCompositeOperation = 'destination-in';
+      const lat = ctx.createLinearGradient(0, 0, 0, h);
+      lat.addColorStop(0, 'rgba(255,255,255,0)');
+      lat.addColorStop(0.28, 'rgba(255,255,255,0.38)');
+      lat.addColorStop(0.5, 'rgba(255,255,255,1)');
+      lat.addColorStop(0.72, 'rgba(255,255,255,0.38)');
+      lat.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = lat;
+      ctx.fillRect(0, 0, w, h);
+      ctx.globalCompositeOperation = 'source-over';
+    });
+  }
+
+  private createFlareStarTexture(): THREE.Texture {
+    return this.createProceduralVfxTexture(128, 128, (ctx, w) => {
+      const c = w * 0.5;
+      const core = ctx.createRadialGradient(c, c, 0, c, c, c * 0.62);
+      core.addColorStop(0, 'rgba(255,255,255,1)');
+      core.addColorStop(0.28, 'rgba(255,255,255,0.62)');
+      core.addColorStop(0.7, 'rgba(255,255,255,0.12)');
+      core.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = core;
+      ctx.fillRect(0, 0, w, w);
+      const drawRay = (angle: number, rx: number, ry: number, alpha: number) => {
+        ctx.save();
+        ctx.translate(c, c);
+        ctx.rotate(angle);
+        ctx.scale(rx, ry);
+        const rg = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+        rg.addColorStop(0, `rgba(255,255,255,${alpha})`);
+        rg.addColorStop(0.45, `rgba(255,255,255,${(alpha * 0.48).toFixed(3)})`);
+        rg.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = rg;
+        ctx.beginPath();
+        ctx.arc(0, 0, 1, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      };
+      drawRay(0, c * 0.94, c * 0.13, 0.96);
+      drawRay(Math.PI * 0.5, c * 0.94, c * 0.13, 0.96);
+      drawRay(Math.PI * 0.25, c * 0.54, c * 0.09, 0.58);
+      drawRay(-Math.PI * 0.25, c * 0.54, c * 0.09, 0.58);
+    });
+  }
+
+  private createSplashSprayTexture(): THREE.Texture {
+    return this.createProceduralVfxTexture(128, 128, (ctx, w) => {
+      const c = w * 0.5;
+      const mist = ctx.createRadialGradient(c, c, 2, c, c, c - 4);
+      mist.addColorStop(0, 'rgba(255,255,255,0.72)');
+      mist.addColorStop(0.55, 'rgba(255,255,255,0.28)');
+      mist.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = mist;
+      ctx.fillRect(0, 0, w, w);
+      const rng = makeVfxSeededRng(0x77a1cb);
+      for (let i = 0; i < 9; i++) {
+        const a = (i / 9) * Math.PI * 2 + rng() * 0.4;
+        const r = (i === 0 ? 0 : 0.18 + rng() * 0.34) * c;
+        const px = c + Math.cos(a) * r;
+        const py = c + Math.sin(a) * r;
+        const dr = (i === 0 ? 0.28 : 0.12 + rng() * 0.11) * c;
+        const dg = ctx.createRadialGradient(px - dr * 0.22, py - dr * 0.22, 0, px, py, dr);
+        dg.addColorStop(0, 'rgba(255,255,255,0.96)');
+        dg.addColorStop(0.65, 'rgba(255,255,255,0.45)');
+        dg.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = dg;
+        ctx.beginPath();
+        ctx.arc(px, py, dr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    });
+  }
+
+  private createArcTrailTexture(): THREE.Texture {
+    return this.createProceduralVfxTexture(256, 64, (ctx, w, h) => {
+      const sweep = ctx.createLinearGradient(0, 0, w, 0);
+      sweep.addColorStop(0, 'rgba(255,255,255,0)');
+      sweep.addColorStop(0.18, 'rgba(255,255,255,0.34)');
+      sweep.addColorStop(0.68, 'rgba(255,255,255,0.92)');
+      sweep.addColorStop(0.88, 'rgba(255,255,255,1)');
+      sweep.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = sweep;
+      ctx.fillRect(0, 0, w, h);
+      ctx.globalCompositeOperation = 'destination-in';
+      const radial = ctx.createLinearGradient(0, h, 0, 0);
+      radial.addColorStop(0, 'rgba(255,255,255,0)');
+      radial.addColorStop(0.22, 'rgba(255,255,255,0.42)');
+      radial.addColorStop(0.72, 'rgba(255,255,255,0.98)');
+      radial.addColorStop(0.9, 'rgba(255,255,255,0.88)');
+      radial.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = radial;
+      ctx.fillRect(0, 0, w, h);
+      ctx.globalCompositeOperation = 'source-over';
+    });
+  }
+
+  private createBeamGlowTexture(): THREE.Texture {
+    return this.createProceduralVfxTexture(128, 256, (ctx, w, h) => {
+      const lat = ctx.createLinearGradient(0, 0, w, 0);
+      lat.addColorStop(0, 'rgba(255,255,255,0)');
+      lat.addColorStop(0.28, 'rgba(255,255,255,0.35)');
+      lat.addColorStop(0.5, 'rgba(255,255,255,1)');
+      lat.addColorStop(0.72, 'rgba(255,255,255,0.35)');
+      lat.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = lat;
+      ctx.fillRect(0, 0, w, h);
+      ctx.globalCompositeOperation = 'destination-in';
+      const lon = ctx.createLinearGradient(0, 0, 0, h);
+      lon.addColorStop(0, 'rgba(255,255,255,0)');
+      lon.addColorStop(0.08, 'rgba(255,255,255,0.92)');
+      lon.addColorStop(0.92, 'rgba(255,255,255,0.92)');
+      lon.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = lon;
+      ctx.fillRect(0, 0, w, h);
+      ctx.globalCompositeOperation = 'source-over';
+    });
+  }
+
+  private createSkateStreakTexture(): THREE.Texture {
+    return this.createProceduralVfxTexture(64, 256, (ctx, w, h) => {
+      for (const cx of [w * 0.34, w * 0.66]) {
+        const blade = ctx.createLinearGradient(cx - 10, 0, cx + 10, 0);
+        blade.addColorStop(0, 'rgba(255,255,255,0)');
+        blade.addColorStop(0.5, 'rgba(255,255,255,0.92)');
+        blade.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = blade;
+        ctx.fillRect(cx - 10, 0, 20, h);
+      }
+      ctx.globalCompositeOperation = 'destination-in';
+      const taper = ctx.createLinearGradient(0, 0, 0, h);
+      taper.addColorStop(0, 'rgba(255,255,255,0)');
+      taper.addColorStop(0.18, 'rgba(255,255,255,0.88)');
+      taper.addColorStop(0.82, 'rgba(255,255,255,0.95)');
+      taper.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = taper;
+      ctx.fillRect(0, 0, w, h);
+      ctx.globalCompositeOperation = 'source-over';
+    });
+  }
+
+  private createScorchTexture(): THREE.Texture {
+    return this.createProceduralVfxTexture(128, 128, (ctx, w) => {
+      const c = w * 0.5;
+      const grad = ctx.createRadialGradient(c, c, 6, c, c, c - 2);
+      grad.addColorStop(0, 'rgba(18, 14, 22, 0.88)');
+      grad.addColorStop(0.42, 'rgba(34, 24, 26, 0.62)');
+      grad.addColorStop(0.75, 'rgba(48, 32, 24, 0.22)');
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, w);
+      ctx.strokeStyle = 'rgba(24, 18, 22, 0.34)';
+      ctx.lineWidth = 3.5;
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 12; i++) {
+        const a = (i / 12) * Math.PI * 2 + (i % 2) * 0.12;
+        const rIn = 20 + (i % 3) * 6;
+        const rOut = 46 + (i % 2) * 10;
+        ctx.beginPath();
+        ctx.moveTo(c + Math.cos(a) * rIn, c + Math.sin(a) * rIn);
+        ctx.lineTo(c + Math.cos(a) * rOut, c + Math.sin(a) * rOut);
+        ctx.stroke();
+      }
+    });
   }
 
   public setConfettiActive(active: boolean, center?: THREE.Vector3): void {
@@ -2513,33 +3086,42 @@ export class VfxManager {
   }
 
   public update(dt: number): void {
+    this.vfxTime += dt;
+
     for (const p of this.particles) {
       if (!p.active) continue;
       if (p.delay > 0) {
         p.delay -= dt;
         continue;
       }
-      if (!p.mesh.visible) {
-        p.mesh.visible = true;
-      }
 
       p.life += dt;
       if (p.life >= p.maxLife) {
         p.active = false;
         p.mesh.visible = false;
+        p.sprite.visible = false;
         continue;
       }
+
+      if (p.useSprite) {
+        if (!p.sprite.visible) p.sprite.visible = true;
+        if (p.mesh.visible) p.mesh.visible = false;
+      } else {
+        if (!p.mesh.visible) p.mesh.visible = true;
+        if (p.sprite.visible) p.sprite.visible = false;
+      }
+
       const t = p.life / p.maxLife;
 
       if (p.spiralSpeed !== 0) {
         p.spiralAngle += p.spiralSpeed * dt;
         p.spiralRadius += p.spiralGrow * dt;
-        const nextY = p.mesh.position.y + p.vel.y * dt;
+        const nextY = p.pos.y + p.vel.y * dt;
         const nextX = p.spiralCx + Math.cos(p.spiralAngle) * p.spiralRadius;
         const nextZ = p.spiralCz + Math.sin(p.spiralAngle) * p.spiralRadius;
-        p.vel.x = (nextX - p.mesh.position.x) / Math.max(dt, 1e-4);
-        p.vel.z = (nextZ - p.mesh.position.z) / Math.max(dt, 1e-4);
-        p.mesh.position.set(nextX, nextY, nextZ);
+        p.vel.x = (nextX - p.pos.x) / Math.max(dt, 1e-4);
+        p.vel.z = (nextZ - p.pos.z) / Math.max(dt, 1e-4);
+        p.pos.set(nextX, nextY, nextZ);
       } else {
         p.vel.y += p.gravity * dt;
         if (p.drag > 0) {
@@ -2547,9 +3129,9 @@ export class VfxManager {
           p.vel.x *= damp;
           p.vel.z *= damp;
         }
-        p.mesh.position.addScaledVector(p.vel, dt);
-        if (p.bounceFloorY !== null && p.mesh.position.y <= p.bounceFloorY && p.vel.y < 0 && p.bouncesLeft > 0) {
-          p.mesh.position.y = p.bounceFloorY;
+        p.pos.addScaledVector(p.vel, dt);
+        if (p.bounceFloorY !== null && p.pos.y <= p.bounceFloorY && p.vel.y < 0 && p.bouncesLeft > 0) {
+          p.pos.y = p.bounceFloorY;
           p.vel.y = Math.abs(p.vel.y) * 0.46;
           p.vel.x = p.vel.x * 0.72 + (Math.random() - 0.5) * 1.1;
           p.vel.z = p.vel.z * 0.72 + (Math.random() - 0.5) * 1.1;
@@ -2557,25 +3139,41 @@ export class VfxManager {
         }
       }
 
-      if (p.alignToVel && p.vel.lengthSq() > 0.04) {
-        p.mesh.lookAt(
-          p.mesh.position.x + p.vel.x,
-          p.mesh.position.y + p.vel.y,
-          p.mesh.position.z + p.vel.z
-        );
-      } else {
-        p.mesh.rotation.x += p.rotSpeed.x * dt;
-        p.mesh.rotation.y += p.rotSpeed.y * dt;
-        p.mesh.rotation.z += p.rotSpeed.z * dt;
-      }
-
-      if (p.useColorCool) {
-        p.mat.color.copy(p.colorHot).lerp(p.colorCool, Math.min(1, t * 1.15));
-      }
+      const fadeIn = p.fadeInRatio > 0 ? Math.min(1, t / p.fadeInRatio) : 1;
       const glintMul = p.twinkleSpeed > 0 ? 0.76 + 0.34 * Math.sin(p.life * p.twinkleSpeed) : 1;
       const scale = THREE.MathUtils.lerp(p.startScale, p.endScale, t) * glintMul;
-      p.mesh.scale.setScalar(scale);
-      p.mat.opacity = p.baseOpacity * (1 - t * t) * (p.twinkleSpeed > 0 ? Math.min(1, glintMul) : 1);
+      const opacity =
+        p.baseOpacity * fadeIn * (1 - t * t) * (p.twinkleSpeed > 0 ? Math.min(1, glintMul) : 1);
+
+      if (p.useSprite) {
+        p.sprite.position.copy(p.pos);
+        p.spriteMat.rotation += p.spin2d * dt;
+        if (p.useColorCool) {
+          p.spriteMat.color.copy(p.colorHot).lerp(p.colorCool, Math.min(1, t * 1.15));
+        }
+        const s = scale * p.spriteScaleMul;
+        p.sprite.scale.set(s, s, 1);
+        p.spriteMat.opacity = opacity;
+      } else {
+        p.mesh.position.copy(p.pos);
+        if (p.alignToVel && p.vel.lengthSq() > 0.02) {
+          p.mesh.lookAt(p.pos.x + p.vel.x, p.pos.y + p.vel.y, p.pos.z + p.vel.z);
+        } else {
+          p.mesh.rotation.x += p.rotSpeed.x * dt;
+          p.mesh.rotation.y += p.rotSpeed.y * dt;
+          p.mesh.rotation.z += p.rotSpeed.z * dt;
+        }
+        if (p.useColorCool) {
+          p.mat.color.copy(p.colorHot).lerp(p.colorCool, Math.min(1, t * 1.15));
+        }
+        if (p.isStreak) {
+          const stretch = THREE.MathUtils.clamp(0.75 + p.vel.length() * 0.095, 0.75, 2.35);
+          p.mesh.scale.set(scale, scale, scale * stretch);
+        } else {
+          p.mesh.scale.setScalar(scale);
+        }
+        p.mat.opacity = opacity;
+      }
     }
 
     for (const fb of this.fireballs) {
@@ -2584,27 +3182,35 @@ export class VfxManager {
         fb.delay -= dt;
         continue;
       }
-      if (!fb.mesh.visible) {
-        fb.mesh.visible = true;
+      if (!fb.group.visible) {
+        fb.group.visible = true;
       }
       fb.life += dt;
       if (fb.life >= fb.maxLife) {
         fb.active = false;
-        fb.mesh.visible = false;
+        fb.group.visible = false;
         continue;
       }
       const t = fb.life / fb.maxLife;
       const eased = 1 - Math.pow(1 - t, 2.4);
-      fb.mesh.position.addScaledVector(fb.vel, dt);
+      fb.group.position.addScaledVector(fb.vel, dt);
       fb.vel.multiplyScalar(Math.exp(-2.8 * dt));
-      fb.mesh.scale.setScalar(THREE.MathUtils.lerp(fb.startScale, fb.endScale, eased));
+      const curScale = THREE.MathUtils.lerp(fb.startScale, fb.endScale, eased);
+      fb.coreSprite.scale.set(curScale * 2.15, curScale * 2.15, 1);
+      fb.haloSprite.scale.set(curScale * 3.4, curScale * 3.4, 1);
+      fb.coreMat.rotation += fb.spinSpeed * dt;
+      fb.haloMat.rotation -= fb.spinSpeed * 0.45 * dt;
 
       if (t < 0.45) {
-        fb.mat.color.copy(fb.colorStart).lerp(fb.colorMid, t / 0.45);
+        fb.coreMat.color.copy(fb.colorStart).lerp(fb.colorMid, t / 0.45);
       } else {
-        fb.mat.color.copy(fb.colorMid).lerp(fb.colorEnd, (t - 0.45) / 0.55);
+        fb.coreMat.color.copy(fb.colorMid).lerp(fb.colorEnd, (t - 0.45) / 0.55);
       }
-      fb.mat.opacity = fb.baseOpacity * Math.pow(1 - t, 1.35);
+      fb.haloMat.color.copy(fb.colorMid).lerp(fb.colorEnd, t * 0.75);
+      const fadeIn = Math.min(1, t / 0.12);
+      const alpha = fb.baseOpacity * fadeIn * Math.pow(1 - t, 1.35);
+      fb.coreMat.opacity = alpha;
+      fb.haloMat.opacity = alpha * 0.66;
     }
 
     for (const r of this.rings) {
@@ -2623,13 +3229,14 @@ export class VfxManager {
         continue;
       }
       const t = r.life / r.maxLife;
-      const eased = 1 - (1 - t) * (1 - t);
+      const eased = 1 - Math.pow(1 - t, 2.2);
       const s = THREE.MathUtils.lerp(r.startScale, r.endScale, eased);
       r.mesh.scale.setScalar(s);
       if (r.riseSpeed !== 0) {
         r.mesh.position.y += r.riseSpeed * dt;
       }
-      r.mat.opacity = (1 - t) * r.baseOpacity;
+      const fadeIn = Math.min(1, t / 0.08);
+      r.mat.opacity = fadeIn * Math.pow(1 - t, 1.35) * r.baseOpacity;
     }
 
     for (const arc of this.swingArcs) {
@@ -2677,16 +3284,16 @@ export class VfxManager {
       st.life += dt;
       if (st.life >= st.maxLife) {
         st.active = false;
-        st.mesh.visible = false;
+        st.sprite.visible = false;
         continue;
       }
       const t = st.life / st.maxLife;
-      st.vel.y -= 10 * dt;
-      st.mesh.position.addScaledVector(st.vel, dt);
-      st.mesh.rotation.x += st.rotSpeed.x * dt;
-      st.mesh.rotation.y += st.rotSpeed.y * dt;
-      st.mesh.rotation.z += st.rotSpeed.z * dt;
-      st.mesh.scale.setScalar(THREE.MathUtils.lerp(st.startScale, 0.15, t));
+      st.vel.y -= 9.5 * dt;
+      st.vel.multiplyScalar(Math.exp(-1.4 * dt));
+      st.sprite.position.addScaledVector(st.vel, dt);
+      st.mat.rotation += st.spinSpeed * dt;
+      const s = THREE.MathUtils.lerp(st.startScale, 0.14, t) * 0.72;
+      st.sprite.scale.set(s, s, 1);
       st.mat.opacity = 1 - t * t;
     }
 
@@ -2774,8 +3381,12 @@ export class VfxManager {
         kb.widthScale * taper
       );
       const fade = Math.pow(1 - t, 1.45);
-      kb.outerMat.opacity = 0.42 * fade;
-      kb.coreMat.opacity = 0.56 * fade;
+      kb.outerMat.uniforms.uOpacity.value = 0.52 * fade;
+      kb.outerMat.uniforms.uTime.value = this.vfxTime;
+      kb.coreMat.uniforms.uOpacity.value = 0.72 * fade;
+      kb.coreMat.uniforms.uTime.value = this.vfxTime;
+      kb.spineMat.opacity = 0.68 * fade;
+      kb.spineMesh.rotation.y += dt * 3.2;
     }
 
     for (const lb of this.lightningBolts) {
@@ -2787,8 +3398,10 @@ export class VfxManager {
         continue;
       }
       const t = lb.life / lb.maxLife;
-      const flicker = Math.sin(t * 42) > -0.35 ? 1 : 0.35;
-      lb.mat.opacity = lb.baseOpacity * (1 - t) * flicker;
+      const flicker = Math.sin(t * 46) > -0.32 ? 1 : 0.36;
+      const alpha = lb.baseOpacity * (1 - t) * flicker;
+      lb.outerMat.opacity = alpha * 0.9;
+      lb.coreMat.opacity = Math.min(1, alpha * 1.12);
     }
 
     if (
@@ -2828,10 +3441,11 @@ export class VfxManager {
     for (const p of this.particles) {
       p.active = false;
       p.mesh.visible = false;
+      p.sprite.visible = false;
     }
     for (const fb of this.fireballs) {
       fb.active = false;
-      fb.mesh.visible = false;
+      fb.group.visible = false;
     }
     for (const r of this.rings) {
       r.active = false;
@@ -2858,7 +3472,7 @@ export class VfxManager {
     }
     for (const st of this.finisherStars) {
       st.active = false;
-      st.mesh.visible = false;
+      st.sprite.visible = false;
     }
     for (const pop of this.popups) {
       pop.active = false;
@@ -2871,18 +3485,21 @@ export class VfxManager {
 
   public dispose(): void {
     this.clear();
-    this.sparkGeo.dispose();
-    this.sparkStreakGeo.dispose();
-    this.puffGeo.dispose();
-    this.dropGeo.dispose();
+    this.streakCrossGeo.dispose();
     this.featherGeo.dispose();
-    this.chipGeo.dispose();
-    this.crystalGeo.dispose();
-    this.snowflakeGeo.dispose();
     this.ribbonGeo.dispose();
-    this.fireballGeo.dispose();
-    this.starGeo.dispose();
-    this.ringGeo.dispose();
+    this.chipGeo.dispose();
+    this.shockwavePlaneGeo.dispose();
+    this.decalStreakGeo.dispose();
+    this.decalScorchGeo.dispose();
+    this.koBeamOuterGeo.dispose();
+    this.koBeamCoreGeo.dispose();
+    this.koBeamSpineGeo.dispose();
+    this.lightningOuterSegGeo.dispose();
+    this.lightningCoreSegGeo.dispose();
+    this.laserOuterGeo.dispose();
+    this.laserCoreGeo.dispose();
+    this.laserSpineGeo.dispose();
     this.swingArcGeo.dispose();
     this.swingCoreGeo.dispose();
     this.batArcGeo.dispose();
@@ -2890,26 +3507,30 @@ export class VfxManager {
     this.trailRibGeo.dispose();
     this.confettiGeo.dispose();
     this.starConfettiGeo.dispose();
-    this.decalStreakGeo.dispose();
-    this.decalScorchGeo.dispose();
-    this.koBeamOuterGeo.dispose();
-    this.koBeamCoreGeo.dispose();
-    this.lightningSegGeo.dispose();
-    this.laserOuterGeo.dispose();
-    this.laserCoreGeo.dispose();
-    this.scorchTex.dispose();
-    for (const p of this.particles) p.mat.dispose();
-    for (const fb of this.fireballs) fb.mat.dispose();
+
+    for (const p of this.particles) {
+      p.mat.dispose();
+      p.spriteMat.dispose();
+    }
+    for (const fb of this.fireballs) {
+      fb.coreMat.dispose();
+      fb.haloMat.dispose();
+    }
     for (const r of this.rings) r.mat.dispose();
     for (const d of this.decals) d.mat.dispose();
     for (const kb of this.koBeams) {
       kb.outerMat.dispose();
       kb.coreMat.dispose();
+      kb.spineMat.dispose();
     }
-    for (const lb of this.lightningBolts) lb.mat.dispose();
+    for (const lb of this.lightningBolts) {
+      lb.outerMat.dispose();
+      lb.coreMat.dispose();
+    }
     for (const bl of this.bossLasers) {
       bl.outerMat.dispose();
       bl.coreMat.dispose();
+      bl.spineMat.dispose();
     }
     for (const arc of this.swingArcs) {
       arc.outerMat.dispose();
@@ -2919,22 +3540,18 @@ export class VfxManager {
     for (const st of this.finisherStars) st.mat.dispose();
     for (const pop of this.popups) pop.mat.dispose();
     for (const c of this.confetti) (c.mesh.material as THREE.Material).dispose();
-    for (const tex of this.textTextureCache.values()) tex.dispose();
-    this.textTextureCache.clear();
-  }
 
-  private createStarGeometry(outerR: number, innerR: number, spikes: number): THREE.BufferGeometry {
-    const shape = new THREE.Shape();
-    for (let i = 0; i < spikes * 2; i++) {
-      const r = i % 2 === 0 ? outerR : innerR;
-      const a = (i / (spikes * 2)) * Math.PI * 2;
-      const px = Math.cos(a) * r;
-      const py = Math.sin(a) * r;
-      if (i === 0) shape.moveTo(px, py);
-      else shape.lineTo(px, py);
+    for (const tex of this.ownedVfxTextures) {
+      tex.dispose();
     }
-    shape.closePath();
-    return new THREE.ShapeGeometry(shape);
+    this.ownedVfxTextures.clear();
+
+    for (const tex of this.textTextureCache.values()) {
+      if (!isSharedPbrTexture(tex)) {
+        tex.dispose();
+      }
+    }
+    this.textTextureCache.clear();
   }
 
   private spawnMultiStageExplosion(x: number, y: number, z: number, intensity: number): void {
@@ -3050,13 +3667,21 @@ export class VfxManager {
       fb.colorMid.setHex(colorMid);
       fb.colorEnd.setHex(colorEnd);
       fb.vel.copy(vel);
-      fb.mesh.position.set(x, y, z);
-      fb.mesh.scale.setScalar(startScale);
-      fb.mat.color.copy(fb.colorStart);
-      fb.mat.opacity = baseOpacity;
-      fb.mat.blending = additive ? THREE.AdditiveBlending : THREE.NormalBlending;
-      fb.mat.needsUpdate = true;
-      fb.mesh.visible = delay <= 0;
+      fb.group.position.set(x, y, z);
+      fb.coreSprite.scale.set(startScale * 2.15, startScale * 2.15, 1);
+      fb.haloSprite.scale.set(startScale * 3.4, startScale * 3.4, 1);
+      fb.coreMat.color.copy(fb.colorStart);
+      fb.coreMat.opacity = baseOpacity;
+      fb.coreMat.rotation = Math.random() * Math.PI * 2;
+      const targetBlending = additive ? THREE.AdditiveBlending : THREE.NormalBlending;
+      if (fb.coreMat.blending !== targetBlending) {
+        fb.coreMat.blending = targetBlending;
+        fb.coreMat.needsUpdate = true;
+      }
+      fb.haloMat.color.copy(fb.colorMid);
+      fb.haloMat.opacity = baseOpacity * 0.66;
+      fb.haloMat.rotation = Math.random() * Math.PI * 2;
+      fb.group.visible = delay <= 0;
       break;
     }
   }
@@ -3205,17 +3830,19 @@ export class VfxManager {
       st.life = 0;
       st.maxLife = maxLife + Math.random() * 0.16;
       st.startScale = scale * (0.85 + Math.random() * 0.45);
-      st.mesh.position.set(x, y, z);
-      st.mesh.scale.setScalar(st.startScale);
+      st.sprite.position.set(x, y, z);
+      const initS = st.startScale * 0.72;
+      st.sprite.scale.set(initS, initS, 1);
       st.vel.set(
         Math.cos(angle) * Math.cos(elev) * spd,
         Math.sin(elev) * spd + 1.6,
         Math.sin(angle) * Math.cos(elev) * spd
       );
-      st.rotSpeed.set(8 + Math.random() * 8, 8 + Math.random() * 8, 8 + Math.random() * 8);
+      st.spinSpeed = (spawned % 2 === 0 ? 1 : -1) * (4.5 + Math.random() * 5.5);
+      st.mat.rotation = Math.random() * Math.PI * 2;
       st.mat.color.setHex(colors[spawned % colors.length]);
       st.mat.opacity = 1;
-      st.mesh.visible = true;
+      st.sprite.visible = true;
 
       spawned += 1;
       if (spawned >= count) break;
@@ -3256,7 +3883,7 @@ export class VfxManager {
         endScale: shape === 'puff' ? scale * 1.45 : 0.08,
         baseOpacity: shape === 'puff' ? 0.85 : 1,
         shape,
-        alignToVel: shape === 'drop' || shape === 'streak',
+        alignToVel: shape === 'spark' || shape === 'streak',
         bounceFloorY,
         bouncesLeft: bounceFloorY !== null ? 1 : 0,
         twinkleSpeed: shape === 'snowflake' || shape === 'crystal' ? 18 : 0,
@@ -3303,7 +3930,6 @@ export class VfxManager {
       p.startScale = opts.startScale;
       p.endScale = opts.endScale;
       p.baseOpacity = opts.baseOpacity;
-      p.alignToVel = Boolean(opts.alignToVel);
       p.bounceFloorY = opts.bounceFloorY ?? null;
       p.bouncesLeft = opts.bouncesLeft ?? 0;
       p.useColorCool = opts.coolColor !== undefined;
@@ -3319,41 +3945,125 @@ export class VfxManager {
       p.spiralCx = opts.spiralCx ?? opts.x;
       p.spiralCz = opts.spiralCz ?? opts.z;
 
-      p.mesh.geometry =
-        opts.shape === 'puff'
-          ? this.puffGeo
-          : opts.shape === 'drop'
-          ? this.dropGeo
-          : opts.shape === 'feather'
-          ? this.featherGeo
-          : opts.shape === 'streak'
-          ? this.sparkStreakGeo
+      p.pos.set(opts.x, opts.y, opts.z);
+      p.vel.set(opts.vx, opts.vy, opts.vz);
+
+      const isSpriteShape =
+        opts.shape === 'puff' ||
+        opts.shape === 'drop' ||
+        opts.shape === 'snowflake' ||
+        opts.shape === 'crystal' ||
+        opts.shape === 'feather';
+
+      if (isSpriteShape) {
+        p.useSprite = true;
+        p.isStreak = false;
+        p.alignToVel = false;
+        const lum =
+          p.colorHot.r * 0.299 + p.colorHot.g * 0.587 + p.colorHot.b * 0.114;
+
+        let targetTex = this.smokeWispTex;
+        let targetBlend: THREE.Blending = THREE.NormalBlending;
+
+        if (opts.shape === 'puff') {
+          if (opts.gravity > 0.8 && lum > 0.45) {
+            targetTex = this.firePlasmaTex;
+            targetBlend = THREE.AdditiveBlending;
+            p.spriteScaleMul = 0.62;
+            p.fadeInRatio = 0.14;
+            p.spin2d = (Math.random() - 0.5) * 2.4;
+          } else if (p.twinkleSpeed > 0 || opts.baseOpacity < 0.55) {
+            targetTex = this.softGlowTex;
+            targetBlend = lum > 0.35 ? THREE.AdditiveBlending : THREE.NormalBlending;
+            p.spriteScaleMul = 0.68;
+            p.fadeInRatio = 0.18;
+            p.spin2d = (Math.random() - 0.5) * 1.2;
+          } else {
+            targetTex = this.smokeWispTex;
+            targetBlend = THREE.NormalBlending;
+            p.spriteScaleMul = 0.64;
+            p.fadeInRatio = 0.16;
+            p.spin2d = (Math.random() - 0.5) * 1.8;
+          }
+        } else if (opts.shape === 'drop') {
+          targetTex = this.splashSprayTex;
+          targetBlend = THREE.NormalBlending;
+          p.spriteScaleMul = 0.52;
+          p.fadeInRatio = 0.08;
+          p.spin2d = (Math.random() - 0.5) * 3.0;
+        } else if (opts.shape === 'snowflake' || opts.shape === 'crystal') {
+          targetTex = this.flareStarTex;
+          targetBlend = THREE.AdditiveBlending;
+          p.spriteScaleMul = opts.shape === 'crystal' ? 0.58 : 0.54;
+          p.fadeInRatio = 0.08;
+          p.spin2d = (Math.random() - 0.5) * 4.2;
+        } else {
+          // 'feather': soft airy wisp plume
+          targetTex = this.smokeWispTex;
+          targetBlend = THREE.NormalBlending;
+          p.spriteScaleMul = 0.58;
+          p.fadeInRatio = 0.12;
+          p.spin2d = (Math.random() - 0.5) * 3.2;
+        }
+
+        if (p.spriteMat.map !== targetTex || p.spriteMat.blending !== targetBlend) {
+          p.spriteMat.map = targetTex;
+          p.spriteMat.blending = targetBlend;
+          p.spriteMat.needsUpdate = true;
+        }
+        p.spriteMat.color.setHex(opts.color);
+        p.spriteMat.opacity = opts.baseOpacity;
+        p.spriteMat.rotation = Math.random() * Math.PI * 2;
+        p.sprite.position.copy(p.pos);
+        const initS = opts.startScale * p.spriteScaleMul;
+        p.sprite.scale.set(initS, initS, 1);
+        p.mesh.visible = false;
+        p.sprite.visible = opts.delay <= 0;
+      } else {
+        p.useSprite = false;
+        const isStreak = opts.shape === 'spark' || opts.shape === 'streak';
+        p.isStreak = isStreak;
+        p.alignToVel = isStreak ? true : Boolean(opts.alignToVel);
+        p.fadeInRatio = 0.06;
+
+        p.mesh.geometry = isStreak
+          ? this.streakCrossGeo
           : opts.shape === 'chip'
           ? this.chipGeo
-          : opts.shape === 'crystal'
-          ? this.crystalGeo
-          : opts.shape === 'snowflake'
-          ? this.snowflakeGeo
-          : opts.shape === 'ribbon'
-          ? this.ribbonGeo
-          : this.sparkGeo;
+          : this.ribbonGeo;
 
-      p.mesh.position.set(opts.x, opts.y, opts.z);
-      p.mesh.scale.setScalar(opts.startScale);
-      p.vel.set(opts.vx, opts.vy, opts.vz);
-      p.rotSpeed.set(
-        (Math.random() - 0.5) * 14,
-        (Math.random() - 0.5) * 14,
-        (Math.random() - 0.5) * 14
-      );
-      if (p.alignToVel && p.vel.lengthSq() > 0.04) {
-        p.mesh.lookAt(opts.x + opts.vx, opts.y + opts.vy, opts.z + opts.vz);
-      } else {
-        p.mesh.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, 0);
+        const targetTex = isStreak ? this.sparkStreakTex : this.arcTrailTex;
+        const targetBlend: THREE.Blending = isStreak
+          ? THREE.AdditiveBlending
+          : THREE.NormalBlending;
+        if (p.mat.map !== targetTex || p.mat.blending !== targetBlend) {
+          p.mat.map = targetTex;
+          p.mat.blending = targetBlend;
+          p.mat.needsUpdate = true;
+        }
+
+        p.mesh.position.copy(p.pos);
+        if (isStreak) {
+          const stretch = THREE.MathUtils.clamp(0.75 + p.vel.length() * 0.095, 0.75, 2.35);
+          p.mesh.scale.set(opts.startScale, opts.startScale, opts.startScale * stretch);
+        } else {
+          p.mesh.scale.setScalar(opts.startScale);
+        }
+        p.rotSpeed.set(
+          (Math.random() - 0.5) * 14,
+          (Math.random() - 0.5) * 14,
+          (Math.random() - 0.5) * 14
+        );
+        if (p.alignToVel && p.vel.lengthSq() > 0.02) {
+          p.mesh.lookAt(opts.x + opts.vx, opts.y + opts.vy, opts.z + opts.vz);
+        } else {
+          p.mesh.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, 0);
+        }
+        p.mat.color.setHex(opts.color);
+        p.mat.opacity = opts.baseOpacity;
+        p.sprite.visible = false;
+        p.mesh.visible = opts.delay <= 0;
       }
-      p.mat.color.setHex(opts.color);
-      p.mat.opacity = opts.baseOpacity;
-      p.mesh.visible = opts.delay <= 0;
       break;
     }
   }
@@ -3382,10 +4092,22 @@ export class VfxManager {
       r.endScale = endScale;
       r.baseOpacity = baseOpacity;
       r.riseSpeed = riseSpeed;
+      r.mesh.geometry = this.shockwavePlaneGeo;
       r.mesh.position.set(x, y, z);
       r.mesh.rotation.set(tiltX, yaw, 0);
       r.mesh.scale.setScalar(startScale);
-      r.mat.color.setHex(color);
+      this.ringTintTemp.setHex(color);
+      const lum =
+        this.ringTintTemp.r * 0.299 +
+        this.ringTintTemp.g * 0.587 +
+        this.ringTintTemp.b * 0.114;
+      const targetBlending = lum < 0.22 ? THREE.NormalBlending : THREE.AdditiveBlending;
+      if (r.mat.map !== this.shockwaveTex || r.mat.blending !== targetBlending) {
+        r.mat.map = this.shockwaveTex;
+        r.mat.blending = targetBlending;
+        r.mat.needsUpdate = true;
+      }
+      r.mat.color.copy(this.ringTintTemp);
       r.mat.opacity = baseOpacity;
       r.mesh.visible = delay <= 0;
       break;

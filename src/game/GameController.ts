@@ -11,6 +11,7 @@ import {
   DEFAULT_LOADOUT,
   loadoutPrimaryAccessory,
   MAPS,
+  normalizeBotDifficulty,
   normalizeLoadout,
   PHYSICS,
   PLAYER_COLORS,
@@ -27,6 +28,7 @@ import type {
   AnimalId,
   BossId,
   BotDifficulty,
+  CameraZoomPreset,
   ControlPresetId,
   CustomMapDefinition,
   CustomMatchRules,
@@ -153,9 +155,10 @@ export class GameController {
   private soloMode: SoloMode = 'classic';
   private soloBossId: BossId = 'magma_rex';
   private soloCustomMap: CustomMapDefinition | null = null;
-  private botDifficulty: BotDifficulty = 'normal';
+  private botDifficulty: BotDifficulty = 'medium';
   private localCoop = false;
   private customRules: CustomMatchRules = { ...DEFAULT_CUSTOM_RULES };
+  private cameraZoomPreset: CameraZoomPreset = 'close';
   private lobbyPlazaWalkActive = false;
   private latestPlazaSnapshot: GameSnapshot | null = null;
   private lastPlazaInteractMs = 0;
@@ -345,6 +348,7 @@ export class GameController {
     this.sound = new SoundManager();
     this.syncBgmTheme(null);
     this.input = new InputManager(this.scene.getCanvas());
+    this.input.setControlPreset(this.controlPreset);
     this.input.setKeybinds(this.keybinds);
     this.input.setOnSpectatorItemChange((item) => {
       this.ui.syncSpectatorItem(item);
@@ -412,6 +416,7 @@ export class GameController {
       onToggleBgm: () => this.toggleBgm(),
       onToggleQuality: () => this.toggleQuality(),
       onToggleFullscreen: () => this.toggleFullscreen(),
+      onCycleCameraZoom: () => this.handleCycleCameraZoom(),
       onEmote: (emote) => this.triggerEmote(emote),
       onSelectSpectatorItem: (item) => this.handleSelectSpectatorItem(item),
       onVoteMap: (map) => this.handleVoteMap(map),
@@ -837,7 +842,8 @@ export class GameController {
     if (opts.customMap !== undefined) {
       this.soloCustomMap = opts.customMap;
     }
-    this.botDifficulty = opts.botDifficulty;
+    const normalizedDiff = normalizeBotDifficulty(opts.botDifficulty);
+    this.botDifficulty = normalizedDiff;
     this.localCoop = Boolean(opts.localCoop);
     if (opts.customRules) {
       this.customRules = { ...opts.customRules };
@@ -876,7 +882,7 @@ export class GameController {
         map: resolvedMap,
         targetScore,
         roster,
-        botDifficulty: opts.botDifficulty,
+        botDifficulty: normalizedDiff,
         soloMode: opts.soloMode,
         gameMode,
         customRules: { ...this.customRules },
@@ -913,6 +919,7 @@ export class GameController {
       snowfallEnabled: this.snowfallEnabled,
       isMultiplayer: false,
       botDifficulty: this.botDifficulty,
+      cameraZoomPreset: this.cameraZoomPreset,
     });
     this.ui.syncSpectatorItem(this.input.getSpectatorItem());
     this.ui.updatePerfBadge(this.currentFps, this.currentPingMs, this.transportMode);
@@ -1237,6 +1244,7 @@ export class GameController {
             quality: this.graphicsQuality,
             snowfallEnabled: this.snowfallEnabled,
             isMultiplayer: true,
+            cameraZoomPreset: this.cameraZoomPreset,
           });
           this.ui.syncSpectatorItem(this.input.getSpectatorItem());
           this.ui.updatePerfBadge(this.currentFps, this.currentPingMs, this.transportMode);
@@ -2200,10 +2208,11 @@ export class GameController {
   private changeSoloDifficulty(difficulty: BotDifficulty): void {
     this.sound.unlock();
     this.sound.playUiClick();
-    this.botDifficulty = difficulty;
-    this.localClient?.setBotDifficulty(difficulty);
-    const meta = BOT_DIFFICULTIES[difficulty];
-    this.ui.showInfoToast(`Độ khó Bot: ${meta.emoji} ${meta.name}`);
+    const normalized = normalizeBotDifficulty(difficulty);
+    this.botDifficulty = normalized;
+    this.localClient?.setBotDifficulty(normalized);
+    const meta = BOT_DIFFICULTIES[normalized];
+    this.ui.showInfoToast(`Độ khó Bot: ${meta.emoji} ${meta.name} — ${meta.tagline}`);
   }
 
   private restartSolo(): void {
@@ -2310,11 +2319,12 @@ export class GameController {
   private handleResetKeybinds(): KeybindConfig {
     this.sound.unlock();
     this.sound.playUiClick();
-    this.controlPreset = 'office';
+    this.controlPreset = 'party_animals';
     this.keybinds = resetKeybinds();
+    this.input.setControlPreset('party_animals');
     this.input.setKeybinds(this.keybinds);
-    this.ui.showInfoToast('⌨️ Đã khôi phục phím mặc định (Dân Văn Phòng)!');
-    return this.keybinds;
+    this.ui.showInfoToast('🐾 Đã khôi phục bộ phím Party Animals Chuẩn (Gốc)!');
+    return { ...this.keybinds };
   }
 
   private handleSelectControlPreset(preset: ControlPresetId): KeybindConfig {
@@ -2322,13 +2332,24 @@ export class GameController {
     this.sound.playUiClick();
     this.controlPreset = preset;
     this.keybinds = applyControlPreset(preset);
+    this.input.setControlPreset(preset);
     this.input.setKeybinds(this.keybinds);
     this.ui.showInfoToast(
-      preset === 'office'
-        ? '🖱️ Đã bật bộ phím Dân Văn Phòng (WASD + Chuột — Dễ nhất)!'
-        : '⌨️ Đã bật bộ phím Cổ Điển (2 Tay — WASD + J/K/L)!'
+      preset === 'party_animals'
+        ? '🐾 Đã bật bộ phím Party Animals Chuẩn (Gốc)!'
+        : '🖱️ Đã bật bộ phím Dân Văn Phòng (Chuột Phải Ôm)!'
     );
     return { ...this.keybinds };
+  }
+
+  private handleCycleCameraZoom(): void {
+    this.sound.unlock();
+    this.sound.playUiClick();
+    const next = this.scene.cycleCameraZoomPreset();
+    this.cameraZoomPreset = next;
+    this.ui.syncCameraZoomPreset(next);
+    const label = next === 'close' ? 'Gần' : next === 'medium' ? 'Vừa' : 'Rộng';
+    this.ui.showInfoToast(`🔍 Góc nhìn: ${label}`);
   }
 
   private handleChangeCustomRules(rules: CustomMatchRules): void {
@@ -2747,7 +2768,7 @@ export class GameController {
               ? 1
               : settings.targetScore,
         roster,
-        botDifficulty: settings.botDifficulty ?? 'normal',
+        botDifficulty: normalizeBotDifficulty(settings.botDifficulty),
         gameMode,
         customRules: settings.customRules ? { ...settings.customRules } : { ...this.customRules },
         bossId: settings.bossId,
@@ -2761,6 +2782,7 @@ export class GameController {
         quality: this.graphicsQuality,
         snowfallEnabled: this.snowfallEnabled,
         isMultiplayer: true,
+        cameraZoomPreset: this.cameraZoomPreset,
       });
       this.ui.syncSpectatorItem(this.input.getSpectatorItem());
       this.ui.updatePerfBadge(this.currentFps, 0, 'p2p-host');
@@ -2789,6 +2811,7 @@ export class GameController {
       quality: this.graphicsQuality,
       snowfallEnabled: this.snowfallEnabled,
       isMultiplayer: true,
+      cameraZoomPreset: this.cameraZoomPreset,
     });
     this.ui.syncSpectatorItem(this.input.getSpectatorItem());
     this.ui.updatePerfBadge(this.currentFps, this.currentPingMs, 'p2p-guest');

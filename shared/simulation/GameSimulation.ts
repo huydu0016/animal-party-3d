@@ -44,7 +44,6 @@ import {
   ACCESSORY_IDS,
   BOSS_IDS,
   BOSSES,
-  BOT_DIFFICULTY_IDS,
   BOT_PERSONALITY_IDS,
   CALLOUT_BUBBLES,
   CHAOS_MUTATOR_IDS,
@@ -54,6 +53,7 @@ import {
   loadoutPrimaryAccessory,
   MAP_IDS,
   MAPS,
+  normalizeBotDifficulty,
   normalizeLoadout,
   PHYSICS,
   PLAYER_COLORS,
@@ -150,6 +150,7 @@ interface FighterState {
   input: PlayerInput;
   prevInput: PlayerInput;
   attackCooldown: number;
+  grabCooldown: number;
   knockbackTimer: number;
   jumpBufferTimer: number;
   punchBufferTimer: number;
@@ -361,14 +362,14 @@ export class GameSimulation {
   private leafBlowerGustCd = 0;
   private pendingEvents: GameEvent[] = [];
 
-  private botDifficulty: BotDifficulty = 'normal';
+  private botDifficulty: BotDifficulty = 'medium';
   private soloMode: SoloMode = 'classic';
   private effectiveGameMode: GameMode = 'brawl';
   private cupRoundMode: GameMode = 'brawl';
   private teamScores: { red: number; blue: number } = { red: 0, blue: 0 };
 
   private activeMutator: ActiveMutatorState | null = null;
-  private mutatorCooldown = 14;
+  private mutatorCooldown = 18;
   private mutatorRainTimer = 0;
   private mutatorIdx = 0;
   private crateSpawnTimer = 3.0;
@@ -403,7 +404,7 @@ export class GameSimulation {
   private winnerName: string | null = null;
 
   private accumulator = 0;
-  private weaponSpawnTimer = 2.4;
+  private weaponSpawnTimer = 3.0;
   private eventSeq = 0;
   private weaponSeq = 0;
   private projectileSeq = 0;
@@ -602,10 +603,7 @@ export class GameSimulation {
   }
 
   private sanitizeDifficulty(diff: unknown): BotDifficulty {
-    if (typeof diff === 'string' && BOT_DIFFICULTY_IDS.includes(diff as BotDifficulty)) {
-      return diff as BotDifficulty;
-    }
-    return 'normal';
+    return normalizeBotDifficulty(diff);
   }
 
   setBotDifficulty(difficulty: BotDifficulty): void {
@@ -857,11 +855,11 @@ export class GameSimulation {
     this.podiumBrawlTimer = 0;
     this.photoSnapped = false;
     this.activeMutator = null;
-    this.mutatorCooldown = this.effectiveGameMode === 'party_cup' ? 7.5 : 15.0;
+    this.mutatorCooldown = this.effectiveGameMode === 'party_cup' ? 9.5 : 18.8;
     this.mutatorRainTimer = 0;
     this.crateSpawnTimer = 3.0;
     this.weaponSpawnTimer =
-      this.customRules.weaponRate === 'rain' || this.soloMode === 'weapons' ? 1.0 : 2.2;
+      this.customRules.weaponRate === 'rain' || this.soloMode === 'weapons' ? 1.25 : 2.8;
 
     const prevScores = new Map<string, number>();
     if (!isNewMatch) {
@@ -1106,6 +1104,7 @@ export class GameSimulation {
         input: { ...DEFAULT_INPUT },
         prevInput: { ...DEFAULT_INPUT },
         attackCooldown: 0,
+        grabCooldown: 0,
         knockbackTimer: 0,
         jumpBufferTimer: 0,
         punchBufferTimer: 0,
@@ -1688,6 +1687,7 @@ export class GameSimulation {
 
     // Timers
     f.attackCooldown = Math.max(0, f.attackCooldown - dt);
+    f.grabCooldown = Math.max(0, f.grabCooldown - dt);
     f.knockbackTimer = Math.max(0, f.knockbackTimer - dt);
     f.invulnTimer = Math.max(0, f.invulnTimer - dt);
     f.powerTimer = Math.max(0, f.powerTimer - dt);
@@ -2115,7 +2115,7 @@ export class GameSimulation {
           );
 
           // Paddle at 0.52x speed
-          const paddleSpeed = 7.4 * 0.52 * (f.exhausted ? 0.65 : 1.0);
+          const paddleSpeed = 5.6 * 0.52 * (f.exhausted ? 0.65 : 1.0);
           if (hasMove) {
             f.facing = Math.atan2(mx, mz);
             f.body.velocity.x += (mx * paddleSpeed - f.body.velocity.x) * Math.min(1, 10 * dt);
@@ -2244,14 +2244,14 @@ export class GameSimulation {
       const ddz = hasMove ? mz : Math.cos(f.facing);
       f.facing = Math.atan2(ddx, ddz);
       f.action = 'dodge';
-      f.actionTimer = 0.22;
-      f.dodgeTimer = 0.20;
-      f.dodgeCooldown = 0.85;
+      f.actionTimer = 0.28;
+      f.dodgeTimer = 0.22;
+      f.dodgeCooldown = 1.15;
       f.guarding = false;
       f.chargeTime = 0;
       f.chargeRatio = 0;
-      f.body.velocity.x = ddx * 12.8;
-      f.body.velocity.z = ddz * 12.8;
+      f.body.velocity.x = ddx * 9.6;
+      f.body.velocity.z = ddz * 9.6;
       if (f.grounded) f.body.velocity.y = Math.max(f.body.velocity.y, 1.5);
       f.body.wakeUp();
 
@@ -2354,7 +2354,7 @@ export class GameSimulation {
         : 1.0;
     const sprintMult = isSprinting ? PHYSICS.SPRINT_MULTIPLIER : 1.0;
     const maxMoveSpeed =
-      7.4 *
+      5.6 *
       sprintMult *
       powerSpeedMult *
       turboSpeedMult *
@@ -2511,7 +2511,7 @@ export class GameSimulation {
       f.chargeRatio = 0;
       f.action = 'dropkick';
       f.actionTimer = 0.55;
-      f.attackCooldown = 0.85;
+      f.attackCooldown = 1.1;
       f.attackHitIds.clear();
       f.body.velocity.x = fx * 13.0 + f.body.velocity.x * 0.2;
       f.body.velocity.z = fz * 13.0 + f.body.velocity.z * 0.2;
@@ -2533,7 +2533,7 @@ export class GameSimulation {
       f.chargeRatio = 0;
       f.action = 'headbutt';
       f.actionTimer = 0.34;
-      f.attackCooldown = 0.72;
+      f.attackCooldown = 0.92;
       f.attackHitIds.clear();
       f.body.velocity.x += fx * 9.5;
       f.body.velocity.z += fz * 9.5;
@@ -2554,7 +2554,7 @@ export class GameSimulation {
         f.punchBufferTimer = 0;
         f.action = 'punch';
         f.actionTimer = 0.24;
-        f.attackCooldown = 0.32;
+        f.attackCooldown = 0.41;
         f.throwFollowThrough = true;
         return;
       }
@@ -2570,7 +2570,7 @@ export class GameSimulation {
           this.throwHeldWeapon(f, 13.5, 6.2);
           f.action = 'punch';
           f.actionTimer = 0.24;
-          f.attackCooldown = 0.35;
+          f.attackCooldown = 0.45;
           f.throwFollowThrough = true;
         }
         return;
@@ -2727,15 +2727,15 @@ export class GameSimulation {
       if (f.comboStep === 1) {
         f.punchHand = 'left';
         f.actionTimer = 0.26;
-        f.attackCooldown = 0.36;
+        f.attackCooldown = 0.46;
       } else if (f.comboStep === 2) {
         f.punchHand = 'right';
         f.actionTimer = 0.26;
-        f.attackCooldown = 0.36;
+        f.attackCooldown = 0.46;
       } else {
         f.punchHand = 'right';
         f.actionTimer = 0.34;
-        f.attackCooldown = 0.48;
+        f.attackCooldown = 0.62;
       }
     } else {
       f.comboStep = 0;
@@ -2915,7 +2915,7 @@ export class GameSimulation {
         }
         f.action = 'idle';
         f.actionTimer = 0;
-        f.attackCooldown = Math.max(f.attackCooldown, 0.25);
+        f.attackCooldown = Math.max(f.attackCooldown, 0.32);
         f.body.velocity.x *= 0.5;
         f.body.velocity.z *= 0.5;
       }
@@ -3121,7 +3121,7 @@ export class GameSimulation {
     }
 
     // 2. Lift KO'd opponent, grab Giant Candy, lift crate, chain-grab, or grapple awake opponent
-    if (!f.weaponId) {
+    if (!f.weaponId && f.grabCooldown <= 0) {
       let koTarget: FighterState | null = null;
       let koDist = 1.85;
       let awakeTarget: FighterState | null = null;
@@ -3280,7 +3280,7 @@ export class GameSimulation {
         f.action = 'idle';
         return;
       }
-      if (input.punch && !prev.punch) {
+      if ((input.punch && !prev.punch) || (input.dropkick && !prev.dropkick)) {
         f.punchBufferTimer = 0;
         const fx = Math.sin(f.facing);
         const fz = Math.cos(f.facing);
@@ -3291,7 +3291,8 @@ export class GameSimulation {
         candy.body.wakeUp();
         f.action = 'punch';
         f.actionTimer = 0.22;
-        f.attackCooldown = 0.3;
+        f.attackCooldown = 0.38;
+        f.grabCooldown = 0.38;
         f.throwFollowThrough = true;
         this.emitEvent('throw', candy.body.position.x, candy.body.position.y + 0.5, candy.body.position.z, {
           actorId: f.id,
@@ -3310,7 +3311,10 @@ export class GameSimulation {
         f.action = 'idle';
         return;
       }
-      const shouldThrow = !input.grab || (input.punch && !prev.punch);
+      const shouldThrow =
+        !input.grab ||
+        (input.punch && !prev.punch) ||
+        (input.dropkick && !prev.dropkick);
       if (shouldThrow) {
         f.punchBufferTimer = 0;
         f.grabBufferTimer = 0;
@@ -3322,7 +3326,8 @@ export class GameSimulation {
         crate.thrownTimer = 1.4;
         f.action = 'punch';
         f.actionTimer = 0.22;
-        f.attackCooldown = 0.35;
+        f.attackCooldown = 0.45;
+        f.grabCooldown = 0.42;
         f.throwFollowThrough = true;
         if (!crate.body.world) {
           this.world.addBody(crate.body);
@@ -3348,7 +3353,10 @@ export class GameSimulation {
       return;
     }
 
-    const shouldThrow = !input.grab || (input.punch && !prev.punch);
+    const shouldThrow =
+      !input.grab ||
+      (input.punch && !prev.punch) ||
+      (input.dropkick && !prev.dropkick);
     if (shouldThrow) {
       f.punchBufferTimer = 0;
       f.grabBufferTimer = 0;
@@ -3360,7 +3368,8 @@ export class GameSimulation {
       target.grabbedById = null;
       f.action = 'punch';
       f.actionTimer = 0.22;
-      f.attackCooldown = 0.35;
+      f.attackCooldown = 0.45;
+      f.grabCooldown = 0.42;
       f.punchHand = 'right';
       f.tiltX = 0.35;
       f.throwFollowThrough = true;
@@ -3418,6 +3427,7 @@ export class GameSimulation {
       }
       const mult = (f.powerTimer > 0 ? 1.5 : 1.0) * this.customRules.knockbackMult;
       this.releaseGrab(f);
+      f.grabCooldown = 0.42;
       // High spinning Lob Throw on grab release
       target.body.velocity.x = fx * 10.2 * mult;
       target.body.velocity.y = Math.max(target.body.velocity.y, 8.2 * mult);
@@ -3448,7 +3458,7 @@ export class GameSimulation {
       const oneHit = this.customRules.oneHitKo;
       const kbMult = this.customRules.knockbackMult * (oneHit ? 1.6 : 1);
       const dmg = oneHit ? PHYSICS.MAX_HP : (isHeadbutt ? 18 : 14) * mult;
-      f.attackCooldown = 0.36;
+      f.attackCooldown = 0.46;
       target.hp = Math.max(0, target.hp - dmg);
       target.lastHitById = f.id;
       target.lastHitWeapon = null;
@@ -4414,9 +4424,9 @@ export class GameSimulation {
         f,
         target,
         28 * mult,
-        dirX * 9.6 * mult,
-        6.2 * mult,
-        dirZ * 9.6 * mult,
+        dirX * 8.2 * mult,
+        5.3 * mult,
+        dirZ * 8.2 * mult,
         'SONG PHI!',
         undefined,
         1.35,
@@ -4709,7 +4719,7 @@ export class GameSimulation {
       this.weaponSpawnTimer -= dt;
       if (this.weaponSpawnTimer <= 0) {
         this.weaponSpawnTimer =
-          isRain || isWeaponsMode ? 2.6 + Math.random() * 1.2 : 6.5 + Math.random() * 2.5;
+          isRain || isWeaponsMode ? 3.3 + Math.random() * 1.5 : 8.2 + Math.random() * 3.0;
         if (unheldCount < maxUnheld) {
           this.spawnRandomWeapon();
         }
@@ -4985,7 +4995,7 @@ export class GameSimulation {
       } else if (this.activeMutator.id === 'banana_rain') {
         this.mutatorRainTimer -= dt;
         if (this.mutatorRainTimer <= 0) {
-          this.mutatorRainTimer = 2.2;
+          this.mutatorRainTimer = 2.8;
           const pt = this.arena.getSafeDropPoint(Math.random);
           this.projectiles.push({
             id: `proj_${++this.projectileSeq}`,
@@ -5006,7 +5016,7 @@ export class GameSimulation {
       } else if (this.activeMutator.id === 'bomb_rain') {
         this.mutatorRainTimer -= dt;
         if (this.mutatorRainTimer <= 0) {
-          this.mutatorRainTimer = 2.8;
+          this.mutatorRainTimer = 3.5;
           this.spawnSpecificWeapon('bomb', 3.2);
         }
       }
@@ -5014,7 +5024,7 @@ export class GameSimulation {
       if (this.activeMutator.timeLeft <= 0) {
         this.activeMutator = null;
         this.world.gravity.set(0, this.getBaseGravityY(), 0);
-        this.mutatorCooldown = this.effectiveGameMode === 'party_cup' ? 10.0 : 20.0;
+        this.mutatorCooldown = this.effectiveGameMode === 'party_cup' ? 12.5 : 25.0;
       }
       return;
     }
@@ -7657,6 +7667,7 @@ export class GameSimulation {
         input: { ...DEFAULT_INPUT },
         prevInput: { ...DEFAULT_INPUT },
         attackCooldown: 0,
+        grabCooldown: 0,
         knockbackTimer: 0,
         jumpBufferTimer: 0,
         punchBufferTimer: 0,

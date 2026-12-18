@@ -1948,13 +1948,51 @@ export function createSculptedArchway(theme: 'park' | 'candy' | 'palace'): THREE
 
   // Crossbeam / curved arch header
   if (theme === 'palace') {
-    const lowerBeam = new THREE.Mesh(new THREE.BoxGeometry(6.3, 0.42, 0.72), colMat);
-    lowerBeam.position.set(0, 4.02, 0);
-    const roofEave = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.34, 1.15), trimMat);
-    roofEave.position.set(0, 4.42, 0);
-    const crest = new THREE.Mesh(new THREE.OctahedronGeometry(0.38, 0), trimMat);
-    crest.position.set(0, 4.86, 0);
-    group.add(lowerBeam, roofEave, crest);
+    const shoeMat = makePbrMaterial('rivetedNavalSteel', { color: 0x1b1f28, roughness: 0.42, metalness: 0.72 });
+    for (const side of [-1, 1]) {
+      const daiwa = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.46, 0.24, 12), shoeMat);
+      daiwa.position.set(side * 2.55, 0.68, 0);
+      const neckRing = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.34, 0.18, 12), shoeMat);
+      neckRing.position.set(side * 2.55, 3.56, 0);
+      group.add(daiwa, neckRing);
+    }
+
+    // Nuki lower tie-beam with wedged tenon ends + central gakuzuka strut & gilded plaque
+    const nukiBeam = new THREE.Mesh(new THREE.BoxGeometry(6.55, 0.32, 0.44), colMat);
+    nukiBeam.position.set(0, 3.38, 0);
+    const strut = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.85, 0.36), colMat);
+    strut.position.set(0, 3.82, 0);
+    const plaqueFrame = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.96, 0.44), trimMat);
+    plaqueFrame.position.set(0, 3.88, 0);
+    const plaqueCore = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.74, 0.48), shoeMat);
+    plaqueCore.position.set(0, 3.88, 0);
+    const plaqueGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.18, 0), trimMat);
+    plaqueGem.position.set(0, 3.88, 0.24);
+    group.add(nukiBeam, strut, plaqueFrame, plaqueCore, plaqueGem);
+
+    // Shimaki & curved upturned Kasagi Torii top lintel
+    const shimaki = new THREE.Mesh(new THREE.BoxGeometry(6.85, 0.3, 0.68), colMat);
+    shimaki.position.set(0, 4.18, 0);
+    const kasagiMid = new THREE.Mesh(new THREE.BoxGeometry(6.4, 0.28, 0.98), shoeMat);
+    kasagiMid.position.set(0, 4.46, 0);
+    const goldRidge = new THREE.Mesh(new THREE.BoxGeometry(6.35, 0.1, 1.04), trimMat);
+    goldRidge.position.set(0, 4.62, 0);
+    group.add(shimaki, kasagiMid, goldRidge);
+
+    // Upturned curved Torii wing eaves
+    for (const side of [-1, 1]) {
+      const wing = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.26, 1.02), shoeMat);
+      wing.position.set(side * 3.68, 4.6, 0);
+      wing.rotation.z = side * 0.22;
+      const wingGold = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.09, 1.06), trimMat);
+      wingGold.position.set(side * 3.7, 4.75, 0);
+      wingGold.rotation.z = side * 0.22;
+      group.add(wing, wingGold);
+    }
+
+    const crest = new THREE.Mesh(new THREE.OctahedronGeometry(0.32, 0), trimMat);
+    crest.position.set(0, 4.92, 0);
+    group.add(crest);
   } else if (theme === 'candy') {
     const arch = new THREE.Mesh(
       new THREE.TorusGeometry(2.55, 0.32, 10, 22, Math.PI),
@@ -2091,7 +2129,7 @@ export function createDetailedJumpPad(): {
   ringMesh.position.y = 0.1;
   group.add(ringMesh);
 
-  // Coiled helical spring
+  // Coiled helical spring + 4 telescoping guide damper rods
   const coilPts: THREE.Vector3[] = [];
   const turns = 3.5;
   const steps = 42;
@@ -2105,13 +2143,30 @@ export function createDetailedJumpPad(): {
   springMesh.position.y = 0.13;
   group.add(springMesh);
 
-  // Cushioned launch pad cap
+  const pistonSleeveGeo = new THREE.CylinderGeometry(0.042, 0.05, 0.12, 8);
+  const lugGeo = new THREE.BoxGeometry(0.14, 0.07, 0.08);
+  for (let k = 0; k < 4; k++) {
+    const a = (k * Math.PI) / 2 + Math.PI / 4;
+    const sleeve = new THREE.Mesh(pistonSleeveGeo, steelMat);
+    sleeve.position.set(Math.cos(a) * 0.52, 0.12, Math.sin(a) * 0.52);
+    const lug = new THREE.Mesh(lugGeo, brassMat);
+    lug.position.set(Math.cos(a) * 0.8, 0.055, Math.sin(a) * 0.8);
+    lug.rotation.y = -a;
+    group.add(sleeve, lug);
+  }
+
+  // Cushioned launch pad cap + concentric inner boost target emblem
   const capMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.72, 0.09, 16), padMat);
   capMesh.position.y = 0.21;
   const capRim = new THREE.Mesh(new THREE.TorusGeometry(0.66, 0.04, 8, 20), glowMat);
   capRim.rotation.x = Math.PI / 2;
   capRim.position.y = 0.025;
-  capMesh.add(capRim);
+  const innerBullseye = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.024, 6, 18), glowMat);
+  innerBullseye.rotation.x = Math.PI / 2;
+  innerBullseye.position.y = 0.042;
+  const centerPip = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.02, 10), brassMat);
+  centerPip.position.y = 0.044;
+  capMesh.add(capRim, innerBullseye, centerPip);
   group.add(capMesh);
 
   enableShadows(group, true, true);
@@ -2141,6 +2196,20 @@ export function createDetailedHazardButton(): {
   ped.position.y = 0.13;
   const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.44, 0.5, 0.06, 8), cautionMat);
   collar.position.y = 0.26;
+
+  // Riveted base flange bolts & side protective shroud ears
+  const boltGeo = new THREE.CylinderGeometry(0.026, 0.026, 0.03, 6);
+  for (let i = 0; i < 8; i++) {
+    const a = (i * Math.PI) / 4 + Math.PI / 8;
+    const bolt = new THREE.Mesh(boltGeo, cautionMat);
+    bolt.position.set(Math.cos(a) * 0.53, 0.14, Math.sin(a) * 0.53);
+    group.add(bolt);
+  }
+  for (const sx of [-1, 1]) {
+    const guardEar = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.34), cautionMat);
+    guardEar.position.set(sx * 0.44, 0.31, 0);
+    group.add(guardEar);
+  }
 
   // Hinged safety guard ring
   const ringMesh = new THREE.Mesh(new THREE.TorusGeometry(0.39, 0.045, 8, 20), cautionMat);
@@ -2176,27 +2245,70 @@ export function createDetailedDeckCannon(): {
   });
   const brassMat = makePbrMaterial('brushedGoldMetal');
 
-  // Stepped oak timber carriage
-  const carriageLower = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.24, 1.02), oakMat);
-  carriageLower.position.y = 0.24;
-  const carriageUpper = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.14, 0.78), oakMat);
-  carriageUpper.position.set(0, 0.4, -0.04);
-  group.add(carriageLower, carriageUpper);
+  const ropeMat = makePbrMaterial('stitchedLeather', { color: 0xd4b27c, roughness: 0.88, metalness: 0 });
 
-  // 4 spoked iron-rimmed wheels
+  // Handcrafted stepped naval oak cheek-plank carriage + wooden axletrees
+  const bedPlank = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.1, 1.02), oakMat);
+  bedPlank.position.set(0, 0.2, -0.02);
+  group.add(bedPlank);
+
+  for (const sx of [-0.31, 0.31]) {
+    const cheekLower = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.2, 1.04), oakMat);
+    cheekLower.position.set(sx, 0.28, -0.02);
+    const cheekMid = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.16, 0.76), oakMat);
+    cheekMid.position.set(sx, 0.42, 0.06);
+    const cheekFront = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.12, 0.44), oakMat);
+    cheekFront.position.set(sx, 0.52, 0.18);
+    // Brass trunnion cap-square clamping the barrel
+    const capSquare = new THREE.Mesh(new THREE.TorusGeometry(0.095, 0.024, 6, 12, Math.PI), brassMat);
+    capSquare.rotation.y = Math.PI / 2;
+    capSquare.position.set(sx, 0.55, 0.16);
+    group.add(cheekLower, cheekMid, cheekFront, capSquare);
+  }
+
+  // Iron tie-bolts & axletrees with brass linchpins
+  for (const sz of [-0.34, 0.34]) {
+    const axle = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.11, 0.12), oakMat);
+    axle.position.set(0, 0.22, sz);
+    const tieBolt = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.82, 6), ironMat);
+    tieBolt.rotation.z = Math.PI / 2;
+    tieBolt.position.set(0, 0.34, sz * 0.85);
+    group.add(axle, tieBolt);
+  }
+
+  // 4 spoked iron-rimmed truck wheels + linchpins
   const wheelRimGeo = new THREE.CylinderGeometry(0.22, 0.22, 0.1, 14);
-  const wheelHubGeo = new THREE.CylinderGeometry(0.11, 0.11, 0.12, 10);
+  const wheelWoodGeo = new THREE.CylinderGeometry(0.18, 0.18, 0.105, 12);
+  const wheelHubGeo = new THREE.CylinderGeometry(0.095, 0.095, 0.13, 10);
   for (const sx of [-0.43, 0.43]) {
     for (const sz of [-0.34, 0.34]) {
       const rim = new THREE.Mesh(wheelRimGeo, ironMat);
       rim.rotation.z = Math.PI / 2;
       rim.position.set(sx, 0.22, sz);
+      const disc = new THREE.Mesh(wheelWoodGeo, oakMat);
+      disc.rotation.z = Math.PI / 2;
+      disc.position.set(sx, 0.22, sz);
       const hub = new THREE.Mesh(wheelHubGeo, brassMat);
       hub.rotation.z = Math.PI / 2;
       hub.position.set(sx, 0.22, sz);
-      group.add(rim, hub);
+      group.add(rim, disc, hub);
     }
   }
+
+  // Elevation quoin wedge under breech + coiled breech hawser rope + mounted rammer staff
+  const quoin = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.12, 0.32), oakMat);
+  quoin.position.set(0, 0.3, -0.32);
+  quoin.rotation.x = 0.18;
+  const breechRope = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.036, 6, 14), ropeMat);
+  breechRope.rotation.x = Math.PI / 2;
+  breechRope.position.set(0, 0.14, -0.52);
+  const rammerShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 1.12, 6), oakMat);
+  rammerShaft.rotation.x = Math.PI / 2;
+  rammerShaft.position.set(0.41, 0.38, 0.04);
+  const spongeHead = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.18, 8), ropeMat);
+  spongeHead.rotation.x = Math.PI / 2;
+  spongeHead.position.set(0.41, 0.38, 0.56);
+  group.add(quoin, breechRope, rammerShaft, spongeHead);
 
   // Lathe-turned tapered barrel oriented along +Z
   const barrelProfile = [
@@ -2282,6 +2394,19 @@ export function createDetailedAnchorPillar(): {
   const column = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.4, 1.84, 12), steelMat);
   column.position.y = 1.0;
   group.add(plinth, column);
+
+  // 4 bolted base anchor claws & vertical recessed plasma conduits (strictly within r <= 0.40 above base)
+  const clawGeo = new THREE.BoxGeometry(0.16, 0.14, 0.24);
+  const conduitGeo = new THREE.CylinderGeometry(0.026, 0.026, 1.56, 6);
+  for (let k = 0; k < 4; k++) {
+    const a = (k * Math.PI) / 2 + Math.PI / 4;
+    const claw = new THREE.Mesh(clawGeo, copperMat);
+    claw.position.set(Math.cos(a) * 0.66, 0.12, Math.sin(a) * 0.66);
+    claw.rotation.y = -a;
+    const conduit = new THREE.Mesh(conduitGeo, glowMat);
+    conduit.position.set(Math.cos(a) * 0.35, 1.02, Math.sin(a) * 0.35);
+    group.add(claw, conduit);
+  }
 
   // 3 copper electromagnetic coil wraps
   for (const cy of [0.46, 1.24, 1.54]) {

@@ -1,5 +1,5 @@
 import { SPECTATOR_ITEMS } from '../../shared/constants';
-import type { EmoteType, PlayerInput, SpectatorItemType } from '../../shared/types';
+import type { ControlPresetId, EmoteType, PlayerInput, SpectatorItemType } from '../../shared/types';
 import { DEFAULT_KEYBINDS, type KeybindConfig } from '../utils/progression';
 
 export type ActionKey =
@@ -14,8 +14,10 @@ export type ActionKey =
 
 const MIN_PULSE_MS = 34;
 
-const SEC_GRAB: readonly string[] = ['KeyE', 'KeyK'];
-const SEC_DROPKICK: readonly string[] = ['KeyQ', 'KeyL'];
+const SEC_GRAB_PARTY: readonly string[] = ['KeyE'];
+const SEC_GRAB_OFFICE: readonly string[] = ['KeyK'];
+const SEC_DROPKICK: readonly string[] = ['KeyQ'];
+const SEC_HEADBUTT: readonly string[] = ['KeyF'];
 const SEC_GUARD: readonly string[] = ['KeyG'];
 const SEC_DODGE_SOLO: readonly string[] = ['KeyC', 'ControlLeft', 'ShiftRight'];
 const SEC_DODGE_COOP: readonly string[] = ['KeyC', 'ControlLeft'];
@@ -66,6 +68,7 @@ export class InputManager {
   private readonly canvas: HTMLCanvasElement;
   private inMatch = false;
   private localCoop = false;
+  private controlPreset: ControlPresetId = 'party_animals';
   private keybinds: KeybindConfig = { ...DEFAULT_KEYBINDS };
   private boundKeySet = new Set<string>(Object.values(DEFAULT_KEYBINDS));
   private seq = 0;
@@ -151,22 +154,16 @@ export class InputManager {
     if (!this.inMatch || e.target !== this.canvas) {
       return;
     }
-    if (e.button === 0) {
-      if (!this.mouseButtons.has(0)) {
-        this.latchAction('punch');
-      }
-      this.mouseButtons.add(0);
-    } else if (e.button === 1) {
+    if (e.button === 1) {
       e.preventDefault();
-      if (!this.mouseButtons.has(1)) {
-        this.latchAction('dropkick');
-      }
-      this.mouseButtons.add(1);
-    } else if (e.button === 2) {
-      if (!this.mouseButtons.has(2)) {
-        this.latchAction('grab');
-      }
-      this.mouseButtons.add(2);
+    }
+    const sprintHeld = this.isSprintHeldForMouse(e.shiftKey);
+    const action = this.resolveMouseAction(e.button, sprintHeld);
+    if (action && !this.mouseButtons.has(e.button)) {
+      this.latchAction(action);
+    }
+    if (e.button === 0 || e.button === 1 || e.button === 2) {
+      this.mouseButtons.add(e.button);
     }
   };
 
@@ -240,6 +237,15 @@ export class InputManager {
       this.spectatorMode = false;
       this.resetState();
     }
+  }
+
+  setControlPreset(preset: ControlPresetId): void {
+    this.controlPreset = preset === 'office' ? 'office' : 'party_animals';
+    this.resetState();
+  }
+
+  getControlPreset(): ControlPresetId {
+    return this.controlPreset;
   }
 
   setKeybinds(cfg: KeybindConfig): void {
@@ -400,6 +406,17 @@ export class InputManager {
       moveZ = 0;
     }
 
+    const mousePunch = this.mouseButtons.has(0);
+    const mouseGrab = this.controlPreset === 'office' && this.mouseButtons.has(2);
+    const mouseDropkick =
+      this.controlPreset === 'party_animals'
+        ? this.mouseButtons.has(2)
+        : this.mouseButtons.has(1);
+    const mouseHeadbutt =
+      this.controlPreset === 'party_animals' && this.mouseButtons.has(1) && !sprint;
+    const mouseDodge =
+      this.controlPreset === 'party_animals' && this.mouseButtons.has(1) && sprint;
+
     const jump = this.consumeAction(
       'jump',
       this.isP1ActionHeld('jump') || gp.jump || this.touchActions.jump,
@@ -407,30 +424,27 @@ export class InputManager {
     );
     const punch = this.consumeAction(
       'punch',
-      this.isP1ActionHeld('punch') || this.mouseButtons.has(0) || gp.punch || this.touchActions.punch,
+      this.isP1ActionHeld('punch') || mousePunch || gp.punch || this.touchActions.punch,
       now
     );
     const grab = this.consumeAction(
       'grab',
-      this.isP1ActionHeld('grab') || this.mouseButtons.has(2) || gp.grab || this.touchActions.grab,
+      this.isP1ActionHeld('grab') || mouseGrab || gp.grab || this.touchActions.grab,
       now
     );
     const dropkick = this.consumeAction(
       'dropkick',
-      this.isP1ActionHeld('dropkick') ||
-        this.mouseButtons.has(1) ||
-        gp.dropkick ||
-        this.touchActions.dropkick,
+      this.isP1ActionHeld('dropkick') || mouseDropkick || gp.dropkick || this.touchActions.dropkick,
       now
     );
     const headbutt = this.consumeAction(
       'headbutt',
-      this.isP1ActionHeld('headbutt') || gp.headbutt || this.touchActions.headbutt,
+      this.isP1ActionHeld('headbutt') || mouseHeadbutt || gp.headbutt || this.touchActions.headbutt,
       now
     );
     const dodge = this.consumeAction(
       'dodge',
-      this.isP1ActionHeld('dodge') || gp.dodge || this.touchActions.dodge,
+      this.isP1ActionHeld('dodge') || mouseDodge || gp.dodge || this.touchActions.dodge,
       now
     );
     const guard = this.consumeAction(
@@ -604,12 +618,35 @@ export class InputManager {
     });
   }
 
+  private isSprintHeldForMouse(shiftKey = false): boolean {
+    return (
+      this.heldKeys.has(this.keybinds.sprint) ||
+      this.touchSprint ||
+      (shiftKey && (this.keybinds.sprint === 'ShiftLeft' || this.keybinds.sprint === 'ShiftRight'))
+    );
+  }
+
+  private resolveMouseAction(button: number, sprintHeld: boolean): ActionKey | null {
+    if (this.controlPreset === 'party_animals') {
+      if (button === 0) return 'punch';
+      if (button === 2) return 'dropkick';
+      if (button === 1) return sprintHeld ? 'dodge' : 'headbutt';
+      return null;
+    }
+    if (button === 0) return 'punch';
+    if (button === 2) return 'grab';
+    if (button === 1) return 'dropkick';
+    return null;
+  }
+
   private getSecondaryP1Codes(action: ActionKey): readonly string[] {
     switch (action) {
       case 'grab':
-        return SEC_GRAB;
+        return this.controlPreset === 'party_animals' ? SEC_GRAB_PARTY : SEC_GRAB_OFFICE;
       case 'dropkick':
         return SEC_DROPKICK;
+      case 'headbutt':
+        return SEC_HEADBUTT;
       case 'guard':
         return SEC_GUARD;
       case 'dodge':
@@ -626,9 +663,23 @@ export class InputManager {
     return this.getSecondaryP1Codes(action).includes(code);
   }
 
+  private isSprintRollComboHeld(): boolean {
+    return (
+      this.controlPreset === 'party_animals' &&
+      this.heldKeys.has(this.keybinds.sprint) &&
+      this.heldKeys.has(this.keybinds.headbutt)
+    );
+  }
+
   private isP1ActionHeld(action: ActionKey): boolean {
-    if (action !== 'ult' && this.heldKeys.has(this.keybinds[action])) {
+    if (action === 'dodge' && this.isSprintRollComboHeld()) {
       return true;
+    }
+    if (action !== 'ult' && this.heldKeys.has(this.keybinds[action])) {
+      // In Party Animals preset, Shift + Headbutt (KeyL) performs Commando Roll instead of Headbutt
+      if (!(action === 'headbutt' && this.isSprintRollComboHeld())) {
+        return true;
+      }
     }
     for (const code of this.getSecondaryP1Codes(action)) {
       if (!this.boundKeySet.has(code) && this.heldKeys.has(code)) {
@@ -639,6 +690,13 @@ export class InputManager {
   }
 
   private matchP1PressedAction(code: string): ActionKey | null {
+    if (
+      this.controlPreset === 'party_animals' &&
+      code === this.keybinds.headbutt &&
+      this.heldKeys.has(this.keybinds.sprint)
+    ) {
+      return 'dodge';
+    }
     if (this.isSecondaryP1Alias(code, 'ult')) {
       return 'ult';
     }

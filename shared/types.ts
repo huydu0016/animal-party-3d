@@ -159,7 +159,7 @@ export type GameMode =
   | 'obstacle_race'
   | 'plaza';
 
-export type BotDifficulty = 'chill' | 'normal' | 'chaos';
+export type BotDifficulty = 'easy' | 'medium' | 'hard' | 'insane';
 
 export type BotPersonality = 'brawler' | 'acrobat' | 'trickster' | 'grappler';
 
@@ -381,7 +381,8 @@ export interface BotDifficultyMetadata {
   id: BotDifficulty;
   name: string;
   emoji: string;
-  description: string;
+  tagline: string;
+  description?: string;
 }
 
 export interface BotPersonalityMetadata {
@@ -416,7 +417,9 @@ export interface SpectatorItemMetadata {
   name: string;
 }
 
-export type ControlPresetId = 'office' | 'classic';
+export type ControlPresetId = 'party_animals' | 'office';
+
+export type CameraZoomPreset = 'close' | 'medium' | 'wide';
 
 export interface PlayerInput {
   moveX: number;

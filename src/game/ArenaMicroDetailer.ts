@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import type { MapId } from '../../shared/types';
-import { enableShadows, makePbrMaterial, tagSharedPbr } from './PbrAssetLibrary';
+import {
+  createRealisticTree,
+  createSculptedArchway,
+  enableShadows,
+  makePbrMaterial,
+  tagSharedPbr,
+} from './PbrAssetLibrary';
 import {
   animateChristmasProps,
   createChristmasWreath,
@@ -383,6 +389,185 @@ function attachSteamSystem(
   });
 }
 
+function attachAmbientMotesSystem(
+  parent: THREE.Object3D,
+  specs: Array<{
+    x: number;
+    y: number;
+    z: number;
+    rise: number;
+    sway: number;
+    scale: number;
+    speed: number;
+  }>,
+  colorHex: number,
+  updaters: UpdaterFn[],
+  kind: 'crystal' | 'bubble' = 'crystal',
+  maxOpacity = 0.74
+): void {
+  const geo =
+    kind === 'bubble'
+      ? new THREE.SphereGeometry(0.085, 8, 6)
+      : new THREE.OctahedronGeometry(0.075, 0);
+  const motes: Array<{
+    mesh: THREE.Mesh;
+    mat: THREE.MeshBasicMaterial;
+    sp: (typeof specs)[number];
+    phase: number;
+  }> = [];
+
+  specs.forEach((sp, idx) => {
+    const mat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      blending: kind === 'crystal' ? THREE.AdditiveBlending : THREE.NormalBlending,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    parent.add(mesh);
+    motes.push({ mesh, mat, sp, phase: (idx * 0.193) % 1 });
+  });
+
+  updaters.push((_dt, time) => {
+    for (let i = 0; i < motes.length; i++) {
+      const m = motes[i];
+      const u = (m.phase + time * m.sp.speed) % 1;
+      const wobbleAngle = time * 2.6 + i * 1.37;
+      m.mesh.position.set(
+        m.sp.x + Math.sin(wobbleAngle) * m.sp.sway,
+        m.sp.y + m.sp.rise * u,
+        m.sp.z + Math.cos(wobbleAngle * 0.85) * m.sp.sway
+      );
+      const pulse = kind === 'bubble' ? 0.65 + u * 0.65 : 0.6 + 0.45 * Math.sin(time * 6.4 + i);
+      m.mesh.scale.setScalar(m.sp.scale * pulse);
+      if (kind === 'crystal') {
+        m.mesh.rotation.y = time * 1.8 + i;
+        m.mesh.rotation.x = time * 1.2 + i * 0.5;
+      }
+      m.mat.opacity = Math.sin(u * Math.PI) * maxOpacity;
+    }
+  });
+}
+
+function attachSakuraPetalsSystem(
+  parent: THREE.Object3D,
+  center: { x: number; y: number; z: number },
+  spread: { rx: number; fall: number; rz: number },
+  count: number,
+  updaters: UpdaterFn[]
+): void {
+  const petalGeo = new THREE.PlaneGeometry(0.15, 0.095);
+  const colors = [0xffb7d5, 0xff9ec7, 0xffd6e8];
+  const petals: Array<{
+    mesh: THREE.Mesh;
+    mat: THREE.MeshBasicMaterial;
+    ox: number;
+    oz: number;
+    speed: number;
+    phase: number;
+  }> = [];
+
+  for (let i = 0; i < count; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: colors[i % colors.length],
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(petalGeo, mat);
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    parent.add(mesh);
+    const a = (i / count) * Math.PI * 2 + (i % 3) * 0.41;
+    const rad = 0.25 + ((i * 7) % 11) / 11 * 0.75;
+    petals.push({
+      mesh,
+      mat,
+      ox: Math.cos(a) * spread.rx * rad,
+      oz: Math.sin(a) * spread.rz * rad,
+      speed: 0.14 + (i % 4) * 0.035,
+      phase: (i / count) % 1,
+    });
+  }
+
+  updaters.push((_dt, time) => {
+    for (let i = 0; i < petals.length; i++) {
+      const p = petals[i];
+      const u = (p.phase + time * p.speed) % 1;
+      p.mesh.position.set(
+        center.x + p.ox + Math.sin(time * 1.7 + i) * 0.55 + u * 0.65,
+        center.y - spread.fall * u,
+        center.z + p.oz + Math.cos(time * 1.4 + i * 0.8) * 0.42
+      );
+      p.mesh.rotation.set(
+        time * 1.9 + i,
+        time * 1.3 + i * 0.7,
+        Math.sin(time * 2.4 + i) * 0.85
+      );
+      p.mat.opacity = Math.sin(u * Math.PI) * 0.86;
+    }
+  });
+}
+
+function attachRailSparksSystem(
+  parent: THREE.Object3D,
+  contacts: Array<{ x: number; y: number; z: number }>,
+  updaters: UpdaterFn[]
+): void {
+  const sparkGeo = new THREE.BoxGeometry(0.26, 0.032, 0.032);
+  const sparks: Array<{
+    mesh: THREE.Mesh;
+    mat: THREE.MeshBasicMaterial;
+    c: { x: number; y: number; z: number };
+    lift: number;
+    flareZ: number;
+    phase: number;
+  }> = [];
+
+  contacts.forEach((c, cIdx) => {
+    for (let k = 0; k < 3; k++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: k === 0 ? 0xfff3b0 : 0xff8c24,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(sparkGeo, mat);
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      parent.add(mesh);
+      sparks.push({
+        mesh,
+        mat,
+        c,
+        lift: 0.22 + k * 0.11,
+        flareZ: (c.z >= 0 ? 1 : -1) * (0.14 + k * 0.09),
+        phase: (cIdx * 0.21 + k * 0.31) % 1,
+      });
+    }
+  });
+
+  updaters.push((_dt, time) => {
+    for (let i = 0; i < sparks.length; i++) {
+      const s = sparks[i];
+      const burstGate = Math.sin(time * 4.8 + i * 0.9);
+      const u = (s.phase + time * 3.4) % 1;
+      s.mesh.position.set(
+        s.c.x - u * 1.45,
+        s.c.y + Math.sin(u * Math.PI) * s.lift,
+        s.c.z + s.flareZ * u
+      );
+      s.mesh.scale.set(0.6 + (1 - u) * 0.9, 1, 1);
+      s.mat.opacity = burstGate > -0.15 ? (1 - u) * 0.88 : 0;
+    }
+  });
+}
+
 function addHangingLantern(
   parent: THREE.Object3D,
   x: number,
@@ -547,6 +732,36 @@ function buildPlazaDetails(parent: THREE.Group, updaters: UpdaterFn[]): void {
     updaters,
     0.45
   );
+
+  // 5. Warm rising cabin chimney smoke puffs & twinkling holiday embers around outer village backdrop
+  attachSteamSystem(
+    parent,
+    [
+      { x: -9.4, y: 2.35, z: -12.6, rise: 2.6, driftX: -0.45, driftZ: -0.35, scale: 0.95, speed: 0.42 },
+      { x: 0.0, y: 2.85, z: -14.0, rise: 2.9, driftX: 0.35, driftZ: -0.4, scale: 1.08, speed: 0.38 },
+      { x: 10.4, y: 2.35, z: -12.4, rise: 2.5, driftX: 0.48, driftZ: -0.35, scale: 0.92, speed: 0.44 },
+    ],
+    0xfff1e0,
+    updaters,
+    0.38
+  );
+
+  const plazaEmbers: Array<{ x: number; y: number; z: number; rise: number; sway: number; scale: number; speed: number }> = [];
+  for (let i = 0; i < 16; i++) {
+    const a = (i / 16) * Math.PI * 2;
+    const rx = 12.6 + (i % 3) * 0.9;
+    const rz = 9.8 + (i % 2) * 0.8;
+    plazaEmbers.push({
+      x: Math.cos(a) * rx,
+      y: -0.4 + (i % 3) * 0.5,
+      z: Math.sin(a) * rz,
+      rise: 2.4 + (i % 3) * 0.5,
+      sway: 0.26,
+      scale: 0.85 + (i % 2) * 0.25,
+      speed: 0.22 + (i % 4) * 0.05,
+    });
+  }
+  attachAmbientMotesSystem(parent, plazaEmbers, 0xffd580, updaters, 'crystal', 0.72);
 }
 
 function buildSubmarineDetails(parent: THREE.Group, updaters: UpdaterFn[]): void {
@@ -663,6 +878,25 @@ function buildSubmarineDetails(parent: THREE.Group, updaters: UpdaterFn[]): void
     updaters,
     0.42
   );
+
+  // 7. Rising animated sea bubbles along submerged ballast vents & bow hydroplanes
+  const seaBubbles: Array<{ x: number; y: number; z: number; rise: number; sway: number; scale: number; speed: number }> = [];
+  for (let i = 0; i < 22; i++) {
+    const side = i % 2 === 0 ? 1 : -1;
+    const isBow = i >= 16;
+    const bx = isBow ? 13.6 + (i - 16) * 0.38 : -10.5 + (i % 16) * 1.42;
+    const bz = side * (isBow ? 2.75 + (i % 3) * 0.25 : 4.52 + (i % 3) * 0.22);
+    seaBubbles.push({
+      x: bx,
+      y: -1.68,
+      z: bz,
+      rise: 1.72,
+      sway: 0.16,
+      scale: 0.8 + (i % 3) * 0.32,
+      speed: 0.42 + (i % 4) * 0.09,
+    });
+  }
+  attachAmbientMotesSystem(parent, seaBubbles, 0xd9f7ff, updaters, 'bubble', 0.68);
 
   updaters.push((dt, time) => {
     updateFlagFlutter(pennant.flagMesh, pennant.basePositions, time, 0.2, 0.14);
@@ -825,6 +1059,35 @@ function buildIcebergDetails(parent: THREE.Group, updaters: UpdaterFn[]): void {
     });
   }
 
+  // 3. Drifting polar frost mist & sparkling glacial ice-crystal motes around outer floes
+  attachSteamSystem(
+    parent,
+    [
+      { x: -12.8, y: -1.45, z: -8.6, rise: 1.25, driftX: 1.3, driftZ: 0.5, scale: 1.35, speed: 0.34 },
+      { x: 12.8, y: -1.45, z: -8.6, rise: 1.25, driftX: -1.3, driftZ: 0.5, scale: 1.35, speed: 0.32 },
+      { x: 0.0, y: -1.45, z: -15.2, rise: 1.35, driftX: 0.85, driftZ: 0.35, scale: 1.45, speed: 0.3 },
+    ],
+    0xdff7ff,
+    updaters,
+    0.28
+  );
+
+  const glacialSparkles: Array<{ x: number; y: number; z: number; rise: number; sway: number; scale: number; speed: number }> = [];
+  for (let i = 0; i < 20; i++) {
+    const a = (i / 20) * Math.PI * 2;
+    const r = 14.6 + (i % 3) * 1.15;
+    glacialSparkles.push({
+      x: Math.cos(a) * r,
+      y: -0.9 + (i % 3) * 0.45,
+      z: Math.sin(a) * r,
+      rise: 2.1,
+      sway: 0.3,
+      scale: 0.85 + (i % 3) * 0.25,
+      speed: 0.24 + (i % 4) * 0.05,
+    });
+  }
+  attachAmbientMotesSystem(parent, glacialSparkles, 0x9ef3ff, updaters, 'crystal', 0.75);
+
   updaters.push((dt, time) => {
     for (let i = 0; i < weatherRotors.length; i++) {
       weatherRotors[i].rotation.y += dt * (4.6 + i * 0.9);
@@ -928,6 +1191,40 @@ function buildSkywingDetails(parent: THREE.Group, updaters: UpdaterFn[]): void {
   planeHost.add(tailStrobe);
   strobeMats.push(tailStrobeMat);
 
+  // 5. High-speed rushing horizon cloud wisps streaking past outer wingtips (|z| >= 13.8)
+  const wispGeo = new THREE.SphereGeometry(0.42, 8, 6);
+  const cloudWisps: Array<{
+    mesh: THREE.Mesh;
+    mat: THREE.MeshBasicMaterial;
+    y: number;
+    z: number;
+    speed: number;
+    phase: number;
+    stretch: number;
+  }> = [];
+  for (let i = 0; i < 10; i++) {
+    const side = i % 2 === 0 ? 1 : -1;
+    const wMat = new THREE.MeshBasicMaterial({
+      color: 0xf4faff,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    const wMesh = new THREE.Mesh(wispGeo, wMat);
+    wMesh.castShadow = false;
+    wMesh.receiveShadow = false;
+    parent.add(wMesh);
+    cloudWisps.push({
+      mesh: wMesh,
+      mat: wMat,
+      y: -1.2 + (i % 4) * 0.75,
+      z: side * (13.8 + (i % 5) * 1.25),
+      speed: 0.46 + (i % 3) * 0.14,
+      phase: (i / 10) % 1,
+      stretch: 4.2 + (i % 3) * 1.6,
+    });
+  }
+
   updaters.push((_dt, time) => {
     for (let i = 0; i < strobeMats.length; i++) {
       const cycle = (time * 2.2 + i * 0.35) % 1;
@@ -937,6 +1234,13 @@ function buildSkywingDetails(parent: THREE.Group, updaters: UpdaterFn[]): void {
     exhaustGlowMat.emissiveIntensity = 1.12 + 0.22 * Math.sin(time * 9.5);
     for (const r of ribbons) {
       updateFlagFlutter(r.flagMesh, r.basePositions, time * 1.45, r.phase, 0.06);
+    }
+    for (let i = 0; i < cloudWisps.length; i++) {
+      const cw = cloudWisps[i];
+      const u = (cw.phase + time * cw.speed) % 1;
+      cw.mesh.position.set(22.0 - u * 46.0, cw.y, cw.z);
+      cw.mesh.scale.set(cw.stretch, 0.42, 0.68);
+      cw.mat.opacity = Math.sin(u * Math.PI) * 0.34;
     }
   });
 }
@@ -1020,16 +1324,38 @@ function buildTrainDetails(parent: THREE.Group, updaters: UpdaterFn[]): void {
     animateChristmasProps(trainWreathsGroup, time);
   });
 
-  // 3. Vintage railway signal lanterns on locomotive cheeks & rear caboose corners
+  // 3. Vintage railway signal lanterns on locomotive cheeks & swaying brass cabin bulkhead lanterns
   for (const side of [-1, 1]) {
     const locoLantern = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.32, 8), lanternMat);
     locoLantern.position.set(14.32, -0.35, side * 2.55);
     const cap = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.14, 8), brassMat);
     cap.position.set(14.32, -0.14, side * 2.55);
     trainHost.add(locoLantern, cap);
+
+    // Swaying brass vestibule cabin lanterns outside gangway clearances (|z| = 2.62 > 1.35)
+    for (const [bIdx, bx] of [-4.92, 4.28].entries()) {
+      const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.06, 0.08), brassMat);
+      bracket.position.set(bx, -0.22, side * 2.62);
+      trainHost.add(bracket);
+      addHangingLantern(trainHost, bx, -0.24, side * 2.66, 0xffca68, updaters, bIdx * 1.3 + side);
+    }
   }
 
-  // 4. Extra billowing locomotive steam dome (above jump height) & cylinder relief steam wisps (outside deck)
+  // 4. Animated incandescent bogie wheel/rail friction sparks along steel rails (y = -1.82)
+  attachRailSparksSystem(
+    trainHost,
+    [
+      { x: -11.4, y: -1.82, z: 2.15 },
+      { x: -11.4, y: -1.82, z: -2.15 },
+      { x: -2.2, y: -1.82, z: 2.15 },
+      { x: -2.2, y: -1.82, z: -2.15 },
+      { x: 9.6, y: -1.82, z: 2.15 },
+      { x: 9.6, y: -1.82, z: -2.15 },
+    ],
+    updaters
+  );
+
+  // 5. Extra billowing locomotive steam dome (above jump height) & cylinder relief steam wisps (outside deck)
   attachSteamSystem(
     trainHost,
     [
@@ -1053,7 +1379,15 @@ function buildVolcanoDetails(parent: THREE.Group, updaters: UpdaterFn[]): void {
     roughness: 0.35,
   });
 
-  // 1. Flush glowing basalt cooling fissures on main octagon floor (y = 0.004)
+  // 1. Flush glowing basalt cooling fissures & branching magma veins on main octagon floor (y = 0.004)
+  const altarMagmaRing = new THREE.Mesh(
+    new THREE.RingGeometry(1.52, 1.66, 24).rotateX(-Math.PI / 2),
+    fissureMat
+  );
+  altarMagmaRing.position.y = 0.004;
+  altarMagmaRing.castShadow = false;
+  parent.add(altarMagmaRing);
+
   for (let i = 0; i < 8; i++) {
     const a = (i / 8) * Math.PI * 2 + 0.2;
     const fissure = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.004, 3.1), fissureMat);
@@ -1061,6 +1395,13 @@ function buildVolcanoDetails(parent: THREE.Group, updaters: UpdaterFn[]): void {
     fissure.rotation.y = -a + Math.PI / 2;
     fissure.castShadow = false;
     parent.add(fissure);
+
+    // Forked secondary obsidian magma vein branching off main fissure
+    const fork = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.004, 1.45), fissureMat);
+    fork.position.set(Math.cos(a + 0.14) * 6.35, 0.004, Math.sin(a + 0.14) * 6.35);
+    fork.rotation.y = -a + 1.05;
+    fork.castShadow = false;
+    parent.add(fork);
   }
 
   // 2. Sculpted magma stalagmites & volcanic vent chimneys strictly outside walkable octagons/hexes
@@ -1113,8 +1454,25 @@ function buildVolcanoDetails(parent: THREE.Group, updaters: UpdaterFn[]): void {
     parent.add(chain);
   }
 
+  // 4. Rising glowing volcanic ember motes & warm caldera haze around outer lava moat
+  const lavaEmbers: Array<{ x: number; y: number; z: number; rise: number; sway: number; scale: number; speed: number }> = [];
+  for (let i = 0; i < 26; i++) {
+    const a = (i / 26) * Math.PI * 2;
+    const r = 9.4 + (i % 4) * 1.15;
+    lavaEmbers.push({
+      x: Math.cos(a) * r,
+      y: -1.8 + (i % 3) * 0.35,
+      z: Math.sin(a) * r,
+      rise: 3.4 + (i % 3) * 0.65,
+      sway: 0.32,
+      scale: 0.9 + (i % 3) * 0.3,
+      speed: 0.32 + (i % 4) * 0.07,
+    });
+  }
+  attachAmbientMotesSystem(parent, lavaEmbers, 0xff6e1a, updaters, 'crystal', 0.86);
+
   updaters.push((_dt, time) => {
-    fissureMat.emissiveIntensity = 1.05 + 0.3 * Math.sin(time * 3.4);
+    fissureMat.emissiveIntensity = 1.05 + 0.35 * Math.sin(time * 3.4);
   });
 }
 
@@ -1391,6 +1749,100 @@ function buildHotpotDetails(parent: THREE.Group, updaters: UpdaterFn[]): void {
 
   attachSteamSystem(parent, steamerEmitters, 0xfff8ef, updaters, 0.34);
 
+  // 4. Simmering 3D broth bubbles & rising savory steam wisps across BOTH spicy & clear bone compartments
+  const spicyBubbles: Array<{ x: number; y: number; z: number; rise: number; sway: number; scale: number; speed: number }> = [];
+  const clearBubbles: Array<{ x: number; y: number; z: number; rise: number; sway: number; scale: number; speed: number }> = [];
+  for (const [bx, bz] of [
+    [-11.8, -5.2],
+    [-12.5, 0.0],
+    [-11.6, 5.2],
+    [-5.8, -7.2],
+    [-5.8, 7.2],
+    [-2.4, -6.4],
+    [-2.4, 6.4],
+    [-9.2, -6.6],
+    [-9.2, 6.6],
+    [-13.4, -2.6],
+    [-13.4, 2.6],
+    [-3.6, -7.8],
+  ]) {
+    spicyBubbles.push({ x: bx, y: -0.82, z: bz, rise: 0.22, sway: 0.08, scale: 1.05, speed: 0.85 });
+    clearBubbles.push({ x: -bx, y: -0.82, z: bz, rise: 0.22, sway: 0.08, scale: 1.05, speed: 0.78 });
+  }
+  attachAmbientMotesSystem(parent, spicyBubbles, 0xff7838, updaters, 'bubble', 0.72);
+  attachAmbientMotesSystem(parent, clearBubbles, 0xfff4d2, updaters, 'bubble', 0.68);
+
+  attachSteamSystem(
+    parent,
+    [
+      { x: -11.8, y: -0.68, z: -4.6, rise: 1.85, driftX: -0.25, driftZ: -0.2, scale: 0.92, speed: 0.36 },
+      { x: 11.8, y: -0.68, z: -4.6, rise: 1.85, driftX: 0.25, driftZ: -0.2, scale: 0.92, speed: 0.34 },
+      { x: -3.2, y: -0.68, z: -6.8, rise: 1.65, driftX: -0.15, driftZ: -0.25, scale: 0.82, speed: 0.4 },
+      { x: 3.2, y: -0.68, z: -6.8, rise: 1.65, driftX: 0.15, driftZ: -0.25, scale: 0.82, speed: 0.38 },
+    ],
+    0xfff7ec,
+    updaters,
+    0.22
+  );
+
+  // 5. Imperial Dojo & Tatami Pavilion Veranda on North backdrop (z = -16.8, outside cauldron rz = 10.2)
+  const dojoVeranda = new THREE.Group();
+  dojoVeranda.position.set(0, -4.2, -16.8);
+  const cedarMat = makePbrMaterial('agedOakPlanks', { color: 0x6f3d22, roughness: 0.62 });
+  const tatamiMat = makePbrMaterial('knitWoolFabric', { color: 0x8ea865, roughness: 0.82 });
+  const brocadeMat = makePbrMaterial('knitWoolFabric', { color: 0x1d2b24, roughness: 0.75 });
+
+  const verandaDeck = new THREE.Mesh(new THREE.BoxGeometry(11.6, 0.38, 4.2), cedarMat);
+  verandaDeck.position.y = 0.19;
+  dojoVeranda.add(verandaDeck);
+
+  // Layered tatami mats with dark woven brocade borders
+  for (const tx of [-3.4, 0, 3.4]) {
+    const border = new THREE.Mesh(new THREE.BoxGeometry(3.1, 0.06, 2.8), brocadeMat);
+    border.position.set(tx, 0.41, 0.2);
+    const matCore = new THREE.Mesh(new THREE.BoxGeometry(2.86, 0.07, 2.56), tatamiMat);
+    matCore.position.set(tx, 0.415, 0.2);
+    dojoVeranda.add(border, matCore);
+  }
+
+  const torii = createSculptedArchway('palace');
+  torii.position.set(0, 0.38, -0.45);
+  torii.scale.setScalar(1.08);
+  dojoVeranda.add(torii);
+
+  for (const sx of [-1, 1]) {
+    const sakura = createRealisticTree('sakura', 1.18);
+    sakura.position.set(sx * 5.2, 0.38, -0.35);
+    sakura.rotation.y = sx * 0.5;
+    dojoVeranda.add(sakura);
+
+    // Bronze tripod incense censer emitting aromatic incense smoke wisps
+    const censer = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.24, 0.42, 12), bronzeMat);
+    censer.position.set(sx * 1.65, 0.62, 0.95);
+    const censerRim = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.045, 6, 14), bronzeMat);
+    censerRim.rotation.x = Math.PI / 2;
+    censerRim.position.set(sx * 1.65, 0.83, 0.95);
+    dojoVeranda.add(censer, censerRim);
+
+    addHangingLantern(dojoVeranda, sx * 3.85, 3.45, 0.45, 0xff6b4a, updaters, sx * 1.1);
+  }
+
+  enableShadows(dojoVeranda, true, true);
+  parent.add(dojoVeranda);
+
+  // Aromatic incense smoke wisps + gently drifting pink sakura petals
+  attachSteamSystem(
+    dojoVeranda,
+    [
+      { x: -1.65, y: 0.92, z: 0.95, rise: 2.35, driftX: 0.22, driftZ: 0.14, scale: 0.38, speed: 0.34 },
+      { x: 1.65, y: 0.92, z: 0.95, rise: 2.35, driftX: -0.22, driftZ: 0.14, scale: 0.38, speed: 0.32 },
+    ],
+    0xefe6ff,
+    updaters,
+    0.34
+  );
+  attachSakuraPetalsSystem(parent, { x: 0, y: 1.6, z: -16.4 }, { rx: 7.5, fall: 4.8, rz: 2.8 }, 26, updaters);
+
   updaters.push((_dt, time) => {
     for (const b of bobbers) {
       b.mesh.position.y = b.baseY + Math.sin(time * 3.1 + b.phase) * 0.075;
@@ -1503,6 +1955,23 @@ function buildPirateDetails(parent: THREE.Group, updaters: UpdaterFn[]): void {
       host.add(davit);
       addHangingLantern(host, baseOffsetX + side * 4.64, 0.7, lz, 0xffbe55, updaters, lz + side);
     }
+
+    // 7. Festive holiday wreaths mounted along outer carved bulwarks & stern taffrail
+    const pirateWreaths = new THREE.Group();
+    for (const wz of [-5.2, 1.1]) {
+      const sideWreath = createChristmasWreath(0.32);
+      sideWreath.position.set(baseOffsetX + side * 4.48, 0.34, wz);
+      sideWreath.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+      pirateWreaths.add(sideWreath);
+    }
+    const sternWreath = createChristmasWreath(0.38);
+    sternWreath.position.set(baseOffsetX, 1.24, -8.62);
+    sternWreath.rotation.y = Math.PI;
+    pirateWreaths.add(sternWreath);
+    host.add(pirateWreaths);
+    updaters.push((_dt, time) => {
+      animateChristmasProps(pirateWreaths, time);
+    });
   }
 
   updaters.push((_dt, time) => {
@@ -1519,15 +1988,23 @@ function buildBlackholeDetails(parent: THREE.Group, updaters: UpdaterFn[]): void
   const hullMat = makePbrMaterial('brushedSciFiCarbon', { color: 0x26314a, roughness: 0.42, metalness: 0.78 });
   const trimMat = makePbrMaterial('rivetedNavalSteel', { color: 0x455a7e, roughness: 0.34, metalness: 0.8 });
 
-  // 1. Glowing conduit relays strictly around outer under-lip collar (r = 12.15m, outside 11.85m deck!)
+  // 1. Glowing conduit relays & curved pulsing Dyson energy conduits around outer under-lip collar (r = 12.15..12.6m, outside 11.85m deck!)
   const relayMat = new THREE.MeshStandardMaterial({
     color: 0x45e8ff,
     emissive: 0x16b8e8,
     emissiveIntensity: 1.22,
     roughness: 0.22,
   });
+  const dysonConduitMat = new THREE.MeshStandardMaterial({
+    color: 0xa855f7,
+    emissive: 0x7e22ce,
+    emissiveIntensity: 1.35,
+    roughness: 0.18,
+  });
   for (let i = 0; i < 6; i++) {
     const a = (i / 6) * Math.PI * 2;
+    const nextA = ((i + 1) / 6) * Math.PI * 2;
+    const midA = (a + nextA) * 0.5;
     const rx = Math.cos(a) * 12.15;
     const rz = Math.sin(a) * 12.15;
     const relay = new THREE.Group();
@@ -1539,6 +2016,19 @@ function buildBlackholeDetails(parent: THREE.Group, updaters: UpdaterFn[]): void
     core.castShadow = false;
     relay.add(box, core);
     parent.add(relay);
+
+    // Curved Dyson plasma conduit linking adjacent outer relays beneath deck level
+    const conduitCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(rx, -0.32, rz),
+      new THREE.Vector3(Math.cos(midA) * 12.58, -0.78, Math.sin(midA) * 12.58),
+      new THREE.Vector3(Math.cos(nextA) * 12.15, -0.32, Math.sin(nextA) * 12.15),
+    ]);
+    const conduitTube = new THREE.Mesh(
+      new THREE.TubeGeometry(conduitCurve, 16, 0.085, 8, false),
+      i % 2 === 0 ? relayMat : dysonConduitMat
+    );
+    conduitTube.castShadow = false;
+    parent.add(conduitTube);
   }
 
   // 2. Outer telemetry rings strictly outside center arena (r = 13.6..16.2m so mecha_void Boss Raid NEVER clips!)
@@ -1586,10 +2076,28 @@ function buildBlackholeDetails(parent: THREE.Group, updaters: UpdaterFn[]): void
     });
   }
 
+  // 4. Luminous accretion plasma motes drifting upward outside event-horizon collar
+  const voidMotes: Array<{ x: number; y: number; z: number; rise: number; sway: number; scale: number; speed: number }> = [];
+  for (let i = 0; i < 20; i++) {
+    const a = (i / 20) * Math.PI * 2;
+    const r = 13.5 + (i % 4) * 1.35;
+    voidMotes.push({
+      x: Math.cos(a) * r,
+      y: -1.6 + (i % 3) * 0.45,
+      z: Math.sin(a) * r,
+      rise: 3.1,
+      sway: 0.36,
+      scale: 0.95 + (i % 2) * 0.3,
+      speed: 0.26 + (i % 4) * 0.06,
+    });
+  }
+  attachAmbientMotesSystem(parent, voidMotes, 0x7ef9ff, updaters, 'crystal', 0.8);
+
   updaters.push((dt, time) => {
     ringInner.rotation.y += dt * 0.22;
     ringOuter.rotation.y -= dt * 0.15;
-    relayMat.emissiveIntensity = 1.05 + 0.28 * Math.sin(time * 3.8);
+    relayMat.emissiveIntensity = 1.05 + 0.32 * Math.sin(time * 3.8);
+    dysonConduitMat.emissiveIntensity = 1.08 + 0.36 * Math.cos(time * 3.8);
     for (let i = 0; i < shards.length; i++) {
       const s = shards[i];
       const ang = s.phase + time * s.speed;
@@ -1722,6 +2230,24 @@ function buildCandyFactoryDetails(parent: THREE.Group, updaters: UpdaterFn[]): v
   );
   parent.add(strand);
 
+  // 6. Sparkling sugar crystal ambient particles drifting above molten chocolate river & outer candy vats
+  const sugarCrystals: Array<{ x: number; y: number; z: number; rise: number; sway: number; scale: number; speed: number }> = [];
+  for (let i = 0; i < 24; i++) {
+    const isNorthRiver = i < 16;
+    const sx = isNorthRiver ? -14.0 + (i / 15) * 28.0 : (i % 2 === 0 ? 1 : -1) * 13.4;
+    const sz = isNorthRiver ? -10.2 - (i % 3) * 1.4 : -6.0 + (i - 16) * 1.6;
+    sugarCrystals.push({
+      x: sx,
+      y: -0.9 + (i % 3) * 0.45,
+      z: sz,
+      rise: 2.6,
+      sway: 0.28,
+      scale: 0.9 + (i % 3) * 0.28,
+      speed: 0.25 + (i % 4) * 0.06,
+    });
+  }
+  attachAmbientMotesSystem(parent, sugarCrystals, 0xffc7ea, updaters, 'crystal', 0.78);
+
   updaters.push((dt) => {
     for (let i = 0; i < valves.length; i++) {
       valves[i].rotation.z += dt * (i % 2 === 0 ? 1.1 : -0.9);
@@ -1826,6 +2352,34 @@ function buildIceRinkDetails(parent: THREE.Group, updaters: UpdaterFn[]): void {
     banner.position.set(bx, 8.8, -14.8);
     parent.add(banner);
   }
+
+  // 4. Drifting cold rink frost mist & sparkling ice-crystal motes outside plexiglass dashers
+  attachSteamSystem(
+    parent,
+    [
+      { x: -15.6, y: -0.65, z: -7.6, rise: 1.15, driftX: 0.9, driftZ: 0.35, scale: 1.25, speed: 0.34 },
+      { x: 15.6, y: -0.65, z: -7.6, rise: 1.15, driftX: -0.9, driftZ: 0.35, scale: 1.25, speed: 0.32 },
+      { x: 0.0, y: -0.65, z: -10.4, rise: 1.2, driftX: 0.65, driftZ: -0.25, scale: 1.35, speed: 0.3 },
+    ],
+    0xe6f8ff,
+    updaters,
+    0.26
+  );
+
+  const rinkSparkles: Array<{ x: number; y: number; z: number; rise: number; sway: number; scale: number; speed: number }> = [];
+  for (let i = 0; i < 20; i++) {
+    const a = (i / 20) * Math.PI * 2;
+    rinkSparkles.push({
+      x: Math.cos(a) * 15.8,
+      y: -0.2 + (i % 3) * 0.45,
+      z: Math.sin(a) * 10.2,
+      rise: 2.0,
+      sway: 0.24,
+      scale: 0.85 + (i % 3) * 0.24,
+      speed: 0.25 + (i % 4) * 0.05,
+    });
+  }
+  attachAmbientMotesSystem(parent, rinkSparkles, 0xbef5ff, updaters, 'crystal', 0.74);
 
   updaters.push((_dt, time) => {
     beaconMat.emissiveIntensity = Math.sin(time * 6.5) > 0 ? 1.38 : 0.22;
@@ -1983,6 +2537,42 @@ function buildObstacleTowerDetails(map: 'gauntlet' | 'sky_tower', parent: THREE.
       windsocks.push({ flagMesh: sock.flagMesh, basePositions: sock.basePositions, phase: sx * 1.4 });
     }
   }
+
+  // Rising frosted energy motes along outer course / multi-tier tower flanks
+  const towerMotes: Array<{ x: number; y: number; z: number; rise: number; sway: number; scale: number; speed: number }> = [];
+  for (let i = 0; i < 18; i++) {
+    const side = i % 2 === 0 ? 1 : -1;
+    if (map === 'gauntlet') {
+      towerMotes.push({
+        x: side * (6.9 + (i % 3) * 0.6),
+        y: -0.8 + (i % 3) * 0.4,
+        z: -28.0 + (i / 17) * 60.0,
+        rise: 2.8,
+        sway: 0.25,
+        scale: 0.9,
+        speed: 0.3 + (i % 3) * 0.06,
+      });
+    } else {
+      const a = (i / 18) * Math.PI * 2;
+      towerMotes.push({
+        x: Math.cos(a) * 8.1,
+        y: -0.6 + (i % 3) * 3.8,
+        z: Math.sin(a) * 8.1,
+        rise: 3.2,
+        sway: 0.28,
+        scale: 0.92,
+        speed: 0.28 + (i % 4) * 0.05,
+      });
+    }
+  }
+  attachAmbientMotesSystem(
+    parent,
+    towerMotes,
+    map === 'gauntlet' ? 0x67e8f9 : 0x5eead4,
+    updaters,
+    'crystal',
+    0.74
+  );
 
   updaters.push((dt, time) => {
     for (let i = 0; i < holoChevrons.length; i++) {
@@ -2226,6 +2816,49 @@ function buildNorthPoleDetails(parent: THREE.Group, updaters: UpdaterFn[]): void
     0.42
   );
 
+  // 7. Rising warm glowing Hearth embers from central firepit (r <= 0.56) + Santa Workshop chimney smoke + arctic frost sparkles
+  const hearthEmbers: Array<{ x: number; y: number; z: number; rise: number; sway: number; scale: number; speed: number }> = [];
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    const rad = 0.18 + (i % 3) * 0.14;
+    hearthEmbers.push({
+      x: Math.cos(a) * rad,
+      y: 0.42,
+      z: Math.sin(a) * rad,
+      rise: 1.95 + (i % 3) * 0.35,
+      sway: 0.12,
+      scale: 0.72 + (i % 2) * 0.22,
+      speed: 0.48 + (i % 4) * 0.09,
+    });
+  }
+  attachAmbientMotesSystem(parent, hearthEmbers, 0xff8524, updaters, 'crystal', 0.88);
+
+  attachSteamSystem(
+    parent,
+    [
+      { x: -5.4, y: 6.8, z: -30.6, rise: 3.4, driftX: -0.65, driftZ: -0.4, scale: 1.35, speed: 0.36 },
+      { x: 5.4, y: 6.8, z: -30.6, rise: 3.4, driftX: 0.65, driftZ: -0.4, scale: 1.35, speed: 0.34 },
+    ],
+    0xfff3e6,
+    updaters,
+    0.38
+  );
+
+  const arcticStars: Array<{ x: number; y: number; z: number; rise: number; sway: number; scale: number; speed: number }> = [];
+  for (let i = 0; i < 16; i++) {
+    const a = (i / 16) * Math.PI * 2;
+    arcticStars.push({
+      x: Math.cos(a) * 13.4,
+      y: -0.2 + (i % 3) * 0.5,
+      z: Math.sin(a) * 10.4,
+      rise: 2.3,
+      sway: 0.25,
+      scale: 0.85,
+      speed: 0.24 + (i % 3) * 0.05,
+    });
+  }
+  attachAmbientMotesSystem(parent, arcticStars, 0xffe6a3, updaters, 'crystal', 0.72);
+
   updaters.push((dt, time) => {
     for (const g of gears) {
       g.mesh.rotation.x += dt * g.speed;
@@ -2267,6 +2900,50 @@ function buildCustomDetails(parent: THREE.Group, updaters: UpdaterFn[]): void {
     parent.add(bg);
     buoys.push({ group: bg, baseY: 0.6, phase: idx * 1.4 });
   }
+
+  // Scenic Dojo / Sakura Zen Shrine Islet on far North horizon (z = -23.5, clear of custom blocks)
+  const shrineIslet = new THREE.Group();
+  shrineIslet.position.set(0, -1.8, -23.5);
+  const stoneMat = makePbrMaterial('carvedVolcanicBasalt', { color: 0x3b3f4a });
+  const cedarMat = makePbrMaterial('agedOakPlanks', { color: 0x6f3d22 });
+  const tatamiMat = makePbrMaterial('knitWoolFabric', { color: 0x8ea865, roughness: 0.82 });
+  const brocadeMat = makePbrMaterial('knitWoolFabric', { color: 0x1d2b24, roughness: 0.75 });
+  const bronzeMat = makePbrMaterial('brushedGoldMetal', { color: 0xd99e3c });
+
+  const rockBase = new THREE.Mesh(new THREE.CylinderGeometry(5.6, 4.2, 1.8, 10), stoneMat);
+  rockBase.position.y = -0.9;
+  const cedarPlatform = new THREE.Mesh(new THREE.BoxGeometry(8.8, 0.32, 3.6), cedarMat);
+  cedarPlatform.position.y = 0.16;
+  const tatamiBorder = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.06, 2.5), brocadeMat);
+  tatamiBorder.position.set(0, 0.34, 0.15);
+  const tatamiCore = new THREE.Mesh(new THREE.BoxGeometry(5.52, 0.07, 2.24), tatamiMat);
+  tatamiCore.position.set(0, 0.345, 0.15);
+  shrineIslet.add(rockBase, cedarPlatform, tatamiBorder, tatamiCore);
+
+  const shrineTorii = createSculptedArchway('palace');
+  shrineTorii.position.set(0, 0.32, -0.35);
+  shrineIslet.add(shrineTorii);
+
+  for (const sx of [-1, 1]) {
+    const sakura = createRealisticTree('sakura', 1.15);
+    sakura.position.set(sx * 3.85, 0.32, -0.2);
+    shrineIslet.add(sakura);
+    addHangingLantern(shrineIslet, sx * 2.8, 3.2, 0.4, 0xff7854, updaters, sx * 0.9);
+  }
+  const censer = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.22, 0.38, 10), bronzeMat);
+  censer.position.set(0, 0.54, 0.95);
+  shrineIslet.add(censer);
+  enableShadows(shrineIslet, true, true);
+  parent.add(shrineIslet);
+
+  attachSteamSystem(
+    shrineIslet,
+    [{ x: 0, y: 0.8, z: 0.95, rise: 2.2, driftX: 0.18, driftZ: 0.12, scale: 0.36, speed: 0.32 }],
+    0xefe6ff,
+    updaters,
+    0.34
+  );
+  attachSakuraPetalsSystem(parent, { x: 0, y: 2.0, z: -23.2 }, { rx: 5.5, fall: 4.2, rz: 2.4 }, 18, updaters);
 
   updaters.push((dt, time) => {
     beaconMat.emissiveIntensity = 1.0 + 0.3 * Math.sin(time * 3.4);

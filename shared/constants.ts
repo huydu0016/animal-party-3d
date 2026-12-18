@@ -1235,28 +1235,44 @@ export const WEAPONS: Record<WeaponType, WeaponMetadata> = {
   },
 };
 
-export const BOT_DIFFICULTY_IDS: BotDifficulty[] = ['chill', 'normal', 'chaos'];
+export const BOT_DIFFICULTY_IDS: BotDifficulty[] = ['easy', 'medium', 'hard', 'insane'];
 
 export const BOT_DIFFICULTIES: Record<BotDifficulty, BotDifficultyMetadata> = {
-  chill: {
-    id: 'chill',
-    name: 'Thư Giãn',
+  easy: {
+    id: 'easy',
+    name: 'Dễ',
     emoji: '🌱',
-    description: 'Bot chậm rãi, vui nhộn, cực hợp xả stress',
+    tagline: 'Bot hiền, đánh chậm & hay hụt — cực chill dễ thắng!',
   },
-  normal: {
-    id: 'normal',
-    name: 'Vui Nhộn',
-    emoji: '⚡',
-    description: 'Cân bằng, biết lượm đồ và ôm quăng',
+  medium: {
+    id: 'medium',
+    name: 'Vừa',
+    emoji: '⚖️',
+    tagline: 'Cân bằng, nhịp đấu vui nhộn vừa tay — mặc định!',
   },
-  chaos: {
-    id: 'chaos',
-    name: 'Siêu Quậy',
+  hard: {
+    id: 'hard',
+    name: 'Khó',
     emoji: '🔥',
-    description: 'Phản xạ gắt, tranh vũ khí và tung cước liên tục',
+    tagline: 'Bot thông minh, biết né & tranh vũ khí hấp dẫn!',
+  },
+  insane: {
+    id: 'insane',
+    name: 'Siêu Khó',
+    emoji: '💀',
+    tagline: 'Phản xạ cực nhanh, combo dồn dập — cho cao thủ!',
   },
 };
+
+export function normalizeBotDifficulty(diff: unknown): BotDifficulty {
+  if (diff === 'easy' || diff === 'medium' || diff === 'hard' || diff === 'insane') {
+    return diff;
+  }
+  if (diff === 'chill') return 'easy';
+  if (diff === 'normal') return 'medium';
+  if (diff === 'chaos') return 'insane';
+  return 'medium';
+}
 
 export const BOT_PERSONALITY_IDS: BotPersonality[] = [
   'brawler',
@@ -1569,17 +1585,17 @@ export const PLAYER_COLORS: string[] = [
 
 export const PHYSICS = {
   FIXED_DT: 1 / 60,
-  GRAVITY: -26,
+  GRAVITY: -21.5,
   FIGHTER_RADIUS: 0.55,
   FIGHTER_MASS: 1.5,
   MAX_SPEED: 24,
-  MOVE_ACCEL: 38,
-  SPRINT_MULTIPLIER: 1.38,
-  JUMP_VELOCITY: 10.6,
+  MOVE_ACCEL: 27,
+  SPRINT_MULTIPLIER: 1.28,
+  JUMP_VELOCITY: 9.4,
   COYOTE_TIME: 0.14,
   MAX_HP: 100,
   MAX_STAMINA: 100,
-  KO_DURATION: 3.2,
+  KO_DURATION: 3.8,
   ROUND_END_DURATION: 3.8,
   DEFAULT_TARGET_SCORE: 3,
   MAX_FIGHTERS: 10,

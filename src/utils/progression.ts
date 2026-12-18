@@ -47,22 +47,22 @@ export const OFFICE_KEYBINDS: KeybindConfig = {
   sprint: 'ShiftLeft',
 };
 
-export const CLASSIC_KEYBINDS: KeybindConfig = {
+export const PARTY_ANIMALS_KEYBINDS: KeybindConfig = {
   moveUp: 'KeyW',
   moveDown: 'KeyS',
   moveLeft: 'KeyA',
   moveRight: 'KeyD',
   jump: 'Space',
   punch: 'KeyJ',
-  grab: 'KeyK',
-  dropkick: 'KeyL',
-  headbutt: 'KeyF',
+  grab: 'KeyI',
+  dropkick: 'KeyK',
+  headbutt: 'KeyL',
   dodge: 'KeyC',
   guard: 'KeyR',
   sprint: 'ShiftLeft',
 };
 
-export const DEFAULT_KEYBINDS: KeybindConfig = { ...OFFICE_KEYBINDS };
+export const DEFAULT_KEYBINDS: KeybindConfig = { ...PARTY_ANIMALS_KEYBINDS };
 
 export const CAPSULE_COST = 50;
 const DUPLICATE_REFUND_COINS = 20;
@@ -834,23 +834,27 @@ export function saveKeybinds(cfg: KeybindConfig): void {
 }
 
 export function resetKeybinds(): KeybindConfig {
-  return applyControlPreset('office');
+  return applyControlPreset('party_animals');
+}
+
+function normalizeControlPreset(raw: unknown): ControlPresetId {
+  return raw === 'office' ? 'office' : 'party_animals';
 }
 
 export function loadControlPreset(): ControlPresetId {
-  return readStorageItem(CONTROL_PRESET_STORAGE_KEY) === 'classic' ? 'classic' : 'office';
+  return normalizeControlPreset(readStorageItem(CONTROL_PRESET_STORAGE_KEY));
 }
 
 export function saveControlPreset(preset: ControlPresetId): void {
-  const normalized: ControlPresetId = preset === 'classic' ? 'classic' : 'office';
+  const normalized = normalizeControlPreset(preset);
   writeStorageItem(CONTROL_PRESET_STORAGE_KEY, normalized);
 }
 
 export function applyControlPreset(preset: ControlPresetId): KeybindConfig {
-  const normalized: ControlPresetId = preset === 'classic' ? 'classic' : 'office';
+  const normalized = normalizeControlPreset(preset);
   saveControlPreset(normalized);
   const cfg: KeybindConfig =
-    normalized === 'classic' ? { ...CLASSIC_KEYBINDS } : { ...OFFICE_KEYBINDS };
+    normalized === 'office' ? { ...OFFICE_KEYBINDS } : { ...PARTY_ANIMALS_KEYBINDS };
   saveKeybinds(cfg);
   return cfg;
 }

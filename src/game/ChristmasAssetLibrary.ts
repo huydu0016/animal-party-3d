@@ -12,6 +12,17 @@ export interface XmasFlameTag {
   baseScaleY: number;
 }
 
+export interface XmasEmberTag {
+  phase: number;
+  baseX: number;
+  baseY: number;
+  baseZ: number;
+  rise: number;
+  sway: number;
+  speed: number;
+  baseScale: number;
+}
+
 interface CachedBulbRef {
   mat: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial;
   phase: number;
@@ -25,9 +36,16 @@ interface CachedFlameRef {
   baseScaleY: number;
 }
 
+interface CachedEmberRef {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial | THREE.MeshStandardMaterial;
+  tag: XmasEmberTag;
+}
+
 interface XmasAnimCache {
   bulbs: CachedBulbRef[];
   flames: CachedFlameRef[];
+  embers: CachedEmberRef[];
   childCount: number;
   firstChild: THREE.Object3D | null;
   lastChild: THREE.Object3D | null;
@@ -796,7 +814,7 @@ export function createGingerbreadHouse(scale = 1): THREE.Group {
   root.add(miniWreath);
   addHollyCluster(root, 0, 0.75, 0.93, 0.75);
 
-  // Warm amber glowing mullioned windows (front flanking + sides)
+  // Warm amber glowing mullioned windows (front flanking + sides) + frosted sills & holly flowerboxes
   const addWindow = (x: number, y: number, z: number, ry = 0) => {
     const wg = new THREE.Group();
     const frame = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.38, 0.08), icingMat);
@@ -804,7 +822,10 @@ export function createGingerbreadHouse(scale = 1): THREE.Group {
     pane.userData.noSkin = true;
     const mullionV = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.3, 0.11), icingMat);
     const mullionH = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.032, 0.11), icingMat);
-    wg.add(frame, pane, mullionV, mullionH);
+    const sill = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.055, 0.14), snowMat);
+    sill.position.set(0, -0.21, 0.03);
+    wg.add(frame, pane, mullionV, mullionH, sill);
+    addHollyCluster(wg, 0, -0.17, 0.08, 0.55);
     wg.position.set(x, y, z);
     wg.rotation.y = ry;
     root.add(wg);
@@ -815,15 +836,61 @@ export function createGingerbreadHouse(scale = 1): THREE.Group {
   addWindow(1.04, 0.88, 0, Math.PI / 2);
   addWindow(0, 1.72, 0.83, 0);
 
-  // Brick/cookie chimney + puffy snow cap
+  // Piped royal-icing gable trims & ruby candy-heart keystone over front door
+  for (const sz of [-0.835, 0.835]) {
+    for (const sx of [-1, 1]) {
+      const barge = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 1.38, 7), icingMat);
+      barge.position.set(sx * 0.52, 1.88, sz);
+      barge.rotation.z = sx * 0.88;
+      root.add(barge);
+    }
+  }
+  const heartGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.085, 0), gumMats[0]);
+  heartGem.position.set(0, 1.04, 0.89);
+  root.add(heartGem);
+
+  // Brick/cookie chimney + puffy snow collar + warm glowing chimney flue & rising hearth sparks
   const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.75, 0.34), cookieMat);
   chimney.position.set(0.58, 2.22, -0.35);
   root.add(chimney);
 
-  const chimneySnow = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), snowMat);
-  chimneySnow.position.set(0.58, 2.6, -0.35);
-  chimneySnow.scale.set(1.15, 0.55, 1.15);
+  const chimneySnow = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.08, 8, 12), snowMat);
+  chimneySnow.rotation.x = Math.PI / 2;
+  chimneySnow.position.set(0.58, 2.58, -0.35);
   root.add(chimneySnow);
+
+  const flueGlow = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.12, 0.12, 0.05, 8),
+    new THREE.MeshStandardMaterial({ color: 0xffb347, emissive: 0xff6a1a, emissiveIntensity: 1.32 })
+  );
+  flueGlow.position.set(0.58, 2.59, -0.35);
+  flueGlow.userData.noSkin = true;
+  root.add(flueGlow);
+
+  const sparkGeo = new THREE.SphereGeometry(0.032, 6, 5);
+  for (let s = 0; s < 3; s++) {
+    const sMat = new THREE.MeshBasicMaterial({
+      color: s % 2 === 0 ? 0xffcf6e : 0xff7b29,
+      transparent: true,
+      opacity: 0.8,
+      depthWrite: false,
+    });
+    const spark = new THREE.Mesh(sparkGeo, sMat);
+    spark.castShadow = false;
+    spark.receiveShadow = false;
+    spark.userData.noSkin = true;
+    spark.userData.xmasEmber = {
+      phase: s / 3,
+      baseX: 0.58,
+      baseY: 2.64,
+      baseZ: -0.35,
+      rise: 0.85,
+      sway: 0.12,
+      speed: 0.52 + s * 0.08,
+      baseScale: 1.0,
+    } satisfies XmasEmberTag;
+    root.add(spark);
+  }
 
   // Candy stepping stones leading from front door
   for (let i = 0; i < 3; i++) {
@@ -962,7 +1029,7 @@ export function createCozyFireplaceHearth(scale = 1): THREE.Group {
     root.add(flame);
   }
 
-  // Miniature brass fire-tools on right hearth corner
+  // Miniature brass fire-tools, brass andirons, pierced hearth fender & rising glowing hearth embers
   const standPole = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.045, 0.72, 8), goldMat);
   standPole.position.set(0.96, 0.56, 0.38);
   root.add(standPole);
@@ -971,9 +1038,52 @@ export function createCozyFireplaceHearth(scale = 1): THREE.Group {
   poker.position.set(0.9, 0.54, 0.4);
   root.add(poker);
 
+  // Carved keystone over firebox & brass fender curb
+  const keystone = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.22, 0.22), stoneMat);
+  keystone.position.set(0, 1.36, 0.36);
+  const fenderBar = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.92, 8), goldMat);
+  fenderBar.rotation.z = Math.PI / 2;
+  fenderBar.position.set(0, 0.29, 0.44);
+  root.add(keystone, fenderBar);
+  for (const ax of [-0.34, 0.34]) {
+    const andironPost = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.032, 0.24, 8), goldMat);
+    andironPost.position.set(ax, 0.34, 0.28);
+    const finial = new THREE.Mesh(new THREE.SphereGeometry(0.042, 8, 6), goldMat);
+    finial.position.set(ax, 0.47, 0.28);
+    root.add(andironPost, finial);
+  }
+
+  const emberMoteGeo = new THREE.SphereGeometry(0.024, 6, 5);
+  for (let e = 0; e < 6; e++) {
+    const eMat = new THREE.MeshBasicMaterial({
+      color: e % 2 === 0 ? 0xffd166 : 0xff6b2b,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+    });
+    const mote = new THREE.Mesh(emberMoteGeo, eMat);
+    mote.castShadow = false;
+    mote.receiveShadow = false;
+    mote.userData.noSkin = true;
+    mote.userData.xmasEmber = {
+      phase: e / 6,
+      baseX: -0.2 + (e % 3) * 0.2,
+      baseY: 0.42,
+      baseZ: -0.04 + ((e % 2) - 0.5) * 0.08,
+      rise: 0.78,
+      sway: 0.08,
+      speed: 0.65 + (e % 3) * 0.14,
+      baseScale: 1.0,
+    } satisfies XmasEmberTag;
+    root.add(mote);
+  }
+
   enableShadows(root, true, true);
   root.traverse((obj) => {
-    if (obj instanceof THREE.Mesh && (obj.userData.xmasFlame || obj.userData.xmasBulb)) {
+    if (
+      obj instanceof THREE.Mesh &&
+      (obj.userData.xmasFlame || obj.userData.xmasBulb || obj.userData.xmasEmber)
+    ) {
       obj.castShadow = false;
       obj.receiveShadow = false;
     }
@@ -1580,7 +1690,39 @@ export function createHotCocoaStand(scale = 1): THREE.Group {
     }
   }
 
-  // Glowing desk lantern on right side of counter
+  // Glowing desk lantern + glass marshmallow jar & peppermint stir-sticks on right side of counter
+  const jarGlassMat = new THREE.MeshPhysicalMaterial({
+    color: 0xe6f7ff,
+    roughness: 0.08,
+    clearcoat: 0.9,
+    transparent: true,
+    opacity: 0.45,
+  });
+  const mallowJar = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.095, 0.22, 10), jarGlassMat);
+  mallowJar.position.set(0.56, 1.12, -0.14);
+  const jarLid = new THREE.Mesh(new THREE.CylinderGeometry(0.102, 0.102, 0.035, 10), brassMat);
+  jarLid.position.set(0.56, 1.24, -0.14);
+  const jarCore = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.15, 8), mallowMat);
+  jarCore.position.set(0.56, 1.1, -0.14);
+  root.add(mallowJar, jarLid, jarCore);
+
+  // Scalloped front awning valance & warm under-eave fairy bulbs
+  for (let i = 0; i < stripeCount; i++) {
+    const sx = -1.21 + (i + 0.5) * stripeW;
+    const valance = new THREE.Mesh(
+      new THREE.CylinderGeometry(stripeW * 0.48, stripeW * 0.48, 0.06, 10),
+      i % 2 === 0 ? redVelvet : creamWool
+    );
+    valance.rotation.x = Math.PI / 2;
+    valance.position.set(sx, 2.25, 0.68);
+    root.add(valance);
+    if (i % 2 === 1) {
+      const eaveBulb = makeBulbMesh(0.038, 0xffd275, i * 0.8, 1.3, true);
+      eaveBulb.position.set(sx, 2.16, 0.64);
+      root.add(eaveBulb);
+    }
+  }
+
   const deskLanternCap = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.1, 6), brassMat);
   deskLanternCap.position.set(0.76, 1.32, 0.16);
   root.add(deskLanternCap);
@@ -1590,7 +1732,7 @@ export function createHotCocoaStand(scale = 1): THREE.Group {
 
   enableShadows(root, true, true);
   root.traverse((obj) => {
-    if (obj instanceof THREE.Mesh && obj.userData.xmasBulb) {
+    if (obj instanceof THREE.Mesh && (obj.userData.xmasBulb || obj.userData.xmasEmber)) {
       obj.castShadow = false;
       obj.receiveShadow = false;
     }
@@ -1615,6 +1757,7 @@ export function animateChristmasProps(root: THREE.Object3D, time: number): void 
   ) {
     const bulbs: CachedBulbRef[] = [];
     const flames: CachedFlameRef[] = [];
+    const embers: CachedEmberRef[] = [];
     root.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
       const bulb = obj.userData.xmasBulb as XmasBulbTag | undefined;
@@ -1638,8 +1781,20 @@ export function animateChristmasProps(root: THREE.Object3D, time: number): void 
           baseScaleY: flame.baseScaleY,
         });
       }
+      const ember = obj.userData.xmasEmber as XmasEmberTag | undefined;
+      if (
+        ember &&
+        (obj.material instanceof THREE.MeshBasicMaterial ||
+          obj.material instanceof THREE.MeshStandardMaterial)
+      ) {
+        embers.push({
+          mesh: obj,
+          mat: obj.material,
+          tag: ember,
+        });
+      }
     });
-    cache = { bulbs, flames, childCount: root.children.length, firstChild, lastChild };
+    cache = { bulbs, flames, embers, childCount: root.children.length, firstChild, lastChild };
     root.userData.__xmasAnimCache = cache;
   }
 
@@ -1654,5 +1809,17 @@ export function animateChristmasProps(root: THREE.Object3D, time: number): void 
     const scaleY = f.baseScaleY * (0.86 + 0.24 * waveA + 0.1 * waveB);
     f.mesh.scale.set(1 + 0.08 * waveB, scaleY, 1 - 0.08 * waveB);
     f.mesh.position.y = f.baseY + (scaleY - f.baseScaleY) * 0.12;
+  }
+
+  for (const em of cache.embers) {
+    const t = em.tag;
+    const u = (t.phase + time * t.speed) % 1;
+    em.mesh.position.set(
+      t.baseX + Math.sin(time * 3.2 + t.phase * 6.28) * t.sway * u,
+      t.baseY + t.rise * u,
+      t.baseZ + Math.cos(time * 2.7 + t.phase * 6.28) * t.sway * u
+    );
+    em.mesh.scale.setScalar(t.baseScale * (1.1 - u * 0.65));
+    em.mat.opacity = Math.sin(u * Math.PI) * 0.9;
   }
 }

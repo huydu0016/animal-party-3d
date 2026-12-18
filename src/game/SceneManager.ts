@@ -11,6 +11,7 @@ import type {
   AccessoryId,
   AccessoryLoadout,
   AnimalId,
+  CameraZoomPreset,
   CustomMapDefinition,
   CustomMapTheme,
   FighterSnapshot,
@@ -55,6 +56,14 @@ import {
 } from './WeaponMeshFactory';
 
 type SceneMode = 'menu' | 'match' | 'podium' | 'editor';
+
+const MATCH_BASE_FOV = 41;
+const CAMERA_ZOOM_FACTORS: Record<CameraZoomPreset, number> = {
+  close: 1.0,
+  medium: 1.18,
+  wide: 1.36,
+};
+const CAMERA_ZOOM_ORDER: readonly CameraZoomPreset[] = ['close', 'medium', 'wide'];
 
 interface FighterInterp {
   pos: THREE.Vector3;
@@ -284,6 +293,8 @@ export class SceneManager {
   private photoPitch = 0.42;
   private photoRadius = 11.5;
   private readonly photoFocus = new THREE.Vector3();
+  private cameraZoomPreset: CameraZoomPreset = 'close';
+  private matchZoomFactor = 1.0;
 
   // Match state
   private readonly matchGroup = new THREE.Group();
@@ -426,6 +437,20 @@ export class SceneManager {
     if (this.mode === 'match' && this.photoMode) {
       e.preventDefault();
       this.adjustPhotoZoom(Math.sign(e.deltaY) * 1.15);
+      return;
+    }
+    if (this.mode === 'match' && !this.photoMode && e.target === this.renderer.domElement) {
+      e.preventDefault();
+      const step = Math.sign(e.deltaY) * 0.06;
+      if (step !== 0) {
+        this.matchZoomFactor = THREE.MathUtils.clamp(this.matchZoomFactor + step, 0.8, 1.4);
+        this.cameraZoomPreset =
+          this.matchZoomFactor <= 1.09
+            ? 'close'
+            : this.matchZoomFactor <= 1.27
+            ? 'medium'
+            : 'wide';
+      }
     }
   };
 
@@ -946,8 +971,8 @@ export class SceneManager {
       this.resize();
     }
 
-    if (this.camera.fov !== 45) {
-      this.camera.fov = 45;
+    if (this.camera.fov !== MATCH_BASE_FOV) {
+      this.camera.fov = MATCH_BASE_FOV;
       this.camera.updateProjectionMatrix();
     }
 
@@ -970,17 +995,17 @@ export class SceneManager {
     this.letterboxCurrent = map === 'plaza' ? 0 : 0.088;
 
     if (map === 'gauntlet') {
-      this.camBasePos.set(0, 14.5, 43.0);
-      this.camTargetPos.set(0, 9.8, 43.5);
+      this.camBasePos.set(0, 12.0, 40.0);
+      this.camTargetPos.set(0, 7.8, 39.5);
       this.camCurrentLook.set(0, 1.4, 24.0);
     } else if (map === 'sky_tower') {
-      this.camBasePos.set(-9, 23.0, 32.0);
-      this.camTargetPos.set(0, 18.5, 22.0);
+      this.camBasePos.set(-7.5, 18.0, 25.0);
+      this.camTargetPos.set(0, 14.0, 17.5);
       this.camCurrentLook.set(0, 6.5, 0);
     } else {
-      this.camBasePos.set(-9, 21.5, 31.0);
-      this.camTargetPos.set(0, 14.5, 22.0);
-      this.camCurrentLook.set(0, 1.8, 0);
+      this.camBasePos.set(-7.5, 16.5, 24.0);
+      this.camTargetPos.set(0, 10.5, 16.0);
+      this.camCurrentLook.set(0, 1.6, 0);
     }
     this.camTargetLook.copy(this.camCurrentLook);
     this.camera.position.copy(this.camBasePos);
@@ -1065,8 +1090,8 @@ export class SceneManager {
       this.resize();
     }
 
-    if (this.camera.fov !== 45) {
-      this.camera.fov = 45;
+    if (this.camera.fov !== MATCH_BASE_FOV) {
+      this.camera.fov = MATCH_BASE_FOV;
       this.camera.updateProjectionMatrix();
     }
 
@@ -1167,6 +1192,24 @@ export class SceneManager {
   public adjustPhotoZoom(delta: number): void {
     if (!this.isPhotoMode()) return;
     this.photoRadius = THREE.MathUtils.clamp(this.photoRadius + delta, 4.2, 38.0);
+  }
+
+  public setCameraZoomPreset(preset: CameraZoomPreset): void {
+    const next: CameraZoomPreset =
+      preset === 'medium' || preset === 'wide' ? preset : 'close';
+    this.cameraZoomPreset = next;
+    this.matchZoomFactor = CAMERA_ZOOM_FACTORS[next];
+  }
+
+  public getCameraZoomPreset(): CameraZoomPreset {
+    return this.cameraZoomPreset;
+  }
+
+  public cycleCameraZoomPreset(): CameraZoomPreset {
+    const idx = CAMERA_ZOOM_ORDER.indexOf(this.cameraZoomPreset);
+    const next = CAMERA_ZOOM_ORDER[(idx + 1) % CAMERA_ZOOM_ORDER.length];
+    this.setCameraZoomPreset(next);
+    return next;
   }
 
   public updateMatch(
@@ -1843,11 +1886,11 @@ export class SceneManager {
       const targetSpan =
         this.currentMap === 'gauntlet'
           ? alivePoints.length >= 7
-            ? 24
-            : 22
+            ? 22
+            : 20
           : alivePoints.length >= 7
-          ? 21.5
-          : 18;
+          ? 18.5
+          : 15.5;
       if (targetSpan !== this.currentShadowSpan) {
         this.currentShadowSpan = targetSpan;
         this.sunLight.shadow.camera.left = -targetSpan;
@@ -2447,7 +2490,7 @@ export class SceneManager {
       (targetLetterbox - this.letterboxCurrent) * (1 - Math.exp(-8 * dt));
     if (this.letterboxCurrent < 0.001) this.letterboxCurrent = 0;
 
-    const targetFov = 45 + this.fovKick;
+    const targetFov = MATCH_BASE_FOV + this.fovKick;
     if (Math.abs(this.camera.fov - targetFov) > 0.03) {
       this.camera.fov = targetFov;
       this.camera.updateProjectionMatrix();
@@ -2460,10 +2503,10 @@ export class SceneManager {
     if (this.roundIntroTimer > 0) {
       const progress = 1 - Math.max(0, Math.min(1, this.roundIntroTimer / 1.65));
       const e = 1 - Math.pow(1 - progress, 3);
-      const startX = this.currentMap === 'gauntlet' ? 0 : -10.5;
+      const startX = this.currentMap === 'gauntlet' ? 0 : -8.5;
       const startY =
-        this.currentMap === 'gauntlet' ? 18.5 : this.currentMap === 'sky_tower' ? 24.5 : 22.5;
-      const startZ = this.currentMap === 'gauntlet' ? 44.0 : 32.5;
+        this.currentMap === 'gauntlet' ? 14.5 : this.currentMap === 'sky_tower' ? 19.5 : 17.5;
+      const startZ = this.currentMap === 'gauntlet' ? 40.0 : 25.0;
       const lookY = this.currentMap === 'sky_tower' ? 7.2 : this.currentMap === 'gauntlet' ? 1.4 : 2.1;
       const lookZ = this.currentMap === 'gauntlet' ? 20.0 : 0;
       this.camBasePos.set(
@@ -2590,13 +2633,13 @@ export class SceneManager {
     if (alivePoints.length === 0) {
       if (this.currentMap === 'gauntlet') {
         this.camTargetLook.set(0, 0.8, 12);
-        this.camTargetPos.set(0, 11.5, 29.0);
+        this.camTargetPos.set(0, 8.8, 24.5);
       } else if (this.currentMap === 'sky_tower') {
         this.camTargetLook.set(0, 4.5, 0);
-        this.camTargetPos.set(0, 18.0, 24.0);
+        this.camTargetPos.set(0, 14.0, 17.5);
       } else {
         this.camTargetLook.set(0, 0.5, 0);
-        this.camTargetPos.set(0, 15.0, 23.0);
+        this.camTargetPos.set(0, 10.5, 16.0);
       }
       return;
     }
@@ -2616,8 +2659,8 @@ export class SceneManager {
       if (isSlowMo) {
         this.camTargetLook.lerp(this.slowMoFocus, 0.35);
       }
-      const camLift = isSlowMo ? 6.8 : 8.6;
-      const camBack = isSlowMo ? 11.2 : 13.8;
+      const camLift = (isSlowMo ? 5.6 : 6.8) * this.matchZoomFactor;
+      const camBack = (isSlowMo ? 8.8 : 10.6) * this.matchZoomFactor;
       this.camTargetPos.set(this.camTargetLook.x, this.camTargetLook.y + camLift, focus.z + camBack);
       return;
     }
@@ -2630,30 +2673,30 @@ export class SceneManager {
 
     if (this.currentMap === 'sky_tower') {
       if (localPos) {
-        centroid.lerp(localPos, 0.42);
+        centroid.lerp(localPos, 0.62);
       }
       centroid.x *= 0.8;
       centroid.z *= 0.8;
     } else if (this.currentMap === 'plaza') {
       if (localPos) {
-        centroid.lerp(localPos, 0.58);
+        centroid.lerp(localPos, 0.68);
       }
       centroid.x *= 0.82;
       centroid.z *= 0.82;
     } else {
       if (localPos) {
-        centroid.lerp(localPos, 0.25);
+        centroid.lerp(localPos, 0.56);
       }
       centroid.x *= 0.78;
       centroid.y = centroid.y * 0.78 + 0.11;
       centroid.z *= 0.78;
     }
 
-    let maxSpan = 3.5;
+    let maxSpan = 2.8;
     for (const p of alivePoints) {
-      const dx = Math.abs(p.x - centroid.x);
-      const dz = Math.abs(p.z - centroid.z);
-      const dy = Math.abs(p.y - centroid.y);
+      const dx = Math.min(8.5, Math.abs(p.x - centroid.x));
+      const dz = Math.min(8.5, Math.abs(p.z - centroid.z));
+      const dy = Math.min(6.5, Math.abs(p.y - centroid.y));
       maxSpan = Math.max(maxSpan, dx * 1.15, dz * 1.35, dy * 1.2);
     }
 
@@ -2664,11 +2707,12 @@ export class SceneManager {
     const manyPlayers = alivePoints.length >= 7;
     const baseDist =
       this.currentMap === 'plaza'
-        ? THREE.MathUtils.clamp(12.0 + maxSpan * 0.9, 14.5, manyPlayers ? 25.5 : 22.0)
+        ? THREE.MathUtils.clamp(9.0 + maxSpan * 0.65, 10.5, manyPlayers ? 17.5 : 15.8)
         : this.currentMap === 'sky_tower'
-        ? THREE.MathUtils.clamp(15.0 + maxSpan * 1.05, 18.0, manyPlayers ? 33.0 : 29.0)
-        : THREE.MathUtils.clamp(13.5 + maxSpan * 1.18, 16.0, manyPlayers ? 37.5 : 32.0);
-    const dist = isSlowMo ? Math.max(11.5, baseDist * 0.78) : baseDist;
+        ? THREE.MathUtils.clamp(11.0 + maxSpan * 0.78, 12.6, manyPlayers ? 22.0 : 19.8)
+        : THREE.MathUtils.clamp(9.4 + maxSpan * 0.78, 10.8, manyPlayers ? 21.5 : 19.2);
+    const zoomedDist = baseDist * this.matchZoomFactor;
+    const dist = isSlowMo ? Math.max(8.8, zoomedDist * 0.78) : zoomedDist;
     this.camTargetLook.set(
       centroid.x,
       Math.max(this.currentMap === 'sky_tower' ? -1.0 : -0.5, centroid.y + 0.35),
@@ -2676,8 +2720,8 @@ export class SceneManager {
     );
     this.camTargetPos.set(
       this.camTargetLook.x,
-      this.camTargetLook.y + dist * (this.currentMap === 'sky_tower' ? 0.6 : 0.62),
-      this.camTargetLook.z + dist * 0.88
+      this.camTargetLook.y + dist * 0.56,
+      this.camTargetLook.z + dist * 0.84
     );
   }
 
@@ -3600,8 +3644,8 @@ export class SceneManager {
   }
 
   private snapPodiumCamera(): void {
-    if (this.camera.fov !== 45) {
-      this.camera.fov = 45;
+    if (this.camera.fov !== MATCH_BASE_FOV) {
+      this.camera.fov = MATCH_BASE_FOV;
       this.camera.updateProjectionMatrix();
     }
     const wide = this.camera.aspect >= 1.05;
@@ -3661,8 +3705,8 @@ export class SceneManager {
   }
 
   private snapEditorCamera(): void {
-    if (this.camera.fov !== 45) {
-      this.camera.fov = 45;
+    if (this.camera.fov !== MATCH_BASE_FOV) {
+      this.camera.fov = MATCH_BASE_FOV;
       this.camera.updateProjectionMatrix();
     }
     this.updateEditorCameraTransform();
@@ -3814,6 +3858,12 @@ export class SceneManager {
   }
 
   private applyLightingForMode(mode: SceneMode, map?: MapId): void {
+    const modeFov = mode === 'menu' ? 39 : mode === 'match' ? MATCH_BASE_FOV : 45;
+    if (Math.abs(this.camera.fov - modeFov) > 0.01) {
+      this.camera.fov = modeFov;
+      this.camera.updateProjectionMatrix();
+    }
+
     this.shadowCentroid.set(0, 0, 0);
     this.sunLight.target.position.set(0, 0, 0);
     this.sunLight.target.updateMatrixWorld();
@@ -4029,7 +4079,7 @@ export class SceneManager {
         this.fillLight.intensity = 0.38;
       }
 
-      const shadowSpan = map === 'gauntlet' ? 22 : 18;
+      const shadowSpan = map === 'gauntlet' ? 20 : 15.5;
       this.currentShadowSpan = shadowSpan;
       this.sunLight.shadow.camera.left = -shadowSpan;
       this.sunLight.shadow.camera.right = shadowSpan;
