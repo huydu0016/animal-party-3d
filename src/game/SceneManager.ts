@@ -89,6 +89,11 @@ const CAMERA_ZOOM_ORDER: readonly CameraZoomPreset[] = ['close', 'medium', 'wide
 interface FighterInterp {
   pos: THREE.Vector3;
   facing: number;
+  prevAction: FighterSnapshot['action'];
+  prevMoveVariant: CombatMoveVariant | undefined;
+  prevSpinY: number;
+  spinYVel: number;
+  renderSpinY: number;
   lastDustAt: number;
   lastSkateAt: number;
   lastRippleAt: number;
@@ -379,6 +384,8 @@ export class SceneManager {
   private readonly shutterPlane: THREE.Mesh;
   private latestHazard: HazardSnapshot | null = null;
   private lastSnapshotRef: GameSnapshot | null = null;
+  private lastSnapshotTick = -1;
+  private lastSnapshotSimDt = 1 / 60;
   private snapshotAge = 0;
 
   // Client-side local player prediction for zero-latency online feel
@@ -399,6 +406,7 @@ export class SceneManager {
   private localPredKickStep: 0 | 1 | 2 = 0;
   private localPredKickWindow = 0;
   private localPredWeaponStep: 0 | 1 | 2 = 0;
+  private localPredPunchHold = 0;
 
   // Dynamic camera, shake & hitstop state
   private readonly camTargetPos = new THREE.Vector3(0, 10.5, 16.5);
@@ -1454,7 +1462,20 @@ export class SceneManager {
     this.latestHazard = snapshot.hazard;
     const isNewSnapshot = snapshot !== this.lastSnapshotRef;
     if (isNewSnapshot) {
+      if (
+        snapshot.tick !== undefined &&
+        this.lastSnapshotTick >= 0 &&
+        snapshot.tick > this.lastSnapshotTick
+      ) {
+        this.lastSnapshotSimDt = Math.max(
+          1 / 120,
+          Math.min(0.1, (snapshot.tick - this.lastSnapshotTick) * (1 / 60))
+        );
+      } else {
+        this.lastSnapshotSimDt = Math.max(1 / 120, Math.min(0.08, this.snapshotAge + dt));
+      }
       this.lastSnapshotRef = snapshot;
+      this.lastSnapshotTick = snapshot.tick ?? -1;
       this.snapshotAge = 0;
     } else {
       this.snapshotAge = Math.min(0.12, this.snapshotAge + dt);
@@ -1583,6 +1604,11 @@ export class SceneManager {
         interp = {
           pos: new THREE.Vector3(predX, predY, predZ),
           facing: f.facing,
+          prevAction: f.action,
+          prevMoveVariant: f.moveVariant,
+          prevSpinY: f.spinY,
+          spinYVel: 0,
+          renderSpinY: f.spinY,
           lastDustAt: 0,
           lastSkateAt: 0,
           lastRippleAt: 0,
@@ -1590,282 +1616,414 @@ export class SceneManager {
           lastVortexAt: 0,
         };
         this.fighterInterp.set(f.id, interp);
-      } else if (!frozenByHitstop) {
-        if (canPredictLocal && localInput) {
-          let mx = localInput.moveX;
-          let mz = localInput.moveZ;
-          const moveMag = Math.hypot(mx, mz);
-          if (moveMag < 0.08) {
-            mx = 0;
-            mz = 0;
-          } else if (moveMag > 1) {
-            mx /= moveMag;
-            mz /= moveMag;
-          }
-          const hasMove = moveMag >= 0.08;
-
-          // Instant facing steering
-          if (hasMove && f.action !== 'dropkick' && f.action !== 'headbutt') {
-            const targetFacing = Math.atan2(mx, mz);
-            interp.facing += shortestAngleDiff(interp.facing, targetFacing) * (1 - Math.exp(-26 * dt));
+      } else {
+        if (isNewSnapshot) {
+          const sameSpinState =
+            f.action === interp.prevAction &&
+            f.moveVariant === interp.prevMoveVariant &&
+            Math.abs(f.spinY - interp.prevSpinY) < 2.2;
+          if (sameSpinState) {
+            interp.spinYVel = THREE.MathUtils.clamp(
+              (f.spinY - interp.prevSpinY) / this.lastSnapshotSimDt,
+              -28,
+              28
+            );
           } else {
-            interp.facing += shortestAngleDiff(interp.facing, f.facing) * (1 - Math.exp(-18 * dt));
+            interp.spinYVel = 0;
           }
+          interp.prevAction = f.action;
+          interp.prevMoveVariant = f.moveVariant;
+          interp.prevSpinY = f.spinY;
+        }
+        if (!frozenByHitstop) {
+          if (canPredictLocal && localInput) {
+            let mx = localInput.moveX;
+            let mz = localInput.moveZ;
+            const moveMag = Math.hypot(mx, mz);
+            if (moveMag < 0.08) {
+              mx = 0;
+              mz = 0;
+            } else if (moveMag > 1) {
+              mx /= moveMag;
+              mz /= moveMag;
+            }
+            const hasMove = moveMag >= 0.08;
 
-          // Sequence-based local client prediction & zero-rubberband reconciliation
-          if (typeof localInput.seq === 'number' && Number.isFinite(localInput.seq)) {
-            if (
-              this.pendingPredInputs.length > 0 &&
-              localInput.seq < this.pendingPredInputs[this.pendingPredInputs.length - 1].seq
+            // Never let raw WASD overwrite GameSimulation melee auto-aim facing during active strikes
+            const attackLocksFacing =
+              f.action === 'punch' ||
+              f.action === 'dropkick' ||
+              f.action === 'headbutt' ||
+              f.action === 'dodge' ||
+              (this.localPredTimer > 0 &&
+                (this.localPredAction === 'punch' ||
+                  this.localPredAction === 'dropkick' ||
+                  this.localPredAction === 'headbutt'));
+            if (hasMove && !attackLocksFacing) {
+              const targetFacing = Math.atan2(mx, mz);
+              interp.facing += shortestAngleDiff(interp.facing, targetFacing) * (1 - Math.exp(-26 * dt));
+            } else {
+              const snapRate = attackLocksFacing ? 30 : 18;
+              interp.facing += shortestAngleDiff(interp.facing, f.facing) * (1 - Math.exp(-snapRate * dt));
+            }
+
+            // Sequence-based local client prediction & zero-rubberband reconciliation
+            if (typeof localInput.seq === 'number' && Number.isFinite(localInput.seq)) {
+              if (
+                this.pendingPredInputs.length > 0 &&
+                localInput.seq < this.pendingPredInputs[this.pendingPredInputs.length - 1].seq
+              ) {
+                this.pendingPredInputs.length = 0;
+              }
+              this.pendingPredInputs.push({
+                seq: localInput.seq,
+                mx,
+                mz,
+                sprint: Boolean(localInput.sprint),
+                dt,
+              });
+              if (this.pendingPredInputs.length > 36) {
+                this.pendingPredInputs.splice(0, this.pendingPredInputs.length - 36);
+              }
+            }
+
+            const ackSeq = f.lastInputSeq ?? 0;
+            let pruneCount = 0;
+            while (
+              pruneCount < this.pendingPredInputs.length &&
+              this.pendingPredInputs[pruneCount].seq <= ackSeq
             ) {
-              this.pendingPredInputs.length = 0;
+              pruneCount += 1;
             }
-            this.pendingPredInputs.push({
-              seq: localInput.seq,
-              mx,
-              mz,
-              sprint: Boolean(localInput.sprint),
-              dt,
-            });
-            if (this.pendingPredInputs.length > 36) {
-              this.pendingPredInputs.splice(0, this.pendingPredInputs.length - 36);
-            }
-          }
-
-          const ackSeq = f.lastInputSeq ?? 0;
-          let pruneCount = 0;
-          while (
-            pruneCount < this.pendingPredInputs.length &&
-            this.pendingPredInputs[pruneCount].seq <= ackSeq
-          ) {
-            pruneCount += 1;
-          }
-          if (pruneCount > 0) {
-            this.pendingPredInputs.splice(0, pruneCount);
-          }
-
-          const isCarrying = f.action === 'carrying' && f.grabTargetId !== null;
-          const isGrabbing = f.action === 'grabbing' && f.grabTargetId !== null;
-          const carryMult = isCarrying ? 0.82 : isGrabbing ? 0.72 : 1.0;
-          const powerMult = f.powerTimer > 0 ? 1.18 : 1.0;
-          const isIceberg = snapshot.map === 'iceberg' || snapshot.map === 'ice_rink';
-          const swimMult = f.swimming ? 0.72 : 1.0;
-          const accel = 38 * (f.grounded ? (isIceberg ? 0.55 : 1.0) : 0.44);
-
-          let recX = predX;
-          let recY = predY;
-          let recZ = predZ;
-          let recVx = f.vx;
-          let recVz = f.vz;
-
-          if (this.pendingPredInputs.length > 0) {
-            recX = f.x;
-            recY = f.y + f.vy * lead;
-            recZ = f.z;
-            if (!f.grounded) {
-              recY = Math.max(f.y - 0.8, recY - 13 * lead * lead);
+            if (pruneCount > 0) {
+              this.pendingPredInputs.splice(0, pruneCount);
             }
 
-            let replayStart = this.pendingPredInputs.length;
-            let replayDtSum = 0;
-            while (replayStart > 0 && replayDtSum < 0.18) {
-              replayDtSum += this.pendingPredInputs[replayStart - 1].dt;
-              replayStart -= 1;
-            }
-            const firstTrim = replayDtSum > 0.18 ? replayDtSum - 0.18 : 0;
+            const isCarrying = f.action === 'carrying' && f.grabTargetId !== null;
+            const isGrabbing = f.action === 'grabbing' && f.grabTargetId !== null;
+            const carryMult = isCarrying ? 0.82 : isGrabbing ? 0.72 : 1.0;
+            const powerMult = f.powerTimer > 0 ? 1.18 : 1.0;
+            const isIceberg = snapshot.map === 'iceberg' || snapshot.map === 'ice_rink';
+            const swimMult = f.swimming ? 0.72 : 1.0;
+            const accel = 38 * (f.grounded ? (isIceberg ? 0.55 : 1.0) : 0.44);
 
-            for (let i = replayStart; i < this.pendingPredInputs.length; i++) {
-              const entry = this.pendingPredInputs[i];
-              const stepDt = i === replayStart ? Math.max(0, entry.dt - firstTrim) : entry.dt;
-              if (stepDt <= 0) continue;
-              const entryHasMove = Math.hypot(entry.mx, entry.mz) >= 0.08;
-              const isSprinting =
-                entry.sprint && entryHasMove && f.stamina > 1 && !isCarrying && !isGrabbing;
-              const sprintMult = isSprinting ? 1.38 : 1.0;
-              const maxMoveSpeed = 7.4 * sprintMult * powerMult * carryMult * swimMult;
+            let recX = predX;
+            let recY = predY;
+            let recZ = predZ;
+            let recVx = f.vx;
+            let recVz = f.vz;
 
-              if (f.action !== 'dropkick' && f.action !== 'headbutt') {
-                if (entryHasMove) {
-                  const desiredVx = entry.mx * maxMoveSpeed;
-                  const desiredVz = entry.mz * maxMoveSpeed;
-                  const dvx = desiredVx - recVx;
-                  const dvz = desiredVz - recVz;
-                  const dMag = Math.hypot(dvx, dvz);
-                  const maxStep = accel * stepDt;
-                  if (dMag > 1e-4) {
-                    const scale = Math.min(1, maxStep / dMag);
-                    recVx += dvx * scale;
-                    recVz += dvz * scale;
-                  }
-                } else if (f.grounded && !isIceberg) {
-                  const damp = Math.exp(-9 * stepDt);
-                  recVx *= damp;
-                  recVz *= damp;
-                }
+            if (this.pendingPredInputs.length > 0) {
+              recX = f.x;
+              recY = f.y + f.vy * lead;
+              recZ = f.z;
+              if (!f.grounded) {
+                recY = Math.max(f.y - 0.8, recY - 13 * lead * lead);
               }
 
-              recX += recVx * stepDt;
-              recZ += recVz * stepDt;
+              let replayStart = this.pendingPredInputs.length;
+              let replayDtSum = 0;
+              while (replayStart > 0 && replayDtSum < 0.18) {
+                replayDtSum += this.pendingPredInputs[replayStart - 1].dt;
+                replayStart -= 1;
+              }
+              const firstTrim = replayDtSum > 0.18 ? replayDtSum - 0.18 : 0;
+
+              for (let i = replayStart; i < this.pendingPredInputs.length; i++) {
+                const entry = this.pendingPredInputs[i];
+                const stepDt = i === replayStart ? Math.max(0, entry.dt - firstTrim) : entry.dt;
+                if (stepDt <= 0) continue;
+                const entryHasMove = Math.hypot(entry.mx, entry.mz) >= 0.08;
+                const isSprinting =
+                  entry.sprint && entryHasMove && f.stamina > 1 && !isCarrying && !isGrabbing;
+                const sprintMult = isSprinting ? 1.38 : 1.0;
+                const maxMoveSpeed = 7.4 * sprintMult * powerMult * carryMult * swimMult;
+
+                if (f.action !== 'dropkick' && f.action !== 'headbutt') {
+                  if (entryHasMove) {
+                    const desiredVx = entry.mx * maxMoveSpeed;
+                    const desiredVz = entry.mz * maxMoveSpeed;
+                    const dvx = desiredVx - recVx;
+                    const dvz = desiredVz - recVz;
+                    const dMag = Math.hypot(dvx, dvz);
+                    const maxStep = accel * stepDt;
+                    if (dMag > 1e-4) {
+                      const scale = Math.min(1, maxStep / dMag);
+                      recVx += dvx * scale;
+                      recVz += dvz * scale;
+                    }
+                  } else if (f.grounded && !isIceberg) {
+                    const damp = Math.exp(-9 * stepDt);
+                    recVx *= damp;
+                    recVz *= damp;
+                  }
+                }
+
+                recX += recVx * stepDt;
+                recZ += recVz * stepDt;
+              }
+            } else if (!isNewSnapshot && this.snapshotAge <= 0.055) {
+              interp.pos.x += recVx * dt;
+              interp.pos.z += recVz * dt;
             }
-          } else if (!isNewSnapshot && this.snapshotAge <= 0.055) {
-            interp.pos.x += recVx * dt;
-            interp.pos.z += recVz * dt;
-          }
 
-          const errX = recX - interp.pos.x;
-          const errY = recY - interp.pos.y;
-          const errZ = recZ - interp.pos.z;
-          const errDist = Math.hypot(errX, errY, errZ);
-          if (errDist > 4.5) {
-            interp.pos.set(recX, recY, recZ);
-          } else {
-            const recAlpha = 1 - Math.exp(-22 * dt);
-            interp.pos.x += errX * recAlpha;
-            interp.pos.y += errY * recAlpha;
-            interp.pos.z += errZ * recAlpha;
-          }
+            const errX = recX - interp.pos.x;
+            const errY = recY - interp.pos.y;
+            const errZ = recZ - interp.pos.z;
+            const errDist = Math.hypot(errX, errY, errZ);
+            if (errDist > 4.5) {
+              interp.pos.set(recX, recY, recZ);
+            } else {
+              const recAlpha = 1 - Math.exp(-22 * dt);
+              interp.pos.x += errX * recAlpha;
+              interp.pos.y += errY * recAlpha;
+              interp.pos.z += errZ * recAlpha;
+            }
 
-          const animSprint =
-            localInput.sprint && f.stamina > 2 && f.action !== 'carrying' && !f.exhausted
-              ? 1.38
-              : 1.0;
-          const animSpeed = 7.4 * animSprint * powerMult * carryMult * swimMult;
+            const animSprint =
+              localInput.sprint && f.stamina > 2 && f.action !== 'carrying' && !f.exhausted
+                ? 1.38
+                : 1.0;
+            const animSpeed = 7.4 * animSprint * powerMult * carryMult * swimMult;
 
-          // Instant action pose prediction on rising edges (only from standard locomotion/idle states)
-          const canPredictPose =
-            (f.action === 'idle' || f.action === 'run' || f.action === 'carrying' || (!f.grounded && f.action === 'jump')) &&
-            !f.exhausted &&
-            !f.anchoredPropId &&
-            !f.climbing;
-          const punchRising = Boolean(localInput.punch && !this.prevPredInput?.punch);
-          const headbuttRising = Boolean(localInput.headbutt && !this.prevPredInput?.headbutt);
-          const jumpPunchAirDropkick = Boolean(!f.grounded && localInput.jump && punchRising);
-          const dropkickRising =
-            Boolean(localInput.dropkick && !this.prevPredInput?.dropkick) || jumpPunchAirDropkick;
-          const jumpRising = Boolean(localInput.jump && !this.prevPredInput?.jump);
+            // Match GameSimulation 1:1: chargeable melee/barehand fires on tap/charge release (prevents double-punch stutter)
+            const canPredictPose =
+              (f.action === 'idle' ||
+                f.action === 'run' ||
+                f.action === 'charge' ||
+                f.action === 'carrying' ||
+                (!f.grounded && f.action === 'jump')) &&
+              !f.exhausted &&
+              !f.anchoredPropId &&
+              !f.climbing;
+            const isChargeableMelee =
+              f.action !== 'carrying' &&
+              (!f.weaponType ||
+                f.weaponType === 'pan' ||
+                f.weaponType === 'bat' ||
+                f.weaponType === 'mallet' ||
+                f.weaponType === 'nunchucks' ||
+                f.weaponType === 'shovel');
+            const punchRising = Boolean(localInput.punch && !this.prevPredInput?.punch);
+            const punchReleased = Boolean(!localInput.punch && this.prevPredInput?.punch);
+            const headbuttRising = Boolean(localInput.headbutt && !this.prevPredInput?.headbutt);
+            const jumpPunchAirDropkick = Boolean(!f.grounded && localInput.jump && punchRising);
+            const dropkickRising =
+              Boolean(localInput.dropkick && !this.prevPredInput?.dropkick) || jumpPunchAirDropkick;
+            const jumpRising = Boolean(localInput.jump && !this.prevPredInput?.jump);
 
-          if (!canPredictPose) {
-            this.localPredTimer = 0;
-            this.localPredAction = null;
-          } else if (this.localPredTimer <= 0) {
-            if (dropkickRising) {
-              const horizSpeed = Math.hypot(recVx, recVz);
-              const isSongPhi =
-                jumpPunchAirDropkick ||
-                !f.grounded ||
-                Boolean(localInput.sprint) ||
-                horizSpeed >= 4.0 ||
-                (this.localPredKickWindow > 0 && this.localPredKickStep >= 2);
-              this.localPredAction = 'dropkick';
-              this.localPredComboStep = 0;
-              this.localPredComboWindow = 0;
-              if (isSongPhi) {
-                this.localPredMoveVariant = 2;
-                this.localPredTimer = 0.62;
+            if (canPredictPose && isChargeableMelee && localInput.punch && !jumpPunchAirDropkick) {
+              this.localPredPunchHold = Math.min(1.5, this.localPredPunchHold + dt);
+            }
+            const punchTapRelease =
+              isChargeableMelee &&
+              punchReleased &&
+              this.localPredPunchHold > 0 &&
+              this.localPredPunchHold < 0.22;
+            const punchChargedRelease =
+              isChargeableMelee && punchReleased && this.localPredPunchHold >= 0.22;
+            const instantPunchTrigger = !isChargeableMelee && punchRising;
+            if (!localInput.punch || !canPredictPose || !isChargeableMelee || jumpPunchAirDropkick) {
+              this.localPredPunchHold = 0;
+            }
+
+            // Authoritative snapshot caught up to our predicted action -> hand off smoothly without rewinding
+            if (this.localPredAction && f.action === this.localPredAction) {
+              this.localPredTimer = 0;
+              this.localPredAction = null;
+            }
+
+            if (!canPredictPose) {
+              this.localPredTimer = 0;
+              this.localPredAction = null;
+            } else if (this.localPredTimer <= 0) {
+              if (dropkickRising) {
+                const horizSpeed = Math.hypot(recVx, recVz);
+                const isSongPhi =
+                  jumpPunchAirDropkick ||
+                  !f.grounded ||
+                  Boolean(localInput.sprint) ||
+                  horizSpeed >= 4.0 ||
+                  (this.localPredKickWindow > 0 && this.localPredKickStep >= 2);
+                this.localPredAction = 'dropkick';
+                this.localPredComboStep = 0;
+                this.localPredComboWindow = 0;
+                if (isSongPhi) {
+                  this.localPredMoveVariant = 2;
+                  this.localPredTimer = 0.62;
+                  this.localPredKickStep = 0;
+                  this.localPredKickWindow = 0;
+                } else if (this.localPredKickWindow > 0 && this.localPredKickStep === 1) {
+                  this.localPredMoveVariant = 1;
+                  this.localPredTimer = 0.46;
+                  this.localPredKickStep = 2;
+                  this.localPredKickWindow = 1.15;
+                } else {
+                  this.localPredMoveVariant = 0;
+                  this.localPredTimer = 0.38;
+                  this.localPredKickStep = 1;
+                  this.localPredKickWindow = 1.05;
+                }
+              } else if (headbuttRising) {
+                this.localPredAction = 'headbutt';
+                this.localPredTimer = 0.34;
+                this.localPredMoveVariant = 0;
+                this.localPredComboStep = 0;
+                this.localPredComboWindow = 0;
                 this.localPredKickStep = 0;
                 this.localPredKickWindow = 0;
-              } else if (this.localPredKickWindow > 0 && this.localPredKickStep === 1) {
-                this.localPredMoveVariant = 1;
-                this.localPredTimer = 0.38;
-                this.localPredKickStep = 2;
-                this.localPredKickWindow = 1.15;
-              } else {
+              } else if (punchTapRelease || punchChargedRelease || instantPunchTrigger) {
+                this.localPredKickStep = 0;
+                this.localPredKickWindow = 0;
+                if (f.action === 'carrying' || f.weaponType === 'bomb') {
+                  this.localPredHand = 'right';
+                  this.localPredAction = 'punch';
+                  this.localPredMoveVariant = 0;
+                  this.localPredTimer = 0.22;
+                  this.localPredComboStep = 0;
+                  this.localPredComboWindow = 0;
+                } else if (punchChargedRelease) {
+                  this.localPredComboStep = 0;
+                  this.localPredComboWindow = 0;
+                  this.localPredHand = 'right';
+                  this.localPredMoveVariant = 2;
+                  this.localPredAction = 'punch';
+                  this.localPredTimer = !f.weaponType ? 0.42 : 0.36;
+                } else if (!f.weaponType) {
+                  this.localPredComboStep = (
+                    this.localPredComboWindow > 0 && this.localPredComboStep < 3
+                      ? this.localPredComboStep + 1
+                      : 1
+                  ) as 1 | 2 | 3;
+                  this.localPredComboWindow = this.localPredComboStep === 3 ? 0 : 0.95;
+                  this.localPredHand = this.localPredComboStep === 1 ? 'left' : 'right';
+                  this.localPredMoveVariant = (this.localPredComboStep - 1) as CombatMoveVariant;
+                  this.localPredAction = 'punch';
+                  this.localPredTimer =
+                    this.localPredComboStep === 3
+                      ? 0.42
+                      : this.localPredComboStep === 2
+                      ? 0.32
+                      : 0.3;
+                } else if (isChargeableMelee) {
+                  this.localPredComboStep = 0;
+                  this.localPredComboWindow = 0;
+                  this.localPredHand = 'right';
+                  this.localPredMoveVariant = this.localPredWeaponStep;
+                  this.localPredWeaponStep = ((this.localPredWeaponStep + 1) % 3) as 0 | 1 | 2;
+                  this.localPredAction = 'punch';
+                  this.localPredTimer =
+                    f.weaponType === 'mallet' ? 0.34 : f.weaponType === 'bat' ? 0.3 : 0.28;
+                } else {
+                  this.localPredComboStep = 0;
+                  this.localPredComboWindow = 0;
+                  this.localPredHand = 'right';
+                  this.localPredMoveVariant = 0;
+                  this.localPredAction = 'punch';
+                  this.localPredTimer = 0.24;
+                }
+              } else if (jumpRising && f.grounded) {
+                this.localPredAction = 'jump';
                 this.localPredMoveVariant = 0;
-                this.localPredTimer = 0.3;
-                this.localPredKickStep = 1;
-                this.localPredKickWindow = 1.05;
+                this.localPredTimer = 0.24;
               }
-            } else if (headbuttRising) {
-              this.localPredAction = 'headbutt';
-              this.localPredTimer = 0.32;
-              this.localPredMoveVariant = 0;
-              this.localPredComboStep = 0;
-              this.localPredComboWindow = 0;
-              this.localPredKickStep = 0;
-              this.localPredKickWindow = 0;
-            } else if (punchRising) {
-              this.localPredKickStep = 0;
-              this.localPredKickWindow = 0;
-              if (f.action === 'carrying' || f.weaponType === 'bomb') {
-                this.localPredHand = 'right';
-                this.localPredAction = 'punch';
-                this.localPredMoveVariant = 0;
-                this.localPredTimer = 0.22;
-                this.localPredComboStep = 0;
-                this.localPredComboWindow = 0;
-              } else if (!f.weaponType) {
-                this.localPredComboStep = (
-                  this.localPredComboWindow > 0 && this.localPredComboStep < 3
-                    ? this.localPredComboStep + 1
-                    : 1
-                ) as 1 | 2 | 3;
-                this.localPredComboWindow = this.localPredComboStep === 3 ? 0 : 0.95;
-                this.localPredHand = this.localPredComboStep === 1 ? 'left' : 'right';
-                this.localPredMoveVariant = (this.localPredComboStep - 1) as CombatMoveVariant;
-                this.localPredAction = 'punch';
-                this.localPredTimer = this.localPredComboStep === 3 ? 0.34 : 0.26;
-              } else {
-                this.localPredComboStep = 0;
-                this.localPredComboWindow = 0;
-                this.localPredHand = 'right';
-                this.localPredMoveVariant = this.localPredWeaponStep;
-                this.localPredWeaponStep = ((this.localPredWeaponStep + 1) % 3) as 0 | 1 | 2;
-                this.localPredAction = 'punch';
-                this.localPredTimer =
-                  f.weaponType === 'mallet' ? 0.34 : f.weaponType === 'bat' ? 0.3 : 0.28;
+            }
+
+            if (
+              this.localPredTimer > 0 &&
+              this.localPredAction &&
+              (f.action === 'idle' ||
+                f.action === 'run' ||
+                f.action === 'charge' ||
+                (f.action === 'jump' && this.localPredAction === 'dropkick') ||
+                (f.action === 'carrying' && this.localPredAction === 'punch'))
+            ) {
+              rigSnapshot = {
+                ...f,
+                action: this.localPredAction,
+                actionTimer: this.localPredTimer,
+                punchHand: this.localPredHand,
+                moveVariant: this.localPredMoveVariant,
+              };
+            } else if (hasMove && f.grounded && f.action === 'idle') {
+              // Use physically accelerated startup velocity (never snap immediately to full 7.4 m/s)
+              let runVx = recVx;
+              let runVz = recVz;
+              if (this.pendingPredInputs.length === 0) {
+                const dvx = mx * animSpeed - runVx;
+                const dvz = mz * animSpeed - runVz;
+                const dMag = Math.hypot(dvx, dvz);
+                const maxStep = accel * Math.max(dt, 1 / 60);
+                if (dMag > 1e-4) {
+                  const s = Math.min(1, maxStep / dMag);
+                  runVx += dvx * s;
+                  runVz += dvz * s;
+                }
               }
-            } else if (jumpRising && f.grounded) {
-              this.localPredAction = 'jump';
-              this.localPredMoveVariant = 0;
-              this.localPredTimer = 0.24;
+              rigSnapshot = {
+                ...f,
+                action: 'run',
+                vx: runVx,
+                vz: runVz,
+              };
+            }
+
+            this.prevPredInput = { ...localInput };
+          } else {
+            if (isLocal && !localInput) {
+              this.prevPredInput = null;
+              this.pendingPredInputs.length = 0;
+              this.localPredPunchHold = 0;
+            }
+            const dx = predX - interp.pos.x;
+            const dy = predY - interp.pos.y;
+            const dz = predZ - interp.pos.z;
+            const distSq = dx * dx + dy * dy + dz * dz;
+            if (distSq > 25) {
+              interp.pos.set(predX, predY, predZ);
+              interp.facing = f.facing;
+            } else {
+              const blendRate = isLocal ? 22 : 18;
+              const alpha = 1 - Math.exp(-blendRate * dt);
+              interp.pos.x += dx * alpha;
+              interp.pos.y += dy * alpha;
+              interp.pos.z += dz * alpha;
+              interp.facing += shortestAngleDiff(interp.facing, f.facing) * alpha;
             }
           }
+        }
+      }
 
-          if (
-            this.localPredTimer > 0 &&
-            this.localPredAction &&
-            (f.action === 'idle' ||
-              f.action === 'run' ||
-              (f.action === 'jump' && this.localPredAction === 'dropkick') ||
-              (f.action === 'carrying' && this.localPredAction === 'punch'))
-          ) {
-            rigSnapshot = {
-              ...f,
-              action: this.localPredAction,
-              actionTimer: this.localPredTimer,
-              punchHand: this.localPredHand,
-              moveVariant: this.localPredMoveVariant,
-            };
-          } else if (hasMove && f.grounded && f.action === 'idle') {
-            rigSnapshot = {
-              ...f,
-              action: 'run',
-              vx: mx * animSpeed,
-              vz: mz * animSpeed,
-            };
-          }
-
-          this.prevPredInput = { ...localInput };
+      // Sub-frame actionTimer & spinY extrapolation between 60Hz/30Hz snapshots for silky 60-240Hz motion
+      if (!frozenByHitstop && rigSnapshot === f) {
+        const timerLead = this.slowMoTimer > 0.05 ? lead * 0.38 : lead;
+        const extrapActionTimer =
+          f.actionTimer > 0 ? Math.max(0, f.actionTimer - timerLead) : f.actionTimer;
+        let extrapSpinY = f.spinY;
+        if (Math.abs(f.spinY) <= 1e-4) {
+          interp.renderSpinY = 0;
+          extrapSpinY = 0;
         } else {
-          if (isLocal && !localInput) {
-            this.prevPredInput = null;
-            this.pendingPredInputs.length = 0;
+          let targetSpinY = f.spinY;
+          if (Math.abs(interp.spinYVel) > 1e-3) {
+            targetSpinY = f.spinY + interp.spinYVel * timerLead;
+            if (f.action === 'dropkick' && f.moveVariant === 1) {
+              targetSpinY = Math.max(0, Math.min(Math.PI * 2, targetSpinY));
+            }
           }
-          const dx = predX - interp.pos.x;
-          const dy = predY - interp.pos.y;
-          const dz = predZ - interp.pos.z;
-          const distSq = dx * dx + dy * dy + dz * dz;
-          if (distSq > 25) {
-            interp.pos.set(predX, predY, predZ);
-            interp.facing = f.facing;
+          if (Math.abs(targetSpinY - interp.renderSpinY) > 2.2) {
+            interp.renderSpinY = targetSpinY;
           } else {
-            const blendRate = isLocal ? 22 : 18;
-            const alpha = 1 - Math.exp(-blendRate * dt);
-            interp.pos.x += dx * alpha;
-            interp.pos.y += dy * alpha;
-            interp.pos.z += dz * alpha;
-            interp.facing += shortestAngleDiff(interp.facing, f.facing) * alpha;
+            interp.renderSpinY += (targetSpinY - interp.renderSpinY) * (1 - Math.exp(-32 * dt));
           }
+          extrapSpinY = interp.renderSpinY;
+        }
+        if (extrapActionTimer !== f.actionTimer || extrapSpinY !== f.spinY) {
+          rigSnapshot = {
+            ...f,
+            actionTimer: extrapActionTimer,
+            spinY: extrapSpinY,
+          };
         }
       }
 
@@ -2247,7 +2405,7 @@ export class SceneManager {
         this.fovKick = Math.max(this.fovKick, 2.9);
       } else if (ev.type === 'chargeHit') {
         this.shakeIntensity = Math.min(0.75, Math.max(this.shakeIntensity, 0.48 * intensity));
-        this.hitstopTimer = Math.max(this.hitstopTimer, 0.055);
+        this.hitstopTimer = Math.max(this.hitstopTimer, 0.06);
         this.chromaticPulse = Math.max(this.chromaticPulse, 0.85);
         this.fovKick = Math.max(this.fovKick, 4.5);
         this.flareCurrent = Math.max(this.flareCurrent, 0.95);
@@ -2293,18 +2451,32 @@ export class SceneManager {
         const isHaymaker = ev.text === 'MEGA POW!';
         const isSongPhiHit = !ev.weaponType && ev.text === 'SONG PHI CƯỚC!';
         const isRoundhouseHit = !ev.weaponType && ev.text === 'ĐÁ XOAY!';
+        const isSnapKickHit = !ev.weaponType && ev.text === 'ĐÁ THẲNG!';
+        const isHeadbuttHit = !ev.weaponType && ev.text === 'CỤNG ĐẦU!';
+        const isKickOrHeadbutt = isSongPhiHit || isRoundhouseHit || isSnapKickHit || isHeadbuttHit;
         const isUppercut =
           !ev.weaponType &&
-          !isSongPhiHit &&
-          !isRoundhouseHit &&
-          ev.text !== 'ĐÁ THẲNG!' &&
+          !isKickOrHeadbutt &&
           (ev.moveVariant === 2 || ev.text === 'MÓC HÀM!');
+        const isCrossHit =
+          !ev.weaponType &&
+          !isKickOrHeadbutt &&
+          !isUppercut &&
+          (ev.moveVariant === 1 || ev.text === 'CHÁT!');
+        const isJabHit =
+          !ev.weaponType &&
+          !isKickOrHeadbutt &&
+          !isUppercut &&
+          !isCrossHit &&
+          ev.text !== 'BOING!';
         const boost = isFinisher
           ? 0.48
           : isSongPhiHit
           ? 0.38
           : isHeavyWeapon || isHaymaker || isRoundhouseHit || isUppercut
           ? 0.24
+          : isSnapKickHit || isHeadbuttHit || isCrossHit
+          ? 0.16
           : 0.12;
         this.shakeIntensity = Math.min(0.75, Math.max(this.shakeIntensity, boost * intensity));
 
@@ -2313,7 +2485,7 @@ export class SceneManager {
           this.chromaticPulse = Math.max(this.chromaticPulse, 0.65);
           this.fovKick = Math.max(this.fovKick, 3.2);
         } else if (isSongPhiHit) {
-          this.hitstopTimer = Math.max(this.hitstopTimer, 0.05);
+          this.hitstopTimer = Math.max(this.hitstopTimer, 0.06);
           this.chromaticPulse = Math.max(this.chromaticPulse, 0.62);
           this.fovKick = Math.max(this.fovKick, 3.4);
           this.dutchRoll = (Math.random() > 0.5 ? 1 : -1) * 0.03;
@@ -2322,14 +2494,23 @@ export class SceneManager {
           this.chromaticPulse = Math.max(this.chromaticPulse, 0.52);
           this.fovKick = Math.max(this.fovKick, 2.5);
         } else if (isRoundhouseHit) {
-          this.hitstopTimer = Math.max(this.hitstopTimer, 0.034);
-          this.chromaticPulse = Math.max(this.chromaticPulse, 0.36);
-          this.fovKick = Math.max(this.fovKick, 2.1);
+          this.hitstopTimer = Math.max(this.hitstopTimer, 0.042);
+          this.chromaticPulse = Math.max(this.chromaticPulse, 0.38);
+          this.fovKick = Math.max(this.fovKick, 2.2);
+        } else if (isSnapKickHit || isHeadbuttHit || isCrossHit) {
+          this.hitstopTimer = Math.max(this.hitstopTimer, 0.028);
+          this.fovKick = Math.max(this.fovKick, 1.4);
+        } else if (isJabHit) {
+          this.hitstopTimer = Math.max(this.hitstopTimer, 0.018);
         } else if (
-          (ev.weaponType === 'pan' || ev.weaponType === 'mallet' || ev.weaponType === 'bat' || ev.weaponType === 'shovel') &&
+          (ev.weaponType === 'pan' ||
+            ev.weaponType === 'mallet' ||
+            ev.weaponType === 'bat' ||
+            ev.weaponType === 'shovel' ||
+            ev.weaponType === 'nunchucks') &&
           ev.text !== 'BOING!'
         ) {
-          this.hitstopTimer = Math.max(this.hitstopTimer, 0.036);
+          this.hitstopTimer = Math.max(this.hitstopTimer, ev.moveVariant === 2 ? 0.042 : 0.036);
         }
 
         if (isHeavyWeapon || isHaymaker) {
@@ -2381,6 +2562,10 @@ export class SceneManager {
         }
       } else if (ev.type === 'headbutt') {
         this.shakeIntensity = Math.min(0.42, Math.max(this.shakeIntensity, 0.18));
+        if (ev.targetId) {
+          this.hitstopTimer = Math.max(this.hitstopTimer, 0.028);
+          this.fovKick = Math.max(this.fovKick, 1.4);
+        }
       } else if (ev.type === 'ultimate') {
         this.shakeIntensity = Math.min(0.55, Math.max(this.shakeIntensity, 0.38));
         this.chromaticPulse = Math.max(this.chromaticPulse, 0.72);
@@ -4948,6 +5133,8 @@ export class SceneManager {
     this.shutterPlane.visible = false;
     this.latestHazard = null;
     this.lastSnapshotRef = null;
+    this.lastSnapshotTick = -1;
+    this.lastSnapshotSimDt = 1 / 60;
     this.snapshotAge = 0;
     this.prevPredInput = null;
     this.pendingPredInputs = [];
@@ -4960,6 +5147,7 @@ export class SceneManager {
     this.localPredKickStep = 0;
     this.localPredKickWindow = 0;
     this.localPredWeaponStep = 0;
+    this.localPredPunchHold = 0;
     this.shakeIntensity = 0;
     this.hitstopTimer = 0;
     this.isReplayMode = false;

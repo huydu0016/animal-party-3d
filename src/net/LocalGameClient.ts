@@ -36,6 +36,9 @@ export class LocalGameClient implements IGameSession {
   private latestInput: PlayerInput = { ...DEFAULT_INPUT };
   private queuedEmote: EmoteType | null = null;
   private stepAccum = 0;
+  private lastEmittedTick = -1;
+  private pendingStatsDt = 0;
+  private forceSnapshotEmit = false;
 
   private stats: SoloStats = {
     kos: 0,
@@ -57,7 +60,11 @@ export class LocalGameClient implements IGameSession {
 
   emitInitialSnapshot(): void {
     if (this.disposed) return;
+    this.stepAccum = 0;
+    this.pendingStatsDt = 0;
+    this.forceSnapshotEmit = false;
     const snap = this.sim.flushSnapshot();
+    this.lastEmittedTick = snap.tick ?? -1;
     this.recordStatsFromSnapshot(snap, 0);
     this.onSnapshot(snap);
   }
@@ -77,6 +84,7 @@ export class LocalGameClient implements IGameSession {
   setBotDifficulty(difficulty: BotDifficulty): void {
     if (this.disposed) return;
     this.sim.setBotDifficulty(difficulty);
+    this.forceSnapshotEmit = true;
   }
 
   getSoloStats(): SoloStats {
@@ -106,6 +114,7 @@ export class LocalGameClient implements IGameSession {
       spawnDojoWeapon?: (w: WeaponType, nearId?: string) => void;
     };
     simWithDojo.spawnDojoWeapon?.(weapon, this.localPlayerId);
+    this.forceSnapshotEmit = true;
   }
 
   triggerPlazaInteract(): boolean {
@@ -115,9 +124,11 @@ export class LocalGameClient implements IGameSession {
       plazaInteract?: (playerId: string) => boolean | void;
     };
     if (simWithPlaza.triggerPlazaInteract) {
+      this.forceSnapshotEmit = true;
       return simWithPlaza.triggerPlazaInteract(this.localPlayerId) !== false;
     }
     if (simWithPlaza.plazaInteract) {
+      this.forceSnapshotEmit = true;
       return simWithPlaza.plazaInteract(this.localPlayerId) !== false;
     }
     return false;
@@ -127,11 +138,13 @@ export class LocalGameClient implements IGameSession {
     if (this.disposed || this.paused) return;
     const clampedDt = Math.min(Math.max(dt, 0), 0.1);
     this.stepAccum += clampedDt;
-    let stepped = false;
-    while (this.stepAccum >= PHYSICS.FIXED_DT) {
+    this.pendingStatsDt += clampedDt;
+    let steps = 0;
+    while (this.stepAccum >= PHYSICS.FIXED_DT && steps < 6) {
       this.stepAccum -= PHYSICS.FIXED_DT;
-      stepped = true;
+      steps += 1;
     }
+    const stepped = steps > 0;
 
     this.sim.step(clampedDt);
     if (stepped && this.queuedEmote !== null) {
@@ -140,8 +153,26 @@ export class LocalGameClient implements IGameSession {
       this.sim.setInput(this.localPlayerId, this.latestInput);
     }
 
+    // Skip 0-tick render frames on >60Hz monitors (120/144/240Hz) so SceneManager
+    // advances snapshotAge smoothly between 60Hz sim ticks without duplicate-frame stutter.
+    if (!stepped && !this.forceSnapshotEmit) {
+      return;
+    }
+
+    const forced = this.forceSnapshotEmit;
+    this.forceSnapshotEmit = false;
     const snap = this.sim.flushSnapshot();
-    this.recordStatsFromSnapshot(snap, clampedDt);
+    const hasNewTick = snap.tick === undefined || snap.tick !== this.lastEmittedTick;
+    if (!hasNewTick && !forced && snap.events.length === 0) {
+      return;
+    }
+
+    const statsDt = this.pendingStatsDt;
+    this.pendingStatsDt = 0;
+    if (snap.tick !== undefined) {
+      this.lastEmittedTick = snap.tick;
+    }
+    this.recordStatsFromSnapshot(snap, statsDt);
     this.onSnapshot(snap);
   }
 
@@ -151,6 +182,7 @@ export class LocalGameClient implements IGameSession {
       castMapVote?: (playerId: string, map: MapId) => void;
     };
     simWithVote.castMapVote?.(this.localPlayerId, map);
+    this.forceSnapshotEmit = true;
   }
 
   requestPlayAgain(nextMap?: MapChoice, customMap?: CustomMapDefinition | null): void {
@@ -158,6 +190,8 @@ export class LocalGameClient implements IGameSession {
     this.paused = false;
     this.queuedEmote = null;
     this.stepAccum = 0;
+    this.pendingStatsDt = 0;
+    this.forceSnapshotEmit = false;
     this.stats = {
       kos: 0,
       eliminations: 0,
@@ -174,6 +208,7 @@ export class LocalGameClient implements IGameSession {
         : undefined;
     this.sim.resetMatch(overrideConfig);
     const snap = this.sim.flushSnapshot();
+    this.lastEmittedTick = snap.tick ?? -1;
     this.recordStatsFromSnapshot(snap, 0);
     this.onSnapshot(snap);
   }

@@ -3236,7 +3236,7 @@ function verifyWave10B10PlayerAndControls(): void {
   assert.equal(midAirJumps, 0, 'Mid-air jump press must never trigger double jump');
   assert.ok(rejumpedOnLanding, 'Pre-landing jump within 110ms buffer must trigger clean jump on landing');
 
-  // Punch buffer (120ms): fire punch 1, tap punch 2 near end of cooldown (~4 ticks before recovery) and release -> must execute punch 2 automatically!
+  // Punch buffer (160ms): fire punch 1, tap punch 2 inside recovery window (~6 ticks = 100ms before 0.36s cooldown ends) and release -> must execute punch 2 automatically!
   for (let i = 0; i < 45; i++) {
     feelSim.setInput('hero', makeInput());
     feelSim.step(PHYSICS.FIXED_DT);
@@ -3245,17 +3245,17 @@ function verifyWave10B10PlayerAndControls(): void {
   feelSim.step(PHYSICS.FIXED_DT);
   feelSim.setInput('hero', makeInput({ punch: false }));
   let bufferedPunchFired = false;
-  for (let t = 0; t < 40; t++) {
-    // Punch 1 cooldown is ~0.46s (~28 ticks). Buffer tap at t=24 (4 ticks before 28 = ~67ms < 120ms) and release at t=25
-    feelSim.setInput('hero', makeInput({ punch: t === 24 }));
+  for (let t = 0; t < 35; t++) {
+    // Punch 1 (Jab) launches on t=0 with cooldown=0.36s (~22 ticks). Buffer tap at t=16 (6 ticks = 100ms < 160ms before expiry) and release at t=17
+    feelSim.setInput('hero', makeInput({ punch: t === 16 }));
     feelSim.step(PHYSICS.FIXED_DT);
-    const curAction = feelSim.getSnapshot().fighters[0].action;
-    if (t >= 25 && curAction === 'punch') {
+    const curSnap = feelSim.getSnapshot().fighters[0];
+    if (t >= 20 && curSnap.action === 'punch' && curSnap.moveVariant === 1) {
       bufferedPunchFired = true;
       break;
     }
   }
-  assert.ok(bufferedPunchFired, 'Punch pressed inside 120ms recovery buffer must execute automatically');
+  assert.ok(bufferedPunchFired, 'Punch pressed inside 160ms recovery buffer must execute Cross (variant 1) automatically');
 
   // Auto-aim + 1.42x turnaround: hero sprints East (+X), suddenly reverses West (-X) -> strong turnaround deceleration; walk close to target within +/-20deg and punch -> faces target and hits!
   feelSim.resetMatch();
@@ -3556,7 +3556,7 @@ function verifyCombatCombosAndSongPhiCuoc(): void {
   const punchVariantsSeen: number[] = [];
   const punchHitTexts = new Set<string>();
   let punchPressTicks = 0;
-  for (let t = 0; t < 240 && punchVariantsSeen.length < 3; t++) {
+  for (let t = 0; t < 240 && (punchVariantsSeen.length < 3 || punchHitTexts.size < 3); t++) {
     const cur = punchSim.getSnapshot();
     const h = cur.fighters[0];
     const tgt = cur.fighters[1];
@@ -3752,8 +3752,180 @@ function verifyCombatCombosAndSongPhiCuoc(): void {
   assert.ok(botSawComboVariant, 'Hard BotAI should execute varied combo moves (moveVariant >= 1)');
   assert.ok(botSawSongPhi, 'Hard BotAI should execute Flying Song Phi Cuoc (dropkick moveVariant=2)');
 
+  // 6) Delayed barehand active hit frame (no Frame-0 hit before fist extends; lands ~50ms / ticks 3..5)
+  const delaySim = new GameSimulation({
+    map: 'stadium',
+    targetScore: 3,
+    roster: [
+      { id: 'hero', name: 'CrispHero', animal: 'corgi', isBot: false, color: '#ff595e' },
+      { id: 'target', name: 'Target', animal: 'croc', isBot: false, color: '#1982c4' },
+    ],
+    customRules: { ...DEFAULT_CUSTOM_RULES, weaponRate: 'off', enableChaos: false, enablePoisonFog: false },
+  });
+  for (let i = 0; i < 45; i++) delaySim.step(PHYSICS.FIXED_DT);
+  for (let i = 0; i < 120; i++) {
+    const s = delaySim.getSnapshot();
+    const h = s.fighters[0];
+    const tgt = s.fighters[1];
+    const dx = tgt.x - h.x;
+    const dz = tgt.z - h.z;
+    const d = Math.hypot(dx, dz) || 1;
+    if (d <= 1.2) break;
+    delaySim.setInput('hero', makeInput({ moveX: dx / d, moveZ: dz / d }));
+    delaySim.setInput('target', makeInput());
+    delaySim.step(PHYSICS.FIXED_DT);
+  }
+  delaySim.flushSnapshot();
+  // Press on 1 tick, release on next tick so Jab launches cleanly on tick 0 of observation
+  delaySim.setInput('hero', makeInput({ punch: true }));
+  delaySim.setInput('target', makeInput());
+  delaySim.step(PHYSICS.FIXED_DT);
+  delaySim.flushSnapshot();
+  delaySim.setInput('hero', makeInput({ punch: false }));
+  let jabHitTickOffset = -1;
+  let sawJabLaunch = false;
+  for (let t = 0; t < 12; t++) {
+    delaySim.step(PHYSICS.FIXED_DT);
+    const out = delaySim.flushSnapshot();
+    if (t === 0 && out.fighters[0].action === 'punch') sawJabLaunch = true;
+    if (out.events.some((e) => e.type === 'hit' && e.actorId === 'hero' && e.targetId === 'target')) {
+      jabHitTickOffset = t;
+      break;
+    }
+  }
+  delaySim.dispose();
+  assert.ok(sawJabLaunch, 'Expected Jab to launch on punch release tick');
+  assert.ok(
+    jabHitTickOffset >= 2 && jabHitTickOffset <= 5,
+    `Expected barehand Jab hit to land after wind-up delay (ticks 2..5), got tick offset ${jabHitTickOffset}`,
+  );
+
+  // 7) 160ms input buffers (rapid J-J-J & K-K-K), zero post-kick phantom 'run', clean Roundhouse 360° spin settle, zero dodge spin/tilt snap, zero Song Phi Cuoc landing stumble
+  const polishSim = new GameSimulation({
+    map: 'stadium',
+    targetScore: 3,
+    roster: [
+      { id: 'hero', name: 'ProFighter', animal: 'husky', isBot: false, color: '#ff595e' },
+      { id: 'dummy', name: 'Dummy', animal: 'otter', isBot: false, color: '#1982c4' },
+    ],
+    customRules: { ...DEFAULT_CUSTOM_RULES, weaponRate: 'off', enableChaos: false, enablePoisonFog: false },
+  });
+  for (let i = 0; i < 45; i++) polishSim.step(PHYSICS.FIXED_DT);
+
+  // 7a) Rapid buffered J-J-J (tap at t=0, t=15 (~233ms after launch), t=38 (~233ms after Cross))
+  const rapidPunchVariants: number[] = [];
+  for (let t = 0; t < 90; t++) {
+    polishSim.setInput('hero', makeInput({ punch: t === 0 || t === 15 || t === 38 }));
+    polishSim.setInput('dummy', makeInput());
+    polishSim.step(PHYSICS.FIXED_DT);
+    const f0 = polishSim.flushSnapshot().fighters[0];
+    if (f0.action === 'punch' && f0.moveVariant !== undefined) {
+      if (rapidPunchVariants[rapidPunchVariants.length - 1] !== f0.moveVariant) {
+        rapidPunchVariants.push(f0.moveVariant);
+      }
+    }
+  }
+  assert.deepEqual(
+    rapidPunchVariants,
+    [0, 1, 2],
+    `Expected rapid 160ms-buffered J-J-J to chain [0, 1, 2], got [${rapidPunchVariants.join(', ')}]`,
+  );
+
+  // 7b) Rapid buffered K-K-K + verify Roundhouse spin reaches ~2π while staying grounded + zero Song Phi Cuoc landing stumble/bounce
+  polishSim.resetMatch();
+  for (let i = 0; i < 45; i++) polishSim.step(PHYSICS.FIXED_DT);
+  const rapidKickVariants: number[] = [];
+  let maxRoundhouseSpin = 0;
+  let roundhouseLeftGround = false;
+  let songPhiAirborneSeen = false;
+  let songPhiLandedTick = -1;
+  let songPhiPostLandStumbleOrBounce = false;
+  for (let t = 0; t < 160; t++) {
+    // K1 at t=0 (cd 0.44s -> expires t=27); K2 buffered at t=18 (150ms < 160ms -> fires t=27, cd 0.54s -> expires t=60); K3 buffered at t=52 (133ms < 160ms -> fires t=60)
+    polishSim.setInput('hero', makeInput({ dropkick: t === 0 || t === 18 || t === 52 }));
+    polishSim.setInput('dummy', makeInput());
+    polishSim.step(PHYSICS.FIXED_DT);
+    const out = polishSim.flushSnapshot();
+    const f0 = out.fighters[0];
+    for (const ev of out.events) {
+      if (ev.type === 'dropkick' && ev.actorId === 'hero') {
+        rapidKickVariants.push(ev.moveVariant ?? -1);
+      }
+    }
+    if (f0.action === 'dropkick' && f0.moveVariant === 1) {
+      if (f0.spinY > maxRoundhouseSpin) maxRoundhouseSpin = f0.spinY;
+      if (!f0.grounded) roundhouseLeftGround = true;
+    }
+    if (f0.action === 'dropkick' && f0.moveVariant === 2 && !f0.grounded) {
+      songPhiAirborneSeen = true;
+    } else if (songPhiAirborneSeen && songPhiLandedTick === -1 && f0.grounded) {
+      songPhiLandedTick = t;
+    }
+    if (songPhiLandedTick !== -1 && t >= songPhiLandedTick && t <= songPhiLandedTick + 10) {
+      // Must stay cleanly grounded in 'idle' without popping back airborne ('jump'), stumbling (|tiltZ| > 0.15), or phantom-running
+      if (!f0.grounded || f0.action === 'jump' || f0.action === 'run' || Math.abs(f0.tiltZ) > 0.15) {
+        songPhiPostLandStumbleOrBounce = true;
+      }
+    }
+  }
+  assert.deepEqual(
+    rapidKickVariants,
+    [0, 1, 2],
+    `Expected rapid 160ms-buffered K-K-K to chain [0, 1, 2], got [${rapidKickVariants.join(', ')}]`,
+  );
+  assert.ok(
+    maxRoundhouseSpin > 5.8 && maxRoundhouseSpin <= Math.PI * 2 + 0.05,
+    `Expected Roundhouse spinY S-curve to finish near 2π (~6.28), got ${maxRoundhouseSpin.toFixed(3)}`,
+  );
+  assert.equal(roundhouseLeftGround, false, 'Grounded Spinning Roundhouse (variant 1) must keep plant foot grounded');
+  assert.ok(songPhiLandedTick !== -1, 'Expected Song Phi Cuoc to land cleanly within window');
+  assert.equal(
+    songPhiPostLandStumbleOrBounce,
+    false,
+    'Song Phi Cuoc touchdown must NOT trigger landing stumble wobble, upward bounce, or phantom run',
+  );
+
+  // 7c) Zero post-kick phantom 'run' after standalone Front Snap Kick (0) and Spinning Roundhouse (1) with zero WASD
+  polishSim.resetMatch();
+  for (let i = 0; i < 45; i++) polishSim.step(PHYSICS.FIXED_DT);
+  let phantomRunTicks = 0;
+  for (let t = 0; t < 110; t++) {
+    // Standing K1 at t=0 (ends ~t=23), standing K2 at t=45 (ends ~t=73) — observe 20+ quiet ticks after each
+    polishSim.setInput('hero', makeInput({ dropkick: t === 0 || t === 45 }));
+    polishSim.setInput('dummy', makeInput());
+    polishSim.step(PHYSICS.FIXED_DT);
+    const f0 = polishSim.flushSnapshot().fighters[0];
+    if (f0.action === 'run') phantomRunTicks++;
+  }
+  assert.equal(
+    phantomRunTicks,
+    0,
+    `Expected zero phantom 'run' frames after standing kicks with zero WASD, got ${phantomRunTicks}`,
+  );
+
+  // 7d) Dodge must emit zero root spinY and zero root tiltX/tiltZ (no 135° yaw snap)
+  polishSim.resetMatch();
+  for (let i = 0; i < 45; i++) polishSim.step(PHYSICS.FIXED_DT);
+  let sawDodge = false;
+  let dodgeSnapDetected = false;
+  for (let t = 0; t < 40; t++) {
+    polishSim.setInput('hero', makeInput({ dodge: t === 0 }));
+    polishSim.setInput('dummy', makeInput());
+    polishSim.step(PHYSICS.FIXED_DT);
+    const f0 = polishSim.flushSnapshot().fighters[0];
+    if (f0.action === 'dodge') {
+      sawDodge = true;
+      if (Math.abs(f0.spinY) > 1e-4 || Math.abs(f0.tiltX) > 1e-4 || Math.abs(f0.tiltZ) > 1e-4) {
+        dodgeSnapDetected = true;
+      }
+    }
+  }
+  polishSim.dispose();
+  assert.ok(sawDodge, 'Expected dodge input to enter dodge action');
+  assert.equal(dodgeSnapDetected, false, 'Dodge must keep root spinY/tiltX/tiltZ at 0 to prevent exit snap');
+
   console.log(
-    `   ✓ Punch combo [0,1,2], Kick combo (ĐÁ THẲNG -> ĐÁ XOAY -> SONG PHI CƯỚC), airborne/sprinting Song Phi Cuoc (launchSpeed=${targetLaunchedSpeed.toFixed(1)}), and BotAI combos verified.`,
+    `   ✓ Punch combo [0,1,2], Kick combo (ĐÁ THẲNG -> ĐÁ XOAY -> SONG PHI CƯỚC), delayed hit frame (tick=${jabHitTickOffset}), 160ms buffers, clean Roundhouse 360°/dodge/Song Phi Cuoc landings, and BotAI combos verified.`,
   );
 }
 
