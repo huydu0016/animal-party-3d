@@ -459,7 +459,7 @@ function createVolumetricBeamMaterial(
 export class VfxManager {
   public readonly root = new THREE.Group();
 
-  private currentMap: MapId = 'submarine';
+  private currentMap: MapId | 'menu' | 'editor' | 'podium' = 'menu';
   private vfxTime = 0;
   private readonly particles: ParticleItem[] = [];
   private readonly activeParticles: ParticleItem[] = [];
@@ -480,6 +480,7 @@ export class VfxManager {
   private readonly textTextureCache = new Map<string, THREE.CanvasTexture>();
   private readonly ownedVfxTextures = new Set<THREE.Texture>();
   private readonly popupThrottle = new Map<string, number>();
+  private readonly popupTextDedupe = new Map<string, number>();
 
   // High-res soft procedural VFX textures (all registered via tagSharedPbr + ownedVfxTextures)
   private readonly softGlowTex: THREE.Texture;
@@ -1005,13 +1006,15 @@ export class VfxManager {
       ['💥 HẠ ĐO VÁN!', '#ff595e'],
       ['⚡ NÉ ĐỈNH!', '#72efdd'],
       ['🛡️ PHẢN ĐÒN!', '#ffd700'],
+      ['🛡️ PHẢN ĐẠN!', '#38e8ff'],
+      ['💔 VỠ KHIÊN!', '#ff595e'],
     ];
     for (const [text, color] of warmList) {
       this.getOrCreateTextTexture(text, color);
     }
   }
 
-  public setMap(map: MapId): void {
+  public setMap(map: MapId | 'menu' | 'editor' | 'podium'): void {
     this.currentMap = map;
   }
 
@@ -1031,15 +1034,16 @@ export class VfxManager {
 
       switch (ev.type) {
         case 'hit': {
+          const isGuardBreak = ev.text === '💔 VỠ KHIÊN!';
           const isHaymaker = ev.text === 'MEGA POW!';
           const isSongPhiHit = !ev.weaponType && ev.text === 'SONG PHI CƯỚC!';
           const isRoundhouseHit = !ev.weaponType && ev.text === 'ĐÁ XOAY!';
           const isSnapKickHit = !ev.weaponType && ev.text === 'ĐÁ THẲNG!';
           const isKickHit = isSongPhiHit || isRoundhouseHit || isSnapKickHit;
           const isUppercut =
-            !ev.weaponType && !isKickHit && (ev.moveVariant === 2 || ev.text === 'MÓC HÀM!');
+            !ev.weaponType && !isKickHit && !isGuardBreak && (ev.moveVariant === 2 || ev.text === 'MÓC HÀM!');
           const isPowerCross =
-            !ev.weaponType && !isKickHit && (ev.moveVariant === 1 || ev.text === 'CHÁT!');
+            !ev.weaponType && !isKickHit && !isGuardBreak && (ev.moveVariant === 1 || ev.text === 'CHÁT!');
           const isWeaponFinisher = Boolean(ev.weaponType) && ev.moveVariant === 2;
           const isHeavy =
             ev.weaponType === 'pan' ||
@@ -1047,6 +1051,7 @@ export class VfxManager {
             ev.weaponType === 'bat' ||
             ev.weaponType === 'shovel' ||
             ev.weaponType === 'nunchucks' ||
+            isGuardBreak ||
             isHaymaker ||
             isUppercut ||
             isSongPhiHit ||
@@ -1244,8 +1249,29 @@ export class VfxManager {
             }
           }
 
+          if (isGuardBreak) {
+            // Shattering shield shards + crimson/cyan radial shockwave for Charged Guard Break!
+            this.spawnBurst(
+              ev.x,
+              ev.y + 0.55,
+              ev.z,
+              14,
+              [0x38e8ff, 0x7dd3fc, 0xff595e, 0xffffff],
+              8.6,
+              0.54,
+              -14,
+              1.18,
+              'crystal',
+              Math.max(-0.2, ev.y - 0.1)
+            );
+            this.spawnRing(ev.x, ev.y + 0.45, ev.z, 0xff595e, 0.35, 3.8, 0.36, 0.96);
+            this.spawnRing(ev.x, ev.y + 0.52, ev.z, 0x38e8ff, 0.28, 3.0, 0.28, 0.9, 0.04);
+          }
+
           const defaultText =
-            isFinisher || isHaymaker
+            isGuardBreak
+              ? '💔 VỠ KHIÊN!'
+              : isFinisher || isHaymaker
               ? '💥 CHÍ MẠNG!'
               : isUppercut
               ? 'MÓC HÀM!'
@@ -1258,7 +1284,9 @@ export class VfxManager {
               : ev.weaponType === 'mallet'
               ? 'SQUEAK!'
               : 'POW!';
-          const popupColor = isSongPhiHit
+          const popupColor = isGuardBreak
+            ? '#ff595e'
+            : isSongPhiHit
             ? '#38e8ff'
             : isRoundhouseHit
             ? '#72efdd'
@@ -1271,11 +1299,12 @@ export class VfxManager {
             : '#ffffff';
           this.spawnPopup(
             ev.x,
-            ev.y + (isSongPhiHit ? 1.18 : 1.02),
+            ev.y + (isSongPhiHit || isGuardBreak ? 1.24 : 1.02),
             ev.z,
             ev.text ?? defaultText,
             popupColor,
-            isFinisher || isHaymaker || isUppercut || isSongPhiHit || isRoundhouseHit
+            isGuardBreak || isFinisher || isHaymaker || isUppercut || isSongPhiHit || isRoundhouseHit,
+            { dedupeActorId: ev.targetId ?? ev.actorId }
           );
           break;
         }
@@ -1821,7 +1850,9 @@ export class VfxManager {
         }
 
         case 'parry': {
-          this.spawnStarBurst(ev.x, ev.y + 0.55, ev.z, 12, [0xffd700, 0xffe66d, 0xffffff], 7.4, 0.52, 1.35);
+          const isReflectParry = ev.text === '🛡️ PHẢN ĐẠN!' || ev.text === '🛡️ PHẢN CẦU!';
+          const primaryParryHex = isReflectParry ? 0x38e8ff : 0xffd700;
+          this.spawnStarBurst(ev.x, ev.y + 0.55, ev.z, 12, [primaryParryHex, 0xffe66d, 0xffffff], 7.4, 0.52, 1.35);
           this.spawnDirectionalSparks(
             ev.x,
             ev.y + 0.45,
@@ -1829,12 +1860,23 @@ export class VfxManager {
             0,
             0,
             18,
-            [0xffd700, 0xffffff, 0xff9f1c],
+            [primaryParryHex, 0xffffff, 0xffd700],
             9.5,
             0.38
           );
-          this.spawnMetallicSparkShower(ev.x, ev.y + 0.45, ev.z, 0, 0, Math.max(-0.2, ev.y - 0.12), 18, 0xfff8d6, 0xff9f1c, 10.4);
-          this.spawnRing(ev.x, ev.y + 0.2, ev.z, 0xffd700, 0.4, 3.6, 0.38, 0.95);
+          this.spawnMetallicSparkShower(
+            ev.x,
+            ev.y + 0.45,
+            ev.z,
+            0,
+            0,
+            Math.max(-0.2, ev.y - 0.12),
+            18,
+            0xfff8d6,
+            isReflectParry ? 0x0ea5e9 : 0xff9f1c,
+            10.4
+          );
+          this.spawnRing(ev.x, ev.y + 0.2, ev.z, primaryParryHex, 0.4, 3.6, 0.38, 0.95);
           this.spawnRing(ev.x, ev.y + 0.45, ev.z, 0xffffff, 0.3, 2.8, 0.3, 0.92, 0.03, Math.PI * 0.42, 0.6);
           this.spawnRing(ev.x, ev.y + 0.45, ev.z, 0xffd700, 0.3, 2.8, 0.3, 0.9, 0.03, Math.PI * 0.42, -0.6);
           for (let b = 0; b < 2; b++) {
@@ -1846,7 +1888,7 @@ export class VfxManager {
               ev.x + Math.cos(ang) * 1.9,
               ev.y + 0.6 + Math.random() * 0.9,
               ev.z + Math.sin(ang) * 1.9,
-              0xffd700
+              primaryParryHex
             );
           }
           this.spawnPopup(
@@ -1854,8 +1896,9 @@ export class VfxManager {
             ev.y + 1.32,
             ev.z,
             ev.text ?? (intensity >= 1.15 ? '🛡️ PHẢN ĐÒN!' : '⚡ PARRY!'),
-            '#ffd700',
-            true
+            isReflectParry ? '#38e8ff' : '#ffd700',
+            true,
+            { dedupeActorId: ev.actorId ?? ev.targetId }
           );
           break;
         }
@@ -2618,6 +2661,7 @@ export class VfxManager {
       maxLife: priority ? 0.86 : 0.72,
       jitter: 0.04,
       yOffset: 0,
+      skipDedupe: true,
     });
   }
 
@@ -4115,6 +4159,7 @@ export class VfxManager {
     this.seenEventIds.clear();
     this.seenEventOrder.length = 0;
     this.popupThrottle.clear();
+    this.popupTextDedupe.clear();
   }
 
   public dispose(): void {
@@ -4779,12 +4824,40 @@ export class VfxManager {
       maxLife?: number;
       jitter?: number;
       yOffset?: number;
+      dedupeActorId?: string;
+      skipDedupe?: boolean;
     }
   ): void {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    // 120ms per-fighter/location+text dedupe prevents stacked identical popups (e.g. TRÙM ĐẬP!, CHÓI MẮT!, GIẬT ĐIỆN!)
+    if (!options?.skipDedupe) {
+      const dedupeScope =
+        options?.dedupeActorId && options.dedupeActorId.length > 0
+          ? options.dedupeActorId
+          : `${Math.round(x * 0.35)}:${Math.round(z * 0.35)}`;
+      const textKey = `${dedupeScope}|${text}`;
+      const lastSameAt = this.popupTextDedupe.get(textKey) ?? -Infinity;
+      if (now - lastSameAt < 120) {
+        return;
+      }
+      this.popupTextDedupe.set(textKey, now);
+      if (this.popupTextDedupe.size > 96) {
+        for (const [k, ts] of this.popupTextDedupe.entries()) {
+          if (now - ts > 500) this.popupTextDedupe.delete(k);
+        }
+      }
+    }
+
     const cellKey = `${Math.round(x * 0.8)}:${Math.round(z * 0.8)}`;
     const lastAt = this.popupThrottle.get(cellKey) ?? -Infinity;
-    if (!priority && !options && now - lastAt < 110) {
+    const hasVisualOpts =
+      options !== undefined &&
+      (options.baseScale !== undefined ||
+        options.velY !== undefined ||
+        options.maxLife !== undefined ||
+        options.jitter !== undefined ||
+        options.yOffset !== undefined);
+    if (!priority && !hasVisualOpts && now - lastAt < 110) {
       return;
     }
     this.popupThrottle.set(cellKey, now);
@@ -4804,7 +4877,7 @@ export class VfxManager {
       pop.maxLife = options?.maxLife ?? (priority ? 0.95 : 0.82);
       pop.velY = options?.velY ?? (priority ? 1.72 : 1.45);
       pop.baseScale = options?.baseScale ?? (text.length > 7 ? 3.05 : 2.52);
-      pop.tilt = (Math.random() - 0.5) * (options ? 0.05 : priority ? 0.16 : 0.08);
+      pop.tilt = (Math.random() - 0.5) * (hasVisualOpts ? 0.05 : priority ? 0.16 : 0.08);
       pop.isPriority = priority;
       pop.sprite.position.set(
         x + (Math.random() - 0.5) * jitter,

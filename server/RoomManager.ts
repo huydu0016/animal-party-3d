@@ -142,7 +142,17 @@ interface Room {
 interface ClientSession {
   playerId: string;
   roomCode: string | null;
+  isAlive: boolean;
 }
+
+const MAP_LOCKED_GAME_MODES: ReadonlySet<GameMode> = new Set([
+  'soccer',
+  'candy_heist',
+  'hockey',
+  'boss_raid',
+  'obstacle_race',
+  'plaza',
+]);
 
 export class RoomManager {
   private rooms = new Map<string, Room>();
@@ -154,13 +164,25 @@ export class RoomManager {
 
   constructor() {
     this.pingHandle = setInterval(() => {
-      for (const ws of this.sessions.keys()) {
-        if (ws.readyState === WebSocket.OPEN) {
+      for (const [ws, session] of Array.from(this.sessions.entries())) {
+        if (ws.readyState !== WebSocket.OPEN) {
+          this.handleDisconnect(ws);
+          continue;
+        }
+        if (!session.isAlive) {
           try {
-            ws.ping();
+            ws.terminate();
           } catch {
-            // Ignore transient close during keepalive ping
+            // Ignore close race during zombie termination
           }
+          this.handleDisconnect(ws);
+          continue;
+        }
+        session.isAlive = false;
+        try {
+          ws.ping();
+        } catch {
+          this.handleDisconnect(ws);
         }
       }
     }, 25000);
@@ -181,9 +203,15 @@ export class RoomManager {
 
   handleConnection(ws: WebSocket): void {
     const playerId = `p_${++this.playerSeq}`;
-    this.sessions.set(ws, { playerId, roomCode: null });
+    const session: ClientSession = { playerId, roomCode: null, isAlive: true };
+    this.sessions.set(ws, session);
+
+    ws.on('pong', () => {
+      session.isAlive = true;
+    });
 
     ws.on('message', (data) => {
+      session.isAlive = true;
       this.handleRawMessage(ws, data.toString());
     });
 
@@ -1160,6 +1188,7 @@ export class RoomManager {
 
   private syncPlazaVoteToRoomSettings(room: Room, snap: GameSnapshot): void {
     if (snap.hazard.map !== 'plaza') return;
+    if (room.settings.gameMode && MAP_LOCKED_GAME_MODES.has(room.settings.gameMode)) return;
     const pads = snap.hazard.padVotes;
     if (!pads || pads.length === 0) return;
     const activePlayers = Math.max(

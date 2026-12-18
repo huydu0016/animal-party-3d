@@ -3086,8 +3086,8 @@ function verifyWave8BNorthPoleAndAwards(): void {
   }
   const awEnd = awSim.getSnapshot();
   assert.equal(awEnd.phase, 'match_end');
-  assert.ok((awEnd.awards?.length ?? 0) >= 1, 'match_end must always expose at least 1 MVP award (fallback Ngôi Sao Giáng Sinh)');
-  assert.equal(awEnd.awards?.[0]?.title, 'Ngôi Sao Giáng Sinh');
+  assert.ok((awEnd.awards?.length ?? 0) >= 1, 'match_end must always expose at least 1 MVP award (fallback Ngôi Sao Sàn Đấu)');
+  assert.equal(awEnd.awards?.[0]?.title, 'Ngôi Sao Sàn Đấu');
   assert.ok(awEnd.matchStats?.['human_1'] && 'cratesBroken' in awEnd.matchStats['human_1']);
   assert.ok('freezes' in awEnd.matchStats['human_1'] && 'ultsUsed' in awEnd.matchStats['human_1']);
   awSim.dispose();
@@ -4034,6 +4034,557 @@ function verifyWireSnapshotCodec(): void {
   console.log(`   ✓ WireSnapshotEncoder/Decoder lossless round-trip & byte budgets verified (${avgByScenario.join(', ')}).`);
 }
 
+function verifyPackages1And3GameplayFixes(): void {
+  console.log(
+    '2m. Verifying Packages 1 & 3 (Soccer winnerName/0:00/respawn, Candy celebrate, Dojo hazard lock, 1-touch weapon swap/drop, Counter Triangle, Grab anti-exploit & wall-safe throw, all 6 ULTs)...',
+  );
+
+  // 1) Soccer: goal round_end sets winnerId/winnerName (never false-draw), 0:00 leader wins vs tied Sudden Death Golden Goal, & 2.5s OOB respawn
+  const socSim = new GameSimulation({
+    map: 'stadium',
+    targetScore: 3,
+    gameMode: 'soccer',
+    roster: [
+      { id: 'r1', name: 'RedCorgi', animal: 'corgi', isBot: false, color: '#ff595e', team: 'red' },
+      { id: 'b1', name: 'BlueCroc', animal: 'croc', isBot: false, color: '#1982c4', team: 'blue' },
+    ],
+    customRules: { ...DEFAULT_CUSTOM_RULES, weaponRate: 'off', enableChaos: false },
+  });
+  for (let i = 0; i < 30; i++) socSim.step(PHYSICS.FIXED_DT);
+  const socInt = socSim as unknown as {
+    ballBody: CANNON.Body | null;
+    roundTimer: number;
+    fighters: Array<{ id: string; body: CANNON.Body; alive: boolean; hp: number }>;
+  };
+  assert.ok(socInt.ballBody, 'Soccer mode must spawn a ballBody');
+
+  // Tied 0-0 at 0:00 must stay in playing (Sudden Death Golden Goal)
+  socInt.roundTimer = 0.05;
+  for (let i = 0; i < 15; i++) socSim.step(PHYSICS.FIXED_DT);
+  assert.equal(socSim.getSnapshot().phase, 'playing', 'Tied 0:00 in Soccer must continue in Sudden Death Golden Goal');
+
+  // Restore timer and score 1-0 for Red -> round_end must populate winnerId & winnerName (no false draw!)
+  socInt.roundTimer = 45;
+  socInt.ballBody.position.set(13.1, 0.8, 0);
+  socInt.ballBody.velocity.set(3, 0, 0);
+  socSim.step(PHYSICS.FIXED_DT);
+  const socGoalSnap = socSim.flushSnapshot();
+  assert.equal(socGoalSnap.phase, 'round_end', 'Soccer goal below targetScore must enter round_end');
+  assert.equal(socGoalSnap.winnerId, 'team_red', 'Soccer goal round_end must expose winnerId=team_red');
+  assert.equal(socGoalSnap.winnerName, 'Đội Đỏ', 'Soccer goal round_end must expose winnerName=Đội Đỏ (no false draw)');
+  assert.equal(socGoalSnap.teamScores?.red, 1);
+
+  // Advance past round_end into Round 2, test OOB respawn (2.5s), then test 0:00 timeout leader win
+  for (let i = 0; i < 200; i++) {
+    socSim.step(PHYSICS.FIXED_DT);
+    if (socSim.getSnapshot().phase === 'playing') break;
+  }
+  assert.equal(socSim.getSnapshot().phase, 'playing', 'Soccer must resume Round 2 after round_end');
+  assert.equal(socSim.getSnapshot().winnerId, null, 'initRound must clear winnerId on next round');
+  assert.equal(socSim.getSnapshot().winnerName, null, 'initRound must clear winnerName on next round');
+
+  const b1Soccer = socInt.fighters.find((f) => f.id === 'b1')!;
+  b1Soccer.body.position.set(0, -10, 0);
+  socSim.step(PHYSICS.FIXED_DT);
+  assert.equal(b1Soccer.alive, false, 'OOB soccer fighter should briefly enter eliminated state');
+  for (let i = 0; i < 165; i++) socSim.step(PHYSICS.FIXED_DT);
+  const socRespSnap = socSim.getSnapshot();
+  const b1Resp = socRespSnap.fighters.find((f) => f.id === 'b1')!;
+  assert.equal(b1Resp.alive, true, 'Soccer OOB fighter must respawn within ~2.5s');
+  assert.equal(b1Resp.hp, 100, 'Respawned soccer fighter must reset to full HP');
+
+  // Leader (Red 1-0) hits 0:00 -> immediate match_end for Red!
+  socInt.roundTimer = 0.05;
+  for (let i = 0; i < 15; i++) socSim.step(PHYSICS.FIXED_DT);
+  const socTimeSnap = socSim.getSnapshot();
+  assert.equal(socTimeSnap.phase, 'match_end', 'Soccer 0:00 with a leading team must end match immediately');
+  assert.equal(socTimeSnap.winnerId, 'r1');
+  assert.equal(socTimeSnap.winnerName, 'Đội Đỏ');
+  socSim.dispose();
+
+  // 2) Brawl with enablePoisonFog: false must resolve 0:00 tiebreaker by highest HP instead of stalling forever
+  const noFogSim = new GameSimulation({
+    map: 'studio',
+    targetScore: 1,
+    gameMode: 'brawl',
+    roster: [
+      { id: 'nf1', name: 'HighHP', animal: 'corgi', isBot: false, color: '#ff595e' },
+      { id: 'nf2', name: 'LowHP', animal: 'otter', isBot: false, color: '#1982c4' },
+    ],
+    customRules: { ...DEFAULT_CUSTOM_RULES, enablePoisonFog: false, weaponRate: 'off', enableChaos: false },
+  });
+  for (let i = 0; i < 20; i++) noFogSim.step(PHYSICS.FIXED_DT);
+  const noFogInt = noFogSim as unknown as {
+    roundTimer: number;
+    fighters: Array<{ id: string; hp: number }>;
+  };
+  noFogInt.fighters[1].hp = 42;
+  noFogInt.roundTimer = 0.05;
+  for (let i = 0; i < 15; i++) noFogSim.step(PHYSICS.FIXED_DT);
+  const nfSnap = noFogSim.getSnapshot();
+  assert.equal(nfSnap.phase, 'match_end', 'enablePoisonFog:false at 0:00 must award round by highest HP');
+  assert.equal(nfSnap.winnerId, 'nf1');
+  noFogSim.dispose();
+
+  // 3) Candy Heist: delivery celebrate must auto-expire in ~0.85s (never stuck in celebrate!)
+  const chSim = new GameSimulation({
+    map: 'candy_factory',
+    targetScore: 5,
+    gameMode: 'candy_heist',
+    roster: [
+      { id: 'cr1', name: 'CandyRed', animal: 'corgi', isBot: false, color: '#ff595e', team: 'red' },
+      { id: 'cb1', name: 'CandyBlue', animal: 'husky', isBot: false, color: '#1982c4', team: 'blue' },
+    ],
+    customRules: { ...DEFAULT_CUSTOM_RULES, weaponRate: 'off', enableChaos: false },
+  });
+  for (let i = 0; i < 25; i++) chSim.step(PHYSICS.FIXED_DT);
+  const chInt = chSim as unknown as {
+    fighters: Array<{ id: string; body: CANNON.Body; facing: number; carriedCandyId: string | null; action: string }>;
+    candies: Array<{ id: string; body: CANNON.Body; carrierIds: string[]; lastCarrierId: string | null }>;
+  };
+  const chRed = chInt.fighters.find((f) => f.id === 'cr1')!;
+  const candy0 = chInt.candies[0];
+  assert.ok(candy0, 'Candy Heist must spawn initial candies');
+  chRed.body.position.set(-10.0, 0.8, 0);
+  chRed.facing = -Math.PI / 2;
+  chRed.carriedCandyId = candy0.id;
+  chRed.action = 'dragging';
+  candy0.carrierIds = [chRed.id];
+  candy0.lastCarrierId = chRed.id;
+  candy0.body.position.set(-10.4, 0.8, 0);
+  chSim.setInput('cr1', makeInput({ grab: true, moveX: -1 }));
+  chSim.step(PHYSICS.FIXED_DT);
+  assert.equal(chRed.action, 'celebrate', 'Candy delivery should trigger brief celebrate action');
+  chSim.setInput('cr1', makeInput());
+  for (let i = 0; i < 65; i++) chSim.step(PHYSICS.FIXED_DT);
+  assert.notEqual(chRed.action, 'celebrate', 'Candy Heist celebrate action must expire cleanly within ~1s');
+  chSim.dispose();
+
+  // 4) Dojo on studio disables Studio Flash Trap (zero shock/flash damage on main floor over 15s)
+  const dojoStudio = new GameSimulation({
+    map: 'studio',
+    targetScore: 3,
+    gameMode: 'dojo',
+    roster: [{ id: 'dj1', name: 'DojoHero', animal: 'corgi', isBot: false, color: '#ff595e' }],
+    customRules: { ...DEFAULT_CUSTOM_RULES, weaponRate: 'off', enableChaos: false },
+  });
+  const djInt = dojoStudio as unknown as {
+    fighters: Array<{ id: string; body: CANNON.Body; hp: number }>;
+  };
+  let dojoFlashCount = 0;
+  for (let i = 0; i < 900; i++) {
+    djInt.fighters[0].body.position.set(0, 0.56, 0);
+    djInt.fighters[0].body.velocity.set(0, 0, 0);
+    dojoStudio.step(PHYSICS.FIXED_DT);
+    const snap = dojoStudio.flushSnapshot();
+    for (const ev of snap.events) {
+      if (ev.type === 'shock' || ev.text?.includes('CHÓI MẮT')) dojoFlashCount += 1;
+    }
+  }
+  assert.equal(dojoFlashCount, 0, 'Dojo mode must disable Studio Flash Trap & map hazards');
+  assert.equal(djInt.fighters[0].hp, 100, 'Dojo fighter must take zero hazard damage on studio');
+  dojoStudio.dispose();
+
+  // 5) 1-Touch Weapon Swap & Drop on rising-edge Grab
+  const wpnSim = new GameSimulation({
+    map: 'studio',
+    targetScore: 3,
+    gameMode: 'brawl',
+    roster: [
+      { id: 'w1', name: 'Swapper', animal: 'corgi', isBot: false, color: '#ff595e' },
+      { id: 'w2', name: 'Observer', animal: 'golden', isBot: false, color: '#1982c4' },
+    ],
+    customRules: { ...DEFAULT_CUSTOM_RULES, weaponRate: 'off', enableChaos: false, enablePoisonFog: false },
+  });
+  for (let i = 0; i < 30; i++) wpnSim.step(PHYSICS.FIXED_DT);
+  const wpnInt = wpnSim as unknown as {
+    fighters: Array<{ id: string; body: CANNON.Body; weaponType: WeaponType | null; grabCooldown: number }>;
+    weapons: Array<{ id: string; type: WeaponType; x: number; y: number; z: number; body: CANNON.Body; dropping: boolean }>;
+    spawnSpecificWeapon: (t: WeaponType, f?: number, pt?: { x: number; y: number; z: number }) => void;
+  };
+  wpnInt.fighters[0].body.position.set(-2, 0.56, 0);
+  wpnInt.fighters[1].body.position.set(6, 0.56, 0);
+  wpnInt.spawnSpecificWeapon('pan', 0, { x: -2, y: 0.4, z: 0.4 });
+  wpnInt.spawnSpecificWeapon('bat', 0, { x: 2, y: 0.4, z: 0.4 });
+  for (const w of wpnInt.weapons) {
+    w.dropping = false;
+    w.y = 0.4;
+    w.body.position.set(w.x, w.y, w.z);
+  }
+  wpnSim.setInput('w1', makeInput({ grab: true }));
+  wpnSim.step(PHYSICS.FIXED_DT);
+  assert.equal(wpnInt.fighters[0].weaponType, 'pan', 'Grab near pan must equip pan');
+  wpnSim.setInput('w1', makeInput({ grab: false }));
+  for (let i = 0; i < 20; i++) wpnSim.step(PHYSICS.FIXED_DT);
+
+  // Move to bat and tap Grab -> 1-touch swap from pan to bat!
+  wpnInt.fighters[0].body.position.set(2, 0.56, 0);
+  wpnSim.setInput('w1', makeInput({ grab: true }));
+  wpnSim.step(PHYSICS.FIXED_DT);
+  assert.equal(wpnInt.fighters[0].weaponType, 'bat', '1-touch Grab near ground bat while holding pan must swap to bat');
+  wpnSim.setInput('w1', makeInput({ grab: false }));
+  for (let i = 0; i < 20; i++) wpnSim.step(PHYSICS.FIXED_DT);
+
+  // Move away from all weapons and tap Grab -> clean 1-touch drop!
+  wpnInt.fighters[0].body.position.set(0, 0.56, 5);
+  wpnSim.setInput('w1', makeInput({ grab: true }));
+  wpnSim.step(PHYSICS.FIXED_DT);
+  assert.equal(wpnInt.fighters[0].weaponType, null, '1-touch Grab away from ground weapons must cleanly drop held weapon');
+  wpnSim.dispose();
+
+  // 6) Counter Triangle: Charged Guard-Break, Perfect Dodge Reward, Reflective Projectile Perfect Parry
+  const triSim = new GameSimulation({
+    map: 'studio',
+    targetScore: 3,
+    gameMode: 'brawl',
+    roster: [
+      { id: 't1', name: 'Striker', animal: 'corgi', isBot: false, color: '#ff595e' },
+      { id: 't2', name: 'Defender', animal: 'otter', isBot: false, color: '#1982c4' },
+    ],
+    customRules: { ...DEFAULT_CUSTOM_RULES, weaponRate: 'off', enableChaos: false, enablePoisonFog: false },
+  });
+  for (let i = 0; i < 30; i++) triSim.step(PHYSICS.FIXED_DT);
+  const triInt = triSim as unknown as {
+    fighters: Array<{
+      id: string;
+      body: CANNON.Body;
+      facing: number;
+      hp: number;
+      stamina: number;
+      ultCharge: number;
+      dodgeCooldown: number;
+      action: string;
+      guarding: boolean;
+      guardElapsed: number;
+      shockedTimer: number;
+      invulnTimer: number;
+      weaponId: string | null;
+      weaponType: WeaponType | null;
+    }>;
+    projectiles: Array<{
+      id: string;
+      kind: string;
+      ownerId: string;
+      x: number;
+      y: number;
+      z: number;
+      vx: number;
+      vy: number;
+      vz: number;
+      rotY: number;
+      armed: boolean;
+      armTimer: number;
+      life: number;
+      reflected?: boolean;
+    }>;
+  };
+  const t1 = triInt.fighters[0];
+  const t2 = triInt.fighters[1];
+
+  // 6a) Charged Heavy Smash breaks Bubble Guard (💔 VỠ KHIÊN! + KO)
+  t1.body.position.set(-0.6, 0.56, 0);
+  t1.facing = Math.PI / 2;
+  t2.body.position.set(0.6, 0.56, 0);
+  t2.facing = -Math.PI / 2;
+  for (let i = 0; i < 42; i++) {
+    triSim.setInput('t1', makeInput({ punch: true }));
+    triSim.setInput('t2', makeInput({ guard: i >= 24 }));
+    triSim.step(PHYSICS.FIXED_DT);
+  }
+  triSim.flushSnapshot();
+  let sawGuardBreak = false;
+  let guardBrokenKo = false;
+  for (let i = 0; i < 20; i++) {
+    triSim.setInput('t1', makeInput({ punch: false }));
+    triSim.setInput('t2', makeInput({ guard: true }));
+    triSim.step(PHYSICS.FIXED_DT);
+    const snap = triSim.flushSnapshot();
+    if (snap.events.some((e) => e.text?.includes('VỠ KHIÊN'))) sawGuardBreak = true;
+    if (t2.action === 'ko') guardBrokenKo = true;
+  }
+  assert.ok(sawGuardBreak && guardBrokenKo, 'Charged Heavy Smash must shatter active Bubble Guard into 💔 VỠ KHIÊN! KO');
+
+  // 6b) Perfect Dodge reward (+20 stamina, +14% ultCharge, shortened dodgeCooldown)
+  triSim.resetMatch();
+  for (let i = 0; i < 30; i++) triSim.step(PHYSICS.FIXED_DT);
+  const pd1 = triInt.fighters[0];
+  const pd2 = triInt.fighters[1];
+  pd1.body.position.set(-0.7, 0.56, 0);
+  pd1.facing = Math.PI / 2;
+  pd2.body.position.set(0.7, 0.56, 0);
+  pd2.facing = -Math.PI / 2;
+  pd2.stamina = 70;
+  pd2.ultCharge = 0;
+  triSim.flushSnapshot();
+  // pd1 starts punch (frame 1), pd2 dodges on frame 2 while pd1 is mid-punch
+  triSim.setInput('t1', makeInput({ punch: true }));
+  triSim.setInput('t2', makeInput());
+  triSim.step(PHYSICS.FIXED_DT);
+  triSim.setInput('t1', makeInput({ punch: false }));
+  triSim.setInput('t2', makeInput({ dodge: true, moveZ: 1 }));
+  triSim.step(PHYSICS.FIXED_DT);
+  const pdSnap = triSim.flushSnapshot();
+  assert.ok(
+    pdSnap.events.some((e) => e.type === 'dodge' && e.text?.includes('NÉ ĐỈNH')),
+    'Dodging near an attacking rival must emit ⚡ NÉ ĐỈNH!',
+  );
+  assert.ok(pd2.ultCharge >= 14, `Perfect Dodge must grant +14% ultCharge (got ${pd2.ultCharge})`);
+  assert.ok(pd2.stamina >= 75, `Perfect Dodge must refund stamina (got ${pd2.stamina})`);
+  assert.ok(pd2.dodgeCooldown < 0.72, `Perfect Dodge must shorten dodge cooldown (got ${pd2.dodgeCooldown})`);
+
+  // 6c) Reflective Projectile Perfect Parry (freeze_bolt reflects at 1.35x back to shooter, zero remote shock!)
+  triSim.resetMatch();
+  for (let i = 0; i < 55; i++) triSim.step(PHYSICS.FIXED_DT);
+  const rp1 = triInt.fighters[0];
+  const rp2 = triInt.fighters[1];
+  rp1.body.position.set(-5.0, 0.56, 0);
+  rp2.body.position.set(0, 0.56, 0);
+  rp2.facing = -Math.PI / 2;
+  triSim.setInput('t1', makeInput());
+  triSim.setInput('t2', makeInput({ guard: true }));
+  triSim.step(PHYSICS.FIXED_DT);
+  triSim.flushSnapshot();
+  triInt.projectiles.push({
+    id: 'test_bolt_1',
+    kind: 'freeze_bolt',
+    ownerId: rp1.id,
+    x: -0.6,
+    y: 0.9,
+    z: 0,
+    vx: 20,
+    vy: 0,
+    vz: 0,
+    rotY: Math.PI / 2,
+    armed: true,
+    armTimer: 0,
+    life: 2.0,
+  });
+  triSim.step(PHYSICS.FIXED_DT);
+  const rpSnap = triSim.flushSnapshot();
+  const reflProj = triInt.projectiles.find((p) => p.id === 'test_bolt_1');
+  assert.ok(
+    rpSnap.events.some((e) => e.type === 'parry' && e.text?.includes('PHẢN ĐẠN')),
+    'Perfect Guard vs projectile must emit 🛡️ PHẢN ĐẠN!',
+  );
+  assert.ok(reflProj && reflProj.reflected === true && reflProj.ownerId === rp2.id, 'Reflected projectile must flip ownerId & set reflected=true');
+  assert.ok(reflProj.vx < -24, `Reflected projectile must accelerate 1.35x toward shooter (got vx=${reflProj.vx})`);
+  assert.equal(rp1.shockedTimer, 0, 'Original shooter far away must not be remotely stunned on projectile parry');
+  triSim.dispose();
+
+  // 7) Grab anti-exploit (Guard blocks Grab, <0.25s tap has no spin throw, >=0.25s hold emits 🌀 NÉM XOAY! + spinY, wall-safe KO throw)
+  const grabSim = new GameSimulation({
+    map: 'stadium',
+    targetScore: 3,
+    gameMode: 'brawl',
+    roster: [
+      { id: 'g1', name: 'Grappler', animal: 'croc', isBot: false, color: '#ff595e' },
+      { id: 'g2', name: 'Target', animal: 'corgi', isBot: false, color: '#1982c4' },
+    ],
+    customRules: { ...DEFAULT_CUSTOM_RULES, weaponRate: 'off', enableChaos: false, enablePoisonFog: false },
+  });
+  for (let i = 0; i < 55; i++) grabSim.step(PHYSICS.FIXED_DT);
+  const gInt = grabSim as unknown as {
+    fighters: Array<{
+      id: string;
+      body: CANNON.Body;
+      facing: number;
+      action: string;
+      spinY: number;
+      hp: number;
+      koTimer: number;
+    }>;
+  };
+  const g1 = gInt.fighters[0];
+  const g2 = gInt.fighters[1];
+
+  // 7a) Guard blocks Grab
+  g1.body.position.set(-0.55, 0.56, 0);
+  g1.facing = Math.PI / 2;
+  g2.body.position.set(0.55, 0.56, 0);
+  g2.facing = -Math.PI / 2;
+  grabSim.setInput('g2', makeInput({ guard: true }));
+  grabSim.step(PHYSICS.FIXED_DT);
+  grabSim.setInput('g1', makeInput({ grab: true }));
+  grabSim.step(PHYSICS.FIXED_DT);
+  assert.notEqual(g1.action, 'grabbing', 'Active Guard must block awake Grab');
+
+  // 7b) 1-tick tap release does NOT emit 🌀 NÉM XOAY!
+  grabSim.setInput('g1', makeInput({ grab: false }));
+  grabSim.setInput('g2', makeInput({ guard: false }));
+  for (let i = 0; i < 40; i++) grabSim.step(PHYSICS.FIXED_DT);
+  g1.body.position.set(-0.55, 0.56, 0);
+  g2.body.position.set(0.55, 0.56, 0);
+  grabSim.flushSnapshot();
+  grabSim.setInput('g1', makeInput({ grab: true }));
+  grabSim.step(PHYSICS.FIXED_DT);
+  assert.equal(g1.action, 'grabbing', 'Grab should latch onto unguarded rival');
+  grabSim.setInput('g1', makeInput({ grab: false }));
+  grabSim.step(PHYSICS.FIXED_DT);
+  const tapReleaseEvents = grabSim.flushSnapshot().events;
+  assert.ok(
+    !tapReleaseEvents.some((e) => e.text?.includes('NÉM XOAY')),
+    'Quick <0.25s Grab tap release must not trigger 🌀 NÉM XOAY! lob exploit',
+  );
+
+  // 7c) Holding Grab >= 0.25s then releasing DOES trigger 🌀 NÉM XOAY! with airborne spinY > 0
+  for (let i = 0; i < 40; i++) grabSim.step(PHYSICS.FIXED_DT);
+  g1.body.position.set(-0.55, 0.56, 0);
+  g2.body.position.set(0.55, 0.56, 0);
+  grabSim.flushSnapshot();
+  grabSim.setInput('g1', makeInput({ grab: true }));
+  for (let i = 0; i < 20; i++) grabSim.step(PHYSICS.FIXED_DT);
+  grabSim.setInput('g1', makeInput({ grab: false }));
+  grabSim.step(PHYSICS.FIXED_DT);
+  const holdReleaseSnap = grabSim.flushSnapshot();
+  assert.ok(
+    holdReleaseSnap.events.some((e) => e.type === 'throw' && e.text?.includes('NÉM XOAY')),
+    'Holding Grab >= 0.25s then releasing must emit 🌀 NÉM XOAY!',
+  );
+  grabSim.step(PHYSICS.FIXED_DT);
+  assert.ok(g2.spinY > 0, `Thrown opponent should preserve airborne spinY > 0 (got ${g2.spinY})`);
+
+  // 7d) Wall-safe KO throw near Stadium south wall (inner face z = 7.5): victim must stay inside arena (z < 7.45)
+  grabSim.resetMatch();
+  for (let i = 0; i < 55; i++) grabSim.step(PHYSICS.FIXED_DT);
+  const wg1 = gInt.fighters[0];
+  const wg2 = gInt.fighters[1];
+  wg2.action = 'ko';
+  wg2.koTimer = 3.0;
+  wg2.hp = 0;
+  wg1.body.position.set(0, 0.56, 6.75);
+  wg1.facing = 0; // facing +Z directly into south wall (z = 7.5)
+  wg2.body.position.set(0, 0.56, 6.1);
+  grabSim.setInput('g1', makeInput({ grab: true }));
+  grabSim.step(PHYSICS.FIXED_DT);
+  assert.equal(wg1.action, 'carrying', 'Grab near KO rival must enter carrying');
+  wg1.body.position.set(0, 0.56, 6.8);
+  wg1.facing = 0;
+  grabSim.setInput('g1', makeInput({ grab: false }));
+  grabSim.step(PHYSICS.FIXED_DT);
+  assert.ok(
+    wg2.body.position.z < 7.45,
+    `Wall-safe KO throw must clamp release position inside Stadium wall z<7.45 (got z=${wg2.body.position.z.toFixed(2)})`,
+  );
+  grabSim.dispose();
+
+  // 8) All 6 Ultimates: Croc active dash, Golden/Husky single-hit dedupe, Corgi landing meteor slam, invuln respect
+  const testUltSingleHit = (animal: 'golden' | 'husky') => {
+    const uSim = new GameSimulation({
+      map: 'studio',
+      targetScore: 3,
+      gameMode: 'brawl',
+      roster: [
+        { id: 'u1', name: 'Ulter', animal, isBot: false, color: '#ff595e' },
+        { id: 'u2', name: 'Victim', animal: 'otter', isBot: false, color: '#1982c4' },
+      ],
+      customRules: { ...DEFAULT_CUSTOM_RULES, weaponRate: 'off', enableChaos: false, enablePoisonFog: false },
+    });
+    for (let i = 0; i < 55; i++) uSim.step(PHYSICS.FIXED_DT);
+    const uInt = uSim as unknown as {
+      fighters: Array<{ id: string; body: CANNON.Body; ultCharge: number; hp: number }>;
+    };
+    uInt.fighters[0].body.position.set(-0.8, 0.56, 0);
+    uInt.fighters[1].body.position.set(0.8, 0.56, 0);
+    uInt.fighters[0].ultCharge = 100;
+    uSim.flushSnapshot();
+    let hitCount = 0;
+    for (let t = 0; t < 40; t++) {
+      uSim.setInput('u1', makeInput({ ult: t === 0 }));
+      uSim.step(PHYSICS.FIXED_DT);
+      const snap = uSim.flushSnapshot();
+      hitCount += snap.events.filter((e) => e.type === 'hit' && e.targetId === 'u2').length;
+    }
+    assert.equal(hitCount, 1, `${animal} ULT must hit each target exactly ONCE (no double-hit), got ${hitCount}`);
+    uSim.dispose();
+  };
+  testUltSingleHit('golden');
+  testUltSingleHit('husky');
+
+  // 8b) Croc active 0.55s dash hits rival standing 4.0m ahead
+  const crocSim = new GameSimulation({
+    map: 'studio',
+    targetScore: 3,
+    gameMode: 'brawl',
+    roster: [
+      { id: 'c1', name: 'CrocDash', animal: 'croc', isBot: false, color: '#2ecc71' },
+      { id: 'c2', name: 'Rival', animal: 'golden', isBot: false, color: '#f1c40f' },
+    ],
+    customRules: { ...DEFAULT_CUSTOM_RULES, weaponRate: 'off', enableChaos: false, enablePoisonFog: false },
+  });
+  for (let i = 0; i < 55; i++) crocSim.step(PHYSICS.FIXED_DT);
+  const cInt = crocSim as unknown as {
+    fighters: Array<{ id: string; body: CANNON.Body; facing: number; ultCharge: number; hp: number }>;
+  };
+  cInt.fighters[0].body.position.set(-2.0, 0.56, 0);
+  cInt.fighters[0].facing = Math.PI / 2;
+  cInt.fighters[1].body.position.set(2.0, 0.56, 0); // 4.0m ahead (outside instant 2.8m radius, inside dash path!)
+  cInt.fighters[0].ultCharge = 100;
+  let crocDashHit = false;
+  for (let t = 0; t < 40; t++) {
+    crocSim.setInput('c1', makeInput({ ult: t === 0 }));
+    crocSim.step(PHYSICS.FIXED_DT);
+    if (crocSim.flushSnapshot().events.some((e) => e.text?.includes('CẮN QUĂNG'))) crocDashHit = true;
+  }
+  assert.ok(crocDashHit && cInt.fighters[1].hp < 100, 'Croc ULT active 0.55s dash must strike rival 4.0m ahead');
+  crocSim.dispose();
+
+  // 8c) Corgi landing meteor slam + Dino ULT respecting invulnTimer
+  const corgiSim = new GameSimulation({
+    map: 'studio',
+    targetScore: 3,
+    gameMode: 'brawl',
+    roster: [
+      { id: 'k1', name: 'CorgiMeteor', animal: 'corgi', isBot: false, color: '#f39c12' },
+      { id: 'k2', name: 'Rival', animal: 'husky', isBot: false, color: '#3498db' },
+    ],
+    customRules: { ...DEFAULT_CUSTOM_RULES, weaponRate: 'off', enableChaos: false, enablePoisonFog: false },
+  });
+  for (let i = 0; i < 55; i++) corgiSim.step(PHYSICS.FIXED_DT);
+  const kInt = corgiSim as unknown as {
+    fighters: Array<{ id: string; body: CANNON.Body; facing: number; ultCharge: number; hp: number; invulnTimer: number }>;
+  };
+  kInt.fighters[0].body.position.set(-1.5, 0.56, 0);
+  kInt.fighters[0].facing = Math.PI / 2;
+  kInt.fighters[1].body.position.set(2.2, 0.56, 0);
+  kInt.fighters[0].ultCharge = 100;
+  let sawMeteorSlam = false;
+  for (let t = 0; t < 85; t++) {
+    corgiSim.setInput('k1', makeInput({ ult: t === 0 }));
+    corgiSim.step(PHYSICS.FIXED_DT);
+    if (corgiSim.flushSnapshot().events.some((e) => e.text?.includes('GIÁNG ĐỊA'))) sawMeteorSlam = true;
+  }
+  assert.ok(sawMeteorSlam, 'Corgi ULT landing must trigger 💥 GIÁNG ĐỊA! meteor-slam shockwave');
+
+  // Invuln respect check on Dino ULT
+  const dinoSim = new GameSimulation({
+    map: 'studio',
+    targetScore: 3,
+    gameMode: 'brawl',
+    roster: [
+      { id: 'd1', name: 'DinoRoar', animal: 'dino', isBot: false, color: '#27ae60' },
+      { id: 'd2', name: 'InvulnFoe', animal: 'otter', isBot: false, color: '#9b59b6' },
+    ],
+    customRules: { ...DEFAULT_CUSTOM_RULES, weaponRate: 'off', enableChaos: false, enablePoisonFog: false },
+  });
+  for (let i = 0; i < 55; i++) dinoSim.step(PHYSICS.FIXED_DT);
+  const dInt = dinoSim as unknown as {
+    fighters: Array<{ id: string; body: CANNON.Body; ultCharge: number; hp: number; invulnTimer: number }>;
+  };
+  dInt.fighters[0].body.position.set(-0.6, 0.56, 0);
+  dInt.fighters[1].body.position.set(0.6, 0.56, 0);
+  dInt.fighters[0].ultCharge = 100;
+  dInt.fighters[1].invulnTimer = 1.0;
+  dinoSim.setInput('d1', makeInput({ ult: true }));
+  for (let t = 0; t < 12; t++) dinoSim.step(PHYSICS.FIXED_DT);
+  assert.equal(dInt.fighters[1].hp, 100, 'Ultimates must respect target invulnTimer');
+  corgiSim.dispose();
+  dinoSim.dispose();
+
+  console.log(
+    '   ✓ Packages 1 & 3 (Soccer winnerName/0:00/respawn, no-fog 0:00, Candy celebrate, Dojo hazard lock, 1-touch swap/drop, Counter Triangle, Grab anti-exploit & wall-safe throw, all 6 ULTs) verified.',
+  );
+}
+
 function httpGetRaw(
   url: string,
   headers: Record<string, string> = {},
@@ -4930,6 +5481,23 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
         }
         assert.ok(syncedMapViaPad, `Expected Plaza pad majority to sync lobby settings.map to ${padTarget.map}`);
 
+        // Verify Plaza vote pad does NOT overwrite room.settings.map when a map-locked gameMode (e.g. soccer) is selected
+        plazaHost.send({ type: 'update_settings', settings: { gameMode: 'soccer' } });
+        await plazaHost.waitFor(
+          (m) =>
+            m.type === 'lobby_state' &&
+            m.lobby.settings.gameMode === 'soccer' &&
+            m.lobby.settings.map === 'stadium',
+        );
+        await delay(350);
+        assert.equal(
+          plazaHost.latestLobby?.settings.map,
+          'stadium',
+          'Plaza vote pad must not overwrite map-locked soccer mode back to another arena',
+        );
+        plazaHost.send({ type: 'update_settings', settings: { gameMode: 'brawl' } });
+        await plazaHost.waitFor((m) => m.type === 'lobby_state' && m.lobby.settings.gameMode === 'brawl');
+
         // Send set_custom_map and launch custom match
         const customDef: CustomMapDefinition = {
           id: 'ws_custom_1',
@@ -5000,6 +5568,7 @@ async function main(): Promise<void> {
   verifyStudioFlashAndAnimalNormalization();
   verifyCombatCombosAndSongPhiCuoc();
   verifyWireSnapshotCodec();
+  verifyPackages1And3GameplayFixes();
   await verifyMultiplayerServerE2E();
   console.log('\nALL AUTOMATED VERIFICATION CHECKS PASSED!');
 }

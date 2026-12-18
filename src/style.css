@@ -1519,6 +1519,12 @@
   box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.35), 0 6px 16px rgba(2, 6, 23, 0.42);
 }
 
+.ap-fighter-pill.is-p2 {
+  background: linear-gradient(180deg, rgba(22, 68, 92, 0.88) 0%, rgba(15, 23, 42, 0.88) 100%);
+  border-color: rgba(56, 232, 255, 0.88);
+  box-shadow: 0 0 0 1px rgba(56, 232, 255, 0.35), 0 6px 16px rgba(2, 6, 23, 0.42);
+}
+
 .ap-fighter-pill.is-ko {
   background: rgba(127, 29, 29, 0.86);
   border-color: rgba(248, 113, 113, 0.85);
@@ -2300,18 +2306,42 @@
   pointer-events: auto;
   touch-action: none;
   position: absolute;
-  width: 54px;
-  height: 54px;
+  width: 56px;
+  height: 56px;
   border-radius: 50%;
   border: 3px solid var(--ap-border);
-  font-size: 22px;
+  font-size: 20px;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 1px;
+  padding: 0;
   cursor: pointer;
   user-select: none;
   box-shadow: 0 4px 0 var(--ap-border), 0 6px 14px rgba(24, 18, 42, 0.28);
   transition: transform 0.06s ease;
+}
+
+.ap-touch-btn-icon {
+  line-height: 1;
+  pointer-events: none;
+}
+
+.ap-touch-btn-lbl {
+  font-family: var(--ap-font-display);
+  font-size: 8.5px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  color: #fffdf6;
+  text-shadow: 0 1px 2px rgba(15, 23, 42, 0.85);
+  pointer-events: none;
+}
+
+.ap-touch-btn.btn-grab .ap-touch-btn-lbl {
+  color: #2c2140;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.65);
 }
 
 .ap-touch-btn.is-pressed {
@@ -2322,66 +2352,70 @@
 .ap-touch-btn.btn-punch {
   right: 6px;
   bottom: 6px;
-  width: 66px;
-  height: 66px;
-  font-size: 27px;
+  width: 68px;
+  height: 68px;
+  font-size: 24px;
   background: linear-gradient(180deg, #ff7676 0%, #ff4757 100%);
+}
+
+.ap-touch-btn.btn-punch .ap-touch-btn-lbl {
+  font-size: 9.5px;
 }
 
 .ap-touch-btn.btn-jump {
   right: 10px;
-  bottom: 84px;
+  bottom: 86px;
   background: linear-gradient(180deg, #5ce690 0%, #2ed573 100%);
 }
 
 .ap-touch-btn.btn-grab {
-  right: 84px;
+  right: 86px;
   bottom: 52px;
   background: linear-gradient(180deg, #ffe26b 0%, #ffd23f 100%);
 }
 
 .ap-touch-btn.btn-kick {
-  right: 76px;
-  bottom: 118px;
-  width: 48px;
-  height: 48px;
-  font-size: 20px;
+  right: 78px;
+  bottom: 120px;
+  width: 50px;
+  height: 50px;
+  font-size: 18px;
   background: linear-gradient(180deg, #62c7ff 0%, #38b6ff 100%);
 }
 
 .ap-touch-btn.btn-head {
-  right: 138px;
+  right: 140px;
   bottom: 6px;
-  width: 48px;
-  height: 48px;
-  font-size: 20px;
+  width: 50px;
+  height: 50px;
+  font-size: 18px;
   background: linear-gradient(180deg, #b298ff 0%, #9d7dff 100%);
 }
 
 .ap-touch-btn.btn-dodge {
-  right: 146px;
+  right: 150px;
   bottom: 70px;
-  width: 44px;
-  height: 44px;
-  font-size: 18px;
+  width: 48px;
+  height: 48px;
+  font-size: 17px;
   background: linear-gradient(180deg, #ffb84d 0%, #ff7b00 100%);
 }
 
 .ap-touch-btn.btn-guard {
-  right: 138px;
-  bottom: 126px;
-  width: 44px;
-  height: 44px;
-  font-size: 18px;
+  right: 140px;
+  bottom: 128px;
+  width: 48px;
+  height: 48px;
+  font-size: 17px;
   background: linear-gradient(180deg, #8ce0ff 0%, #2596ff 100%);
 }
 
 .ap-touch-btn.btn-ult {
-  right: 196px;
+  right: 202px;
   bottom: 24px;
-  width: 46px;
-  height: 46px;
-  font-size: 19px;
+  width: 50px;
+  height: 50px;
+  font-size: 18px;
   background: linear-gradient(180deg, #ffe76e 0%, #ff8a00 100%);
 }
 
@@ -4033,4 +4067,164 @@
   font-weight: 700;
   line-height: 1.28;
   color: var(--ap-ink-soft);
+}
+
+/* ---------------- POLISH WAVE: 2P PICKER, LOCKED MAPS, CINEMA CUE & ALIVE PODIUM ---------------- */
+.ap-select:disabled {
+  opacity: 0.62;
+  cursor: not-allowed;
+  background-color: #eef2f7;
+}
+
+.ap-p2-animal-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 11px;
+  background: rgba(56, 189, 248, 0.11);
+  border: 1.5px solid rgba(56, 189, 248, 0.35);
+}
+
+.ap-p2-animal-row .ap-label {
+  margin-bottom: 0;
+  color: #0369a1;
+}
+
+.ap-p2-animal-pills {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.ap-p2-animal-pills .ap-pill-choice {
+  font-size: 10px;
+  padding: 3px 5px;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ap-p2-controls-sep {
+  margin: 0 4px;
+  opacity: 0.55;
+}
+
+.ap-editor-clear-btn {
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #b91c1c;
+}
+
+/* Lightweight GPU-composited Cinema Impact Overlay for High/Ultra Quality */
+.ap-cinema-flash,
+.ap-cinema-speedlines {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 6;
+  opacity: 0;
+  will-change: opacity, transform;
+}
+
+.ap-cinema-flash {
+  background: radial-gradient(
+    ellipse at center,
+    transparent 38%,
+    var(--cinema-tint, rgba(255, 224, 130, 0.24)) 100%
+  );
+  transition: opacity 0.24s ease-out;
+}
+
+.ap-cinema-flash.is-pulsing {
+  opacity: var(--cinema-opacity, 0.65);
+  transition: opacity 0.04s ease-in;
+}
+
+.ap-cinema-speedlines {
+  background: repeating-conic-gradient(
+    from 0deg at 50% 50%,
+    rgba(255, 255, 255, 0.28) 0deg 1.4deg,
+    transparent 1.4deg 11deg
+  );
+  -webkit-mask-image: radial-gradient(circle at center, transparent 42%, #000000 78%);
+  mask-image: radial-gradient(circle at center, transparent 42%, #000000 78%);
+  transition: opacity 0.22s ease-out, transform 0.22s ease-out;
+  transform: scale(1.04);
+}
+
+.ap-cinema-speedlines.is-pulsing {
+  opacity: var(--cinema-lines-opacity, 0.55);
+  transform: scale(1);
+  transition: opacity 0.04s ease-in, transform 0.06s ease-out;
+}
+
+/* Alive Podium Emote Bar & Polaroid Countdown Badge */
+.ap-podium-countdown-badge {
+  position: absolute;
+  right: 24px;
+  top: 76px;
+  z-index: 16;
+  pointer-events: none;
+  padding: 7px 16px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.82);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  border: 2px solid #ffd426;
+  box-shadow: 0 8px 20px rgba(2, 6, 23, 0.42);
+  color: #fffdf6;
+  font-family: var(--ap-font-display);
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.ap-podium-countdown-badge.is-urgent {
+  background: linear-gradient(90deg, #ff595e 0%, #ff9f1c 100%);
+  border-color: #fffdf6;
+  animation: apPulse 0.62s ease-in-out infinite;
+}
+
+.ap-podium-emote-bar {
+  position: absolute;
+  right: 22px;
+  bottom: 22px;
+  z-index: 16;
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: calc(100vw - 490px);
+  padding: 7px 10px;
+  border-radius: 16px;
+  background: rgba(15, 23, 42, 0.72);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  border: 1.5px solid rgba(255, 255, 255, 0.22);
+  box-shadow: 0 8px 22px rgba(2, 6, 23, 0.36);
+}
+
+.ap-podium-emote-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+}
+
+@media (max-width: 960px) {
+  .ap-podium-emote-bar {
+    right: 12px;
+    top: 66px;
+    bottom: auto;
+    max-width: min(380px, 94vw);
+  }
+
+  .ap-podium-countdown-badge {
+    top: 124px;
+    right: 12px;
+    font-size: 13.5px;
+  }
 }

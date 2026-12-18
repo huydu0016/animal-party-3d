@@ -21,7 +21,7 @@ const SEC_HEADBUTT: readonly string[] = ['KeyF'];
 const SEC_GUARD: readonly string[] = ['KeyG'];
 const SEC_DODGE_SOLO: readonly string[] = ['KeyC', 'ControlLeft', 'ShiftRight'];
 const SEC_DODGE_COOP: readonly string[] = ['KeyC', 'ControlLeft'];
-const SEC_ULT: readonly string[] = ['KeyX', 'KeyU'];
+const SEC_ULT: readonly string[] = ['KeyU'];
 const SEC_EMPTY: readonly string[] = [];
 
 const EMPTY_GAMEPAD_STATE = Object.freeze({
@@ -675,7 +675,7 @@ export class InputManager {
     if (action === 'dodge' && this.isSprintRollComboHeld()) {
       return true;
     }
-    if (action !== 'ult' && this.heldKeys.has(this.keybinds[action])) {
+    if (this.heldKeys.has(this.keybinds[action])) {
       // In Brawler preset, Shift + Headbutt (KeyL) performs Commando Roll instead of Headbutt
       if (!(action === 'headbutt' && this.isSprintRollComboHeld())) {
         return true;
@@ -697,10 +697,7 @@ export class InputManager {
     ) {
       return 'dodge';
     }
-    if (this.isSecondaryP1Alias(code, 'ult')) {
-      return 'ult';
-    }
-    const actions: Array<Exclude<ActionKey, 'ult'>> = [
+    const actions: ActionKey[] = [
       'jump',
       'punch',
       'grab',
@@ -708,6 +705,7 @@ export class InputManager {
       'headbutt',
       'dodge',
       'guard',
+      'ult',
     ];
     for (const act of actions) {
       if (code === this.keybinds[act] || this.isSecondaryP1Alias(code, act)) {

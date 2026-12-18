@@ -76,6 +76,7 @@ import type {
 } from '../../shared/types';
 import type { MenuPreviewMove } from '../game/AnimalMeshFactory';
 import type { ActionKey } from '../game/InputManager';
+import type { CinemaCueKind, PodiumEmote } from '../game/SceneManager';
 import type { SoloStats } from '../net/LocalGameClient';
 import {
   clearPolaroidAlbum,
@@ -156,6 +157,7 @@ export function sanitizeUnlockedLoadout(
 
 export interface UIManagerCallbacks {
   onSelectAnimal: (animal: AnimalId) => void;
+  onSelectP2Animal?: (animal: AnimalId) => void;
   onSelectAccessory: (accessory: AccessoryId) => void;
   onSelectLoadout?: (loadout: AccessoryLoadout) => void;
   onSelectSkin?: (skin: SkinId) => void;
@@ -166,6 +168,7 @@ export interface UIManagerCallbacks {
   onStartSolo: (options: {
     name: string;
     animal: AnimalId;
+    p2Animal?: AnimalId;
     accessory: AccessoryId;
     loadout: AccessoryLoadout;
     skin: SkinId;
@@ -210,6 +213,7 @@ export interface UIManagerCallbacks {
   onToggleFullscreen: () => void;
   onCycleCameraZoom?: () => void;
   onEmote: (emote: EmoteType) => void;
+  onPodiumEmote?: (emote: PodiumEmote) => void;
   onSelectSpectatorItem?: (item: SpectatorItemType) => void;
   onVoteMap?: (map: MapId) => void;
   onLaunchVotedMap?: (map: MapId) => void;
@@ -314,9 +318,11 @@ export class UIManager {
   private controlPreset: ControlPresetId = loadControlPreset();
   private customRules: CustomMatchRules = { ...DEFAULT_CUSTOM_RULES };
   private localCoop = false;
+  private matchLocalCoop = false;
 
   // Menu state
   private selectedAnimal: AnimalId = 'corgi';
+  private selectedP2Animal: AnimalId = 'otter';
   private selectedLoadout: AccessoryLoadout = { ...DEFAULT_LOADOUT };
   private selectedAccessory: AccessoryId = 'none';
   private selectedSkin: SkinId = 'classic';
@@ -371,9 +377,15 @@ export class UIManager {
   private soloCrownWrapEl: HTMLElement | null = null;
   private soloMapSelectEl: HTMLSelectElement | null = null;
   private soloCoopBtn: HTMLButtonElement | null = null;
+  private soloP2RowEl: HTMLElement | null = null;
   private soloRulesBtn: HTMLButtonElement | null = null;
   private lobbyChatMessages: LobbyChatMessage[] = [];
   private lobbyChatFeedEl: HTMLElement | null = null;
+  private pendingLobbyRender: {
+    lobby: LobbyState;
+    localPlayerId: string;
+    lanInfo: LanInfo | null;
+  } | null = null;
   private plazaHudEl: HTMLElement | null = null;
   private plazaVotesEl: HTMLElement | null = null;
   private plazaPromptEl: HTMLElement | null = null;
@@ -405,6 +417,12 @@ export class UIManager {
   private hazardBannerEl: HTMLElement | null = null;
   private fogVignetteEl: HTMLElement | null = null;
   private lastFogVignetteState = '';
+  private cinemaFlashEl: HTMLElement | null = null;
+  private cinemaSpeedLinesEl: HTMLElement | null = null;
+  private cinemaOverlayTimerId: number | null = null;
+  private podiumEmoteBarEl: HTMLElement | null = null;
+  private podiumCountdownBadgeEl: HTMLElement | null = null;
+  private lastPodiumCountdown = '';
   private combatHudEl: HTMLElement | null = null;
   private comboPillEl: HTMLElement | null = null;
   private chargeMeterEl: HTMLElement | null = null;
@@ -473,7 +491,10 @@ export class UIManager {
   private controlsToggleBtn: HTMLButtonElement | null = null;
   private touchOverlayEl: HTMLElement | null = null;
   private touchPunchBtn: HTMLButtonElement | null = null;
+  private touchPunchIconEl: HTMLElement | null = null;
+  private touchPunchLabelEl: HTMLElement | null = null;
   private touchUltBtn: HTMLButtonElement | null = null;
+  private resetTouchVisualState: (() => void) | null = null;
   private lastUltTouchReady = false;
   private feedStackEl: HTMLElement | null = null;
   private roundEndEl: HTMLElement | null = null;
@@ -519,6 +540,7 @@ export class UIManager {
   showMenu(opts: {
     name: string;
     animal: AnimalId;
+    p2Animal?: AnimalId;
     accessory?: AccessoryId;
     loadout?: AccessoryLoadout;
     skin?: SkinId;
@@ -543,9 +565,13 @@ export class UIManager {
     this.screenMode = 'menu';
     this.activeMenuPreviewMove = 'idle';
     this.lobbyPlazaWalkActive = false;
+    this.pendingLobbyRender = null;
     this.closeModal();
     this.playerName = opts.name || 'Người Chơi';
     this.selectedAnimal = normalizeAnimalId(opts.animal);
+    if (opts.p2Animal !== undefined) {
+      this.selectedP2Animal = normalizeAnimalId(opts.p2Animal, 'otter');
+    }
     if (opts.loadout !== undefined) {
       this.selectedLoadout = normalizeLoadout(opts.loadout, opts.accessory);
       this.selectedAccessory = loadoutPrimaryAccessory(this.selectedLoadout);
@@ -938,8 +964,13 @@ export class UIManager {
     coopBtn.textContent = '👥 2P';
     coopBtn.title = 'Chơi 2 người cùng máy (P1: WASD · P2: Phím Mũi Tên)';
     coopBtn.addEventListener('click', () => {
+      if (this.soloMode === 'dojo') {
+        this.showInfoToast('🥋 Dojo luyện tập chỉ hỗ trợ 1 người chơi!');
+        return;
+      }
       this.localCoop = !this.localCoop;
       coopBtn.classList.toggle('is-active', this.localCoop);
+      this.syncSoloBotCountUI();
       this.showInfoToast(
         this.localCoop
           ? '👥 Đã bật Chế độ 2 Người cùng máy (P1: WASD · P2: Mũi tên + Enter/Numpad)!'
@@ -1064,6 +1095,27 @@ export class UIManager {
     this.soloBossRowEl = bossPickerRow;
     soloCard.appendChild(bossPickerRow);
 
+    const p2Row = document.createElement('div');
+    p2Row.className = `ap-p2-animal-row${this.localCoop && this.soloMode !== 'dojo' ? '' : ' ap-hidden'}`;
+    const p2Lbl = document.createElement('span');
+    p2Lbl.className = 'ap-label';
+    p2Lbl.textContent = '🐾 Thú P2 (Người Chơi 2)';
+    const p2Pills = this.makePillSelector<AnimalId>(
+      ANIMAL_IDS.map((id) => ({
+        value: id,
+        label: `${ANIMALS[id].emoji} ${ANIMALS[id].name}`,
+      })),
+      normalizeAnimalId(this.selectedP2Animal, 'otter'),
+      (val) => {
+        this.selectedP2Animal = val;
+        this.callbacks.onSelectP2Animal?.(val);
+      }
+    );
+    p2Pills.classList.add('ap-p2-animal-pills');
+    p2Row.append(p2Lbl, p2Pills);
+    this.soloP2RowEl = p2Row;
+    soloCard.appendChild(p2Row);
+
     const diffRow = document.createElement('div');
     diffRow.className = 'ap-inline-row';
     const diffLabel = document.createElement('span');
@@ -1148,6 +1200,7 @@ export class UIManager {
       this.callbacks.onStartSolo({
         name: this.getCleanName(),
         animal: this.selectedAnimal,
+        p2Animal: this.selectedP2Animal,
         accessory: this.selectedAccessory,
         loadout: { ...this.selectedLoadout },
         skin: this.selectedSkin,
@@ -1156,7 +1209,7 @@ export class UIManager {
         map: chosenMap,
         botCount: this.soloMode === 'duel' ? 1 : this.soloMode === 'dojo' ? 2 : this.soloBotCount,
         targetScore: this.soloTargetScore,
-        localCoop: this.localCoop,
+        localCoop: this.soloMode === 'dojo' ? false : this.localCoop,
         customRules: { ...this.customRules },
         bossId: this.soloMode === 'boss_raid' ? this.soloBossId : undefined,
         customMap: chosenMap === 'custom' ? this.soloCustomMap : null,
@@ -1351,6 +1404,7 @@ export class UIManager {
     if (plazaWalkActive !== undefined) {
       this.lobbyPlazaWalkActive = plazaWalkActive;
     }
+    this.pendingLobbyRender = null;
     this.clearMatchRefs();
     this.renderLobby(lobby, localPlayerId, lanInfo);
   }
@@ -1362,6 +1416,8 @@ export class UIManager {
     chatMessages?: LobbyChatMessage[],
     plazaWalkActive?: boolean
   ): void {
+    const plazaToggled =
+      plazaWalkActive !== undefined && plazaWalkActive !== this.lobbyPlazaWalkActive;
     if (chatMessages) {
       this.lobbyChatMessages = [...chatMessages];
     }
@@ -1372,6 +1428,32 @@ export class UIManager {
       this.showLobby(lobby, localPlayerId, lanInfo, chatMessages, plazaWalkActive);
       return;
     }
+    const activeEl = document.activeElement as HTMLElement | null;
+    if (
+      !plazaToggled &&
+      activeEl &&
+      this.screenEl.contains(activeEl) &&
+      (activeEl.tagName === 'SELECT' || activeEl.tagName === 'INPUT')
+    ) {
+      this.pendingLobbyRender = { lobby, localPlayerId, lanInfo };
+      if (!activeEl.dataset.lobbyFlushBound) {
+        activeEl.dataset.lobbyFlushBound = '1';
+        const flush = (): void => {
+          activeEl.removeEventListener('blur', flush);
+          activeEl.removeEventListener('change', flush);
+          delete activeEl.dataset.lobbyFlushBound;
+          const pending = this.pendingLobbyRender;
+          this.pendingLobbyRender = null;
+          if (pending && this.screenMode === 'lobby') {
+            this.renderLobby(pending.lobby, pending.localPlayerId, pending.lanInfo);
+          }
+        };
+        activeEl.addEventListener('blur', flush);
+        activeEl.addEventListener('change', flush);
+      }
+      return;
+    }
+    this.pendingLobbyRender = null;
     this.renderLobby(lobby, localPlayerId, lanInfo);
   }
 
@@ -1523,16 +1605,36 @@ export class UIManager {
       const deg = Math.round((currentRotY * 180) / Math.PI) % 360;
       rotBtn.textContent = `↻ Xoay ${deg}°`;
     });
+    let lastClearedPieces: CustomMapPiece[] | null = null;
     const undoBtn = document.createElement('button');
     undoBtn.type = 'button';
     undoBtn.className = 'ap-pill-choice';
     undoBtn.textContent = '↩️ Hoàn tác';
     undoBtn.addEventListener('click', () => {
+      if (draft.pieces.length === 0 && lastClearedPieces && lastClearedPieces.length > 0) {
+        draft = sanitizeCustomMap({ ...draft, pieces: lastClearedPieces.map((p) => ({ ...p })) });
+        lastClearedPieces = null;
+        syncAll();
+        return;
+      }
       if (draft.pieces.length === 0) return;
+      lastClearedPieces = null;
       draft = { ...draft, pieces: draft.pieces.slice(0, -1) };
       syncAll();
     });
-    layerRow.append(yGroup, rotBtn, undoBtn);
+    const clearAllBtn = document.createElement('button');
+    clearAllBtn.type = 'button';
+    clearAllBtn.className = 'ap-pill-choice ap-editor-clear-btn';
+    clearAllBtn.textContent = '🧹 Xóa hết';
+    clearAllBtn.title = 'Xóa sạch tất cả khối trên lưới (bấm Hoàn tác để khôi phục)';
+    clearAllBtn.addEventListener('click', () => {
+      if (draft.pieces.length === 0) return;
+      lastClearedPieces = draft.pieces.map((p) => ({ ...p }));
+      draft = sanitizeCustomMap({ ...draft, pieces: [] });
+      syncAll();
+      this.showInfoToast('🧹 Đã dọn sạch lưới (bấm Hoàn tác để khôi phục)!');
+    });
+    layerRow.append(yGroup, rotBtn, undoBtn, clearAllBtn);
     dock.appendChild(layerRow);
 
     // Interactive 2D Grid Canvas (-14..14)
@@ -1726,14 +1828,32 @@ export class UIManager {
         }
         presetSelect.appendChild(grpSaved);
       }
+      if (savedList.some((m) => m.id === draft.id)) {
+        presetSelect.value = `saved:${draft.id}`;
+      } else if (STARTER_CUSTOM_MAPS.some((m) => m.id === draft.id)) {
+        presetSelect.value = `starter:${draft.id}`;
+      }
+    };
+    const delSavedBtn = document.createElement('button');
+    delSavedBtn.type = 'button';
+    delSavedBtn.className = 'ap-btn ap-btn-red ap-btn-xs';
+    delSavedBtn.textContent = '🗑️';
+    const syncDeleteBtn = (): void => {
+      const canDelete = savedList.some((m) => m.id === draft.id);
+      delSavedBtn.disabled = !canDelete;
+      delSavedBtn.title = canDelete
+        ? 'Xóa bản đồ đang lưu'
+        : 'Chỉ có thể xóa bản đồ bạn đã lưu';
     };
     populatePresets();
+    syncDeleteBtn();
     presetSelect.addEventListener('change', () => {
       const val = presetSelect.value;
       const src = val.startsWith('starter:')
         ? STARTER_CUSTOM_MAPS.find((m) => m.id === val.slice(8))
         : savedList.find((m) => m.id === val.slice(6));
       if (src) {
+        lastClearedPieces = null;
         draft = sanitizeCustomMap({
           ...src,
           id: val.startsWith('starter:') ? `custom-${Date.now().toString(36)}` : src.id,
@@ -1741,6 +1861,7 @@ export class UIManager {
         });
         nameInput.value = draft.name;
         themeButtons.forEach((b, i) => b.classList.toggle('is-active', themeList[i].id === draft.theme));
+        syncDeleteBtn();
         syncAll();
       }
     });
@@ -1753,18 +1874,16 @@ export class UIManager {
       if (this.callbacks.onEditorSaveMap) {
         savedList = this.callbacks.onEditorSaveMap(draft);
         populatePresets();
+        syncDeleteBtn();
       }
     });
 
-    const delSavedBtn = document.createElement('button');
-    delSavedBtn.type = 'button';
-    delSavedBtn.className = 'ap-btn ap-btn-red ap-btn-xs';
-    delSavedBtn.textContent = '🗑️';
-    delSavedBtn.title = 'Xóa map đang lưu';
     delSavedBtn.addEventListener('click', () => {
+      if (!savedList.some((m) => m.id === draft.id)) return;
       if (this.callbacks.onEditorDeleteMap) {
         savedList = this.callbacks.onEditorDeleteMap(draft.id);
         populatePresets();
+        syncDeleteBtn();
       }
     });
     presetRow.append(presetSelect, saveBtn, delSavedBtn);
@@ -1795,8 +1914,10 @@ export class UIManager {
         return;
       }
       draft = parsed;
+      lastClearedPieces = null;
       nameInput.value = draft.name;
       themeButtons.forEach((b, i) => b.classList.toggle('is-active', themeList[i].id === draft.theme));
+      syncDeleteBtn();
       syncAll();
       this.showInfoToast(`📥 Đã nhập đấu trường "${draft.name}"!`);
     });
@@ -1837,7 +1958,8 @@ export class UIManager {
 
     const hint = document.createElement('div');
     hint.className = 'ap-editor-hint';
-    hint.textContent = '🛠️ Xem trước 3D trực tiếp · Nhấp vào lưới bên trái để xây & chia sẻ mã FB2-!';
+    hint.textContent =
+      '🛠️ Kéo xoay 3D (ngang & dọc) · Cuộn zoom · Nhấp lưới trái để xây & chia sẻ mã FB2-!';
 
     wrapper.append(dock, hint);
     this.screenEl.appendChild(wrapper);
@@ -1899,14 +2021,20 @@ export class UIManager {
     quality?: GraphicsQuality;
     snowfallEnabled?: boolean;
     isMultiplayer: boolean;
+    localCoop?: boolean;
     botDifficulty?: BotDifficulty;
     cameraZoomPreset?: CameraZoomPreset;
   }): void {
+    this.closeModal();
+    this.clearMatchRefs();
+    this.pendingLobbyRender = null;
+    this.lobbyPlazaWalkActive = false;
     this.screenMode = 'match';
     this.menuMoveButtons.clear();
     this.activeMenuPreviewMove = 'idle';
     this.localPlayerId = opts.localPlayerId;
     this.isMultiplayerMatch = opts.isMultiplayer;
+    this.matchLocalCoop = Boolean(opts.localCoop && !opts.isMultiplayer);
     if (this.touchManualOverride === null) {
       this.touchEnabled = this.detectTouchDefault();
     }
@@ -1963,7 +2091,16 @@ export class UIManager {
     const fogVignette = document.createElement('div');
     fogVignette.className = 'ap-fog-vignette ap-hidden';
     this.fogVignetteEl = fogVignette;
-    wrapper.appendChild(fogVignette);
+
+    const cinemaFlash = document.createElement('div');
+    cinemaFlash.className = 'ap-cinema-flash';
+    this.cinemaFlashEl = cinemaFlash;
+
+    const cinemaSpeedLines = document.createElement('div');
+    cinemaSpeedLines.className = 'ap-cinema-speedlines';
+    this.cinemaSpeedLinesEl = cinemaSpeedLines;
+
+    wrapper.append(fogVignette, cinemaFlash, cinemaSpeedLines);
 
     // Top bar
     const hudTop = document.createElement('div');
@@ -2078,7 +2215,7 @@ export class UIManager {
       pauseBtn.type = 'button';
       pauseBtn.className = 'ap-btn ap-btn-yellow ap-btn-sm';
       pauseBtn.textContent = '⏸️';
-      pauseBtn.title = 'Tạm dừng (Esc / P)';
+      pauseBtn.title = 'Tạm dừng (Esc)';
       pauseBtn.setAttribute('aria-label', 'Tạm dừng');
       pauseBtn.addEventListener('click', () => {
         pauseBtn.blur();
@@ -2202,7 +2339,7 @@ export class UIManager {
     const ultMeter = document.createElement('div');
     ultMeter.className = 'ap-combat-meter is-ult ap-hidden';
     const ultLbl = document.createElement('span');
-    ultLbl.textContent = '⚡ ULT [X]';
+    ultLbl.textContent = `⚡ ULT [${this.formatKeyCode(this.keybinds.ult)}]`;
     const ultTrack = document.createElement('div');
     ultTrack.className = 'ap-combat-track';
     const ultFill = document.createElement('div');
@@ -2292,6 +2429,33 @@ export class UIManager {
     matchEnd.className = 'ap-card ap-match-end-card ap-hidden';
     this.matchEndEl = matchEnd;
 
+    // Alive Podium Emote Bar + Live Polaroid Countdown Badge
+    const podiumCountdown = document.createElement('div');
+    podiumCountdown.className = 'ap-podium-countdown-badge ap-hidden';
+    this.podiumCountdownBadgeEl = podiumCountdown;
+
+    const podiumEmoteBar = document.createElement('div');
+    podiumEmoteBar.className = 'ap-podium-emote-bar ap-hidden';
+    const podiumEmoteDefs: Array<{ emote: PodiumEmote; key: string; label: string }> = [
+      { emote: 'wave', key: '1', label: '👋 Vẫy' },
+      { emote: 'laugh', key: '2', label: '😂 Cười' },
+      { emote: 'flex', key: '3', label: '💪 Gồng' },
+      { emote: 'taunt', key: '4', label: '😜 Trêu' },
+      { emote: 'jump', key: 'Space', label: '🦘 Nhảy' },
+    ];
+    for (const def of podiumEmoteDefs) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ap-btn ap-btn-yellow ap-btn-sm ap-podium-emote-btn';
+      btn.innerHTML = `<span class="ap-kbd">${def.key}</span> ${def.label}`;
+      btn.addEventListener('click', () => {
+        btn.blur();
+        this.callbacks.onPodiumEmote?.(def.emote);
+      });
+      podiumEmoteBar.appendChild(btn);
+    }
+    this.podiumEmoteBarEl = podiumEmoteBar;
+
     // Touch Controls Overlay (Left Joystick + Right Arcade Buttons)
     const touchOverlay = this.buildTouchControlsOverlay();
     this.touchOverlayEl = touchOverlay;
@@ -2374,6 +2538,8 @@ export class UIManager {
       matchIntroBanner,
       photoBar,
       roundEnd,
+      podiumCountdown,
+      podiumEmoteBar,
       matchEnd
     );
     if (controlHintEl) {
@@ -2398,6 +2564,51 @@ export class UIManager {
     if (!this.hudZoomBtn) return;
     const label = preset === 'close' ? 'Gần' : preset === 'medium' ? 'Vừa' : 'Rộng';
     this.hudZoomBtn.textContent = `🔍 ${label}`;
+  }
+
+  triggerCinemaOverlayCue(
+    kind: CinemaCueKind,
+    intensity: number,
+    quality: GraphicsQuality
+  ): void {
+    if (this.screenMode !== 'match' || quality === 'smooth') return;
+    const flash = this.cinemaFlashEl;
+    const lines = this.cinemaSpeedLinesEl;
+    if (!flash || !lines) return;
+
+    const palette: Record<CinemaCueKind, { tint: string; showLines: boolean; durationMs: number }> = {
+      impact: { tint: 'rgba(255, 224, 130, 0.20)', showLines: false, durationMs: 170 },
+      charge: { tint: 'rgba(255, 190, 56, 0.28)', showLines: true, durationMs: 240 },
+      songPhi: { tint: 'rgba(56, 232, 255, 0.26)', showLines: true, durationMs: 250 },
+      guardBreak: { tint: 'rgba(255, 76, 98, 0.34)', showLines: true, durationMs: 300 },
+      reflect: { tint: 'rgba(56, 232, 255, 0.32)', showLines: true, durationMs: 260 },
+      ko: { tint: 'rgba(255, 212, 38, 0.30)', showLines: true, durationMs: 320 },
+    };
+    const cfg = palette[kind] ?? palette.impact;
+    const qualityScale = quality === 'high' ? 1.0 : 0.48;
+    const clampedIntensity = Math.min(1.4, Math.max(0.55, intensity)) * qualityScale;
+
+    flash.style.setProperty('--cinema-tint', cfg.tint);
+    flash.style.setProperty('--cinema-opacity', `${Math.min(0.85, clampedIntensity * 0.72).toFixed(2)}`);
+    flash.classList.remove('is-pulsing');
+    void flash.offsetWidth;
+    flash.classList.add('is-pulsing');
+
+    if (cfg.showLines) {
+      lines.style.setProperty('--cinema-lines-opacity', `${Math.min(0.75, clampedIntensity * 0.65).toFixed(2)}`);
+      lines.classList.remove('is-pulsing');
+      void lines.offsetWidth;
+      lines.classList.add('is-pulsing');
+    }
+
+    if (this.cinemaOverlayTimerId !== null) {
+      window.clearTimeout(this.cinemaOverlayTimerId);
+    }
+    this.cinemaOverlayTimerId = window.setTimeout(() => {
+      this.cinemaOverlayTimerId = null;
+      flash.classList.remove('is-pulsing');
+      lines.classList.remove('is-pulsing');
+    }, cfg.durationMs);
   }
 
   showSoloPause(visible: boolean, difficulty?: BotDifficulty): void {
@@ -2657,28 +2868,34 @@ export class UIManager {
     if (this.reviveBannerEl) {
       if (snapshot.phase === 'playing') {
         const grabKeyLabel = this.formatKeyCode(this.keybinds.grab);
+        const reviveHintKey =
+          this.controlPreset === 'office'
+            ? `${grabKeyLabel} / Chuột phải`
+            : grabKeyLabel === 'E'
+              ? 'E'
+              : `${grabKeyLabel} / E`;
         if (selfDowned) {
           const secs = Math.max(1, Math.ceil(selfDowned.downedTimer ?? 0));
           const revPct = Math.round((selfDowned.reviveProgress ?? 0) * 100);
-          const rk = `self|${secs}|${revPct}|${grabKeyLabel}`;
+          const rk = `self|${secs}|${revPct}|${reviveHintKey}`;
           if (rk !== this.lastReviveKey) {
             this.lastReviveKey = rk;
             this.reviveBannerEl.textContent =
               revPct > 0
                 ? `💚 Đang được đồng đội cứu (${revPct}%)!`
-                : `🆘 BẠN ĐANG GỤC NGÃ — Chờ đồng đội giữ ${grabKeyLabel} / Chuột phải cứu (${secs}s)!`;
+                : `🆘 BẠN ĐANG GỤC NGÃ — Chờ đồng đội giữ ${reviveHintKey} cứu (${secs}s)!`;
             this.reviveBannerEl.classList.remove('ap-hidden');
           }
         } else if (allyDowned && localFighter?.alive) {
           const secs = Math.max(1, Math.ceil(allyDowned.downedTimer ?? 0));
           const revPct = Math.round((allyDowned.reviveProgress ?? 0) * 100);
-          const rk = `ally|${allyDowned.id}|${secs}|${revPct}|${grabKeyLabel}`;
+          const rk = `ally|${allyDowned.id}|${secs}|${revPct}|${reviveHintKey}`;
           if (rk !== this.lastReviveKey) {
             this.lastReviveKey = rk;
             this.reviveBannerEl.textContent =
               revPct > 0
                 ? `💚 Đang hồi sinh ${allyDowned.name} (${revPct}%)!`
-                : `💚 Giữ ${grabKeyLabel} / Chuột phải cứu ${allyDowned.name}! (${secs}s)`;
+                : `💚 Giữ ${reviveHintKey} cứu ${allyDowned.name}! (${secs}s)`;
             this.reviveBannerEl.classList.remove('ap-hidden');
           }
         } else if (this.lastReviveKey !== '') {
@@ -2880,10 +3097,11 @@ export class UIManager {
         this.lastUltTouchReady = ultReady;
         this.touchUltBtn.classList.toggle('is-ready', ultReady);
       }
+      const ultKeyLabel = this.formatKeyCode(this.keybinds.ult);
       const showAny =
         snapshot.phase === 'playing' &&
         (combo >= 2 || showUlt || showCharge || showGuard || showExhaust || showChill);
-      const combatKey = `${showAny ? 1 : 0}|${combo}|${showUlt ? `${ultCharge}:${ultActive ? 1 : 0}` : -1}|${showCharge ? Math.round(chargeRatio * 100) : -1}|${showGuard ? Math.round(guardHp) : -1}|${showExhaust ? (isExhausted ? 1 : 0) : -1}:${staminaPct}|${showChill ? chillPct : -1}`;
+      const combatKey = `${showAny ? 1 : 0}|${combo}|${showUlt ? `${ultCharge}:${ultActive ? 1 : 0}:${ultKeyLabel}` : -1}|${showCharge ? Math.round(chargeRatio * 100) : -1}|${showGuard ? Math.round(guardHp) : -1}|${showExhaust ? (isExhausted ? 1 : 0) : -1}:${staminaPct}|${showChill ? chillPct : -1}`;
       if (combatKey !== this.lastCombatKey) {
         this.lastCombatKey = combatKey;
         this.combatHudEl.classList.toggle('ap-hidden', !showAny);
@@ -2901,8 +3119,8 @@ export class UIManager {
             this.ultLblEl.textContent = ultActive
               ? `${uEmoji} ĐANG BÙNG NỔ!`
               : ultCharge >= 100
-                ? '⚡ ULT SẴN SÀNG [X]!'
-                : `⚡ ULT ${ultCharge}% [X]`;
+                ? `⚡ ULT SẴN SÀNG [${ultKeyLabel}]!`
+                : `⚡ ULT ${ultCharge}% [${ultKeyLabel}]`;
             this.ultFillEl.style.width = `${ultActive ? 100 : ultCharge}%`;
           }
         }
@@ -2958,11 +3176,15 @@ export class UIManager {
         const roundWinner =
           snapshot.winnerName ||
           (aliveFighters.length === 1 ? aliveFighters[0].name : null);
-        const roundEndKey = `${snapshot.round}|${roundWinner ?? ''}|${snapshot.roundTimer <= 0 ? 1 : 0}|${countdown}`;
+        const roundEndKey = `${snapshot.round}|${activeMode}|${roundWinner ?? ''}|${snapshot.roundTimer <= 0 ? 1 : 0}|${countdown}`;
         if (roundEndKey !== this.lastRoundEndKey) {
           this.lastRoundEndKey = roundEndKey;
           const headline = roundWinner
-            ? `🏆 ${this.escapeHtml(roundWinner)} thắng Hiệp ${snapshot.round}! +1 👑`
+            ? activeMode === 'soccer'
+              ? `⚽ ${this.escapeHtml(roundWinner)} ghi bàn! (+1 điểm)`
+              : activeMode === 'hockey'
+                ? `🏒 ${this.escapeHtml(roundWinner)} ghi bàn! (+1 điểm)`
+                : `🏆 ${this.escapeHtml(roundWinner)} thắng Hiệp ${snapshot.round}! +1 👑`
             : snapshot.roundTimer <= 0
               ? `⏰ Hết giờ! Hiệp ${snapshot.round} hòa!`
               : `🤝 Hiệp ${snapshot.round} hòa!`;
@@ -2985,13 +3207,34 @@ export class UIManager {
           this.renderedMatchEndPhase = true;
           this.renderMatchEndCard(snapshot, soloSummary);
           this.matchEndEl.classList.remove('ap-hidden');
+          this.podiumEmoteBarEl?.classList.remove('ap-hidden');
           this.syncTouchOverlayVisibility();
         }
+        const rawPodiumTimer = Math.max(0, snapshot.podiumBrawlTimer ?? 0);
+        const secs = Math.ceil(rawPodiumTimer);
+        if (this.podiumCountdownBadgeEl) {
+          const nextCountdown = this.polaroidDataUrl
+            ? ''
+            : snapshot.photoSnapped || rawPodiumTimer <= 0.15
+              ? '📸 TÁCH!'
+              : secs <= 3
+                ? `📸 ${secs}...`
+                : `📸 Tạo dáng! (${secs}s)`;
+          if (nextCountdown !== this.lastPodiumCountdown) {
+            this.lastPodiumCountdown = nextCountdown;
+            if (nextCountdown) {
+              this.podiumCountdownBadgeEl.textContent = nextCountdown;
+              this.podiumCountdownBadgeEl.classList.toggle('is-urgent', secs <= 3 && !snapshot.photoSnapped);
+              this.podiumCountdownBadgeEl.classList.remove('ap-hidden');
+            } else {
+              this.podiumCountdownBadgeEl.classList.add('ap-hidden');
+            }
+          }
+        }
         if (this.polaroidStatusEl && !this.polaroidDataUrl) {
-          const secs = Math.max(0, Math.ceil(snapshot.podiumBrawlTimer ?? 0));
           const status = snapshot.photoSnapped
             ? '📸 Đang lưu ảnh Polaroid...'
-            : `📸 Tự do quẩy trên bục! Chụp ảnh sau ${Math.max(1, secs)}s...`;
+            : `📸 Bấm 1–4 / Space tạo dáng trên bục! Chụp ảnh sau ${Math.max(1, secs)}s...`;
           if (status !== this.lastPolaroidStatus) {
             this.lastPolaroidStatus = status;
             this.polaroidStatusEl.textContent = status;
@@ -3002,11 +3245,14 @@ export class UIManager {
         this.renderedMatchEndPhase = false;
         this.polaroidDataUrl = null;
         this.lastPolaroidStatus = '';
+        this.lastPodiumCountdown = '';
         this.lastMapVoteOptionsKey = '';
         this.lastMapVoteKey = '';
         this.mapVoteCurrentWinner = null;
         this.mapVoteCards.clear();
         this.matchEndEl.classList.add('ap-hidden');
+        this.podiumEmoteBarEl?.classList.add('ap-hidden');
+        this.podiumCountdownBadgeEl?.classList.add('ap-hidden');
         this.syncTouchOverlayVisibility();
       }
     }
@@ -3014,10 +3260,16 @@ export class UIManager {
 
   setMatchPolaroid(dataUrl: string | null): void {
     this.polaroidDataUrl = dataUrl;
+    if (dataUrl && this.podiumCountdownBadgeEl) {
+      this.lastPodiumCountdown = '';
+      this.podiumCountdownBadgeEl.classList.add('ap-hidden');
+    }
     if (!this.polaroidBoxEl || !this.polaroidImgEl || !this.polaroidDownloadEl) return;
     if (dataUrl) {
+      const ext = dataUrl.startsWith('data:image/jpeg') ? 'jpg' : 'png';
       this.polaroidImgEl.src = dataUrl;
       this.polaroidDownloadEl.href = dataUrl;
+      this.polaroidDownloadEl.download = `fluffy-brawl-podium-${Date.now()}.${ext}`;
       this.polaroidImgEl.classList.remove('ap-hidden');
       this.polaroidDownloadEl.classList.remove('ap-hidden');
       if (this.polaroidStatusEl) {
@@ -3338,6 +3590,14 @@ export class UIManager {
         barActs.appendChild(readyBtn);
       }
 
+      const touchPlazaBtn = this.makeIconBtn('📱', 'Điều khiển cảm ứng ảo', (btn) => {
+        btn.blur();
+        this.setTouchControlsEnabled(!this.touchEnabled);
+      });
+      touchPlazaBtn.classList.toggle('is-active', this.touchEnabled);
+      this.hudTouchBtn = touchPlazaBtn;
+      barActs.appendChild(touchPlazaBtn);
+
       const leaveBtn = document.createElement('button');
       leaveBtn.type = 'button';
       leaveBtn.className = 'ap-btn ap-btn-red ap-btn-sm';
@@ -3352,12 +3612,19 @@ export class UIManager {
       const photoBar = this.buildPhotoModeBar();
       photoBar.classList.toggle('ap-hidden', !this.photoModeActive);
       this.photoBarEl = photoBar;
-      overlay.append(bar, plazaHud, photoBar);
+      const touchOverlay = this.buildTouchControlsOverlay();
+      this.touchOverlayEl = touchOverlay;
+      overlay.append(bar, plazaHud, touchOverlay, photoBar);
       this.screenEl.appendChild(overlay);
+      this.syncTouchOverlayVisibility();
       return;
     }
 
     this.lobbyPlazaBarEl = null;
+    this.hudTouchBtn = null;
+    this.touchOverlayEl = null;
+    this.resetTouchVisualState = null;
+    this.syncTouchOverlayVisibility();
     overlay.className = 'ap-lobby-screen';
 
     const panel = document.createElement('div');
@@ -3809,6 +4076,12 @@ export class UIManager {
           }
         }
       );
+      const lobbyMapLocked =
+        activeGameMode === 'boss_raid' || this.getSignatureMapForMode(activeGameMode) !== null;
+      mapSelect.disabled = lobbyMapLocked;
+      mapSelect.title = lobbyMapLocked
+        ? 'Chế độ này tự động dùng đấu trường đặc trưng riêng'
+        : 'Chọn đấu trường cho trận đấu';
       mapCol.append(mapLabel, mapSelect);
 
       lobbySelectGrid.append(modeCol, mapCol);
@@ -3994,17 +4267,19 @@ export class UIManager {
     const state = pill.children[6] as HTMLElement;
 
     const isSelf = this.localPlayerId !== null && fighter.id === this.localPlayerId;
+    const isP2 = this.matchLocalCoop && fighter.id === 'local-2';
     const isKo = fighter.alive && fighter.action === 'ko';
     const isEliminated = !fighter.alive;
     const isFrozen = fighter.alive && (fighter.frozenTimer ?? 0) > 0;
     const isShocked = fighter.alive && (fighter.shockedTimer ?? 0) > 0;
     const roleKey =
       !this.isMultiplayerMatch && fighter.isBot && fighter.personality ? fighter.personality : '';
-    const hudKey = `${isSelf ? 1 : 0}|${isKo ? 1 : 0}|${isEliminated ? 1 : 0}|${isFrozen ? 1 : 0}|${isShocked ? 1 : 0}|${fighter.team ?? ''}|${fighter.color}|${fighter.animal}|${roleKey}|${fighter.name}|${fighter.score}|${targetScore}|${fighter.weaponType ?? ''}`;
+    const hudKey = `${isSelf ? 1 : 0}|${isP2 ? 1 : 0}|${isKo ? 1 : 0}|${isEliminated ? 1 : 0}|${isFrozen ? 1 : 0}|${isShocked ? 1 : 0}|${fighter.team ?? ''}|${fighter.color}|${fighter.animal}|${roleKey}|${fighter.name}|${fighter.score}|${targetScore}|${fighter.weaponType ?? ''}`;
     if (pill.dataset.hudKey === hudKey) return;
     pill.dataset.hudKey = hudKey;
 
     pill.classList.toggle('is-self', isSelf);
+    pill.classList.toggle('is-p2', isP2);
     pill.classList.toggle('is-ko', isKo);
     pill.classList.toggle('is-eliminated', isEliminated);
     pill.classList.toggle('is-team-red', fighter.team === 'red');
@@ -4057,7 +4332,30 @@ export class UIManager {
   ): void {
     if (!this.matchEndEl) return;
 
+    const isTeamMode =
+      snapshot.gameMode === 'teams' ||
+      snapshot.gameMode === 'soccer' ||
+      snapshot.gameMode === 'candy_heist' ||
+      snapshot.gameMode === 'hockey';
+    const winningTeam: TeamId | null =
+      isTeamMode && snapshot.teamScores
+        ? snapshot.winnerId === 'team_red'
+          ? 'red'
+          : snapshot.winnerId === 'team_blue'
+            ? 'blue'
+            : snapshot.teamScores.red > snapshot.teamScores.blue
+              ? 'red'
+              : snapshot.teamScores.blue > snapshot.teamScores.red
+                ? 'blue'
+                : null
+        : null;
+
     const ranked = [...snapshot.fighters].sort((a, b) => {
+      if (winningTeam) {
+        const aWin = a.team === winningTeam ? 1 : 0;
+        const bWin = b.team === winningTeam ? 1 : 0;
+        if (bWin !== aWin) return bWin - aWin;
+      }
       if (b.score !== a.score) return b.score - a.score;
       if (a.id === snapshot.winnerId) return -1;
       if (b.id === snapshot.winnerId) return 1;
@@ -4065,11 +4363,6 @@ export class UIManager {
       return b.hp - a.hp;
     });
 
-    const isTeamMode =
-      snapshot.gameMode === 'teams' ||
-      snapshot.gameMode === 'soccer' ||
-      snapshot.gameMode === 'candy_heist' ||
-      snapshot.gameMode === 'hockey';
     const champion =
       ranked.find((f) => f.id === snapshot.winnerId) ??
       (isTeamMode ? null : ranked[0]);
@@ -4079,9 +4372,13 @@ export class UIManager {
         ? snapshot.boss.hp <= 0 || snapshot.boss.action === 'defeated'
           ? `🏆 Cả Đội Hạ Gục ${snapshot.boss.name}!`
           : `💀 ${snapshot.boss.name} Đã Chiến Thắng!`
-        : champion
-          ? `${championMeta?.emoji ?? '🏆'} ${champion.name}`
-          : snapshot.winnerName || 'Nhà Vô Địch';
+        : isTeamMode && winningTeam && snapshot.teamScores
+          ? winningTeam === 'red'
+            ? `🔴 ĐỘI ĐỎ CHIẾN THẮNG! (${snapshot.teamScores.red} - ${snapshot.teamScores.blue})`
+            : `🔵 ĐỘI XANH CHIẾN THẮNG! (${snapshot.teamScores.blue} - ${snapshot.teamScores.red})`
+          : champion
+            ? `${championMeta?.emoji ?? '🏆'} ${champion.name}`
+            : snapshot.winnerName || 'Nhà Vô Địch';
 
     this.matchEndEl.innerHTML = '';
 
@@ -4175,7 +4472,7 @@ export class UIManager {
       ? '📸 Đã chụp xong ảnh kỷ niệm Polaroid!'
       : snapshot.photoSnapped
         ? '📸 Đang lưu ảnh Polaroid...'
-        : `📸 Tự do quẩy trên bục! Chụp ảnh sau ${Math.max(1, secs)}s...`;
+        : `📸 Bấm 1–4 / Space tạo dáng trên bục! Chụp ảnh sau ${Math.max(1, secs)}s...`;
     this.lastPolaroidStatus = polaroidStatus.textContent;
 
     const polaroidImg = document.createElement('img');
@@ -4188,7 +4485,8 @@ export class UIManager {
     const polaroidDownload = document.createElement('a');
     polaroidDownload.className = `ap-btn ap-btn-blue ap-btn-sm ap-polaroid-dl${this.polaroidDataUrl ? '' : ' ap-hidden'}`;
     polaroidDownload.textContent = '📸 Tải Ảnh Polaroid';
-    polaroidDownload.download = `fluffy-brawl-podium-${Date.now()}.png`;
+    const initExt = this.polaroidDataUrl?.startsWith('data:image/jpeg') ? 'jpg' : 'png';
+    polaroidDownload.download = `fluffy-brawl-podium-${Date.now()}.${initExt}`;
     if (this.polaroidDataUrl) {
       polaroidDownload.href = this.polaroidDataUrl;
     }
@@ -4311,11 +4609,25 @@ export class UIManager {
   private syncSpectatorPunchIcon(): void {
     if (!this.touchPunchBtn) return;
     if (!this.lastSpectatorActive) {
-      this.touchPunchBtn.textContent = '🥊';
+      if (this.touchPunchIconEl) {
+        this.touchPunchIconEl.textContent = '🥊';
+      } else {
+        this.touchPunchBtn.textContent = '🥊';
+      }
+      if (this.touchPunchLabelEl) {
+        this.touchPunchLabelEl.textContent = 'Đấm';
+      }
       return;
     }
     const meta = SPECTATOR_ITEMS.find((s) => s.id === this.selectedSpectatorItem);
-    this.touchPunchBtn.textContent = meta?.emoji ?? '🍅';
+    if (this.touchPunchIconEl) {
+      this.touchPunchIconEl.textContent = meta?.emoji ?? '🍅';
+    } else {
+      this.touchPunchBtn.textContent = meta?.emoji ?? '🍅';
+    }
+    if (this.touchPunchLabelEl) {
+      this.touchPunchLabelEl.textContent = 'Ném';
+    }
   }
 
   private syncMapVoteUI(mapVote: MapVoteSnapshot | null | undefined): void {
@@ -4492,6 +4804,25 @@ export class UIManager {
         this.soloMode === 'plaza' ||
         this.soloMode === 'obstacle_race';
       this.soloCrownWrapEl.classList.toggle('ap-hidden', hideCrowns);
+    }
+    if (this.soloMapSelectEl) {
+      const locked =
+        this.soloMode === 'boss_raid' || this.getSignatureMapForMode(this.soloMode) !== null;
+      this.soloMapSelectEl.disabled = locked;
+      this.soloMapSelectEl.title = locked
+        ? 'Chế độ này tự động dùng đấu trường đặc trưng riêng'
+        : 'Chọn đấu trường cho trận đấu';
+    }
+    if (this.soloCoopBtn) {
+      const isDojo = this.soloMode === 'dojo';
+      this.soloCoopBtn.disabled = isDojo;
+      this.soloCoopBtn.classList.toggle('is-active', !isDojo && this.localCoop);
+      this.soloCoopBtn.title = isDojo
+        ? 'Dojo luyện tập chỉ hỗ trợ 1 người chơi'
+        : 'Chơi 2 người cùng máy (P1: WASD · P2: Phím Mũi Tên)';
+    }
+    if (this.soloP2RowEl) {
+      this.soloP2RowEl.classList.toggle('ap-hidden', !this.localCoop || this.soloMode === 'dojo');
     }
   }
 
@@ -4886,7 +5217,8 @@ export class UIManager {
           const dl = document.createElement('a');
           dl.className = 'ap-btn ap-btn-blue ap-btn-xs';
           dl.href = p.dataUrl;
-          dl.download = `fluffy-brawl-${p.createdAt}.png`;
+          const albumExt = p.dataUrl.startsWith('data:image/jpeg') ? 'jpg' : 'png';
+          dl.download = `fluffy-brawl-${p.createdAt}.${albumExt}`;
           dl.textContent = '⬇️ Tải';
           dl.style.textDecoration = 'none';
 
@@ -4936,6 +5268,7 @@ export class UIManager {
         { key: 'headbutt', label: 'Húc đầu' },
         { key: 'dodge', label: 'Né nhanh' },
         { key: 'guard', label: 'Khiên / Phản đòn' },
+        { key: 'ult', label: 'Tuyệt chiêu (ULT)' },
       ];
 
       const renderKeys = (): void => {
@@ -4985,8 +5318,8 @@ export class UIManager {
         mouseBadge.className = 'ap-mouse-summary-card';
         mouseBadge.innerHTML =
           this.controlPreset === 'brawler'
-            ? `<span style="white-space:nowrap"><span class="ap-kbd">WASD</span> Chạy</span> · <span style="white-space:nowrap"><span class="ap-kbd">Shift</span> Tăng tốc</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.jump))}</span> Nhảy</span> · <span style="white-space:nowrap">🖱️ <strong>Trái</strong>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.punch))}</span>: Đấm</span> · <span style="white-space:nowrap">🖱️ <strong>Phải</strong>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.dropkick))}</span>: Đá/Ném</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.grab))}</span>/<span class="ap-kbd">E</span>: Ôm</span> · <span style="white-space:nowrap">🖱️ <strong>Giữa</strong>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.headbutt))}</span>: Húc</span> · <span style="white-space:nowrap"><span class="ap-kbd">Shift+L</span>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.dodge))}</span>: Lăn né</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.guard))}</span>: Đỡ</span> · <span style="white-space:nowrap"><span class="ap-kbd">X</span>: ULT</span>`
-            : `<span style="white-space:nowrap">🖱️ <strong>Trái</strong>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.punch))}</span>: Đấm/Gồng</span> · <span style="white-space:nowrap">🖱️ <strong>Phải</strong>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.grab))}</span>: Ôm &amp; Nhặt</span> · <span style="white-space:nowrap">🖱️ <strong>Giữa</strong>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.dropkick))}</span>: Đá Bay</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.jump))}</span>: Nhảy</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.headbutt))}</span>: Húc</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.dodge))}</span>: Né</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.guard))}</span>: Đỡ</span> · <span style="white-space:nowrap"><span class="ap-kbd">X</span>: ULT</span>`;
+            ? `<span style="white-space:nowrap"><span class="ap-kbd">WASD</span> Chạy</span> · <span style="white-space:nowrap"><span class="ap-kbd">Shift</span> Tăng tốc</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.jump))}</span> Nhảy</span> · <span style="white-space:nowrap">🖱️ <strong>Trái</strong>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.punch))}</span>: Đấm</span> · <span style="white-space:nowrap">🖱️ <strong>Phải</strong>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.dropkick))}</span>: Đá/Ném</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.grab))}</span>/<span class="ap-kbd">E</span>: Ôm</span> · <span style="white-space:nowrap">🖱️ <strong>Giữa</strong>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.headbutt))}</span>: Húc</span> · <span style="white-space:nowrap"><span class="ap-kbd">Shift+L</span>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.dodge))}</span>: Lăn né</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.guard))}</span>: Đỡ</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.ult))}</span>: ULT</span>`
+            : `<span style="white-space:nowrap">🖱️ <strong>Trái</strong>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.punch))}</span>: Đấm/Gồng</span> · <span style="white-space:nowrap">🖱️ <strong>Phải</strong>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.grab))}</span>: Ôm &amp; Nhặt</span> · <span style="white-space:nowrap">🖱️ <strong>Giữa</strong>/<span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.dropkick))}</span>: Đá Bay</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.jump))}</span>: Nhảy</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.headbutt))}</span>: Húc</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.dodge))}</span>: Né</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.guard))}</span>: Đỡ</span> · <span style="white-space:nowrap"><span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(draft.ult))}</span>: ULT</span>`;
 
         const grid = document.createElement('div');
         grid.className = 'ap-keybind-grid';
@@ -5011,10 +5344,23 @@ export class UIManager {
               e.preventDefault();
               e.stopPropagation();
               if (e.code !== 'Escape') {
-                draft = { ...draft, [f.key]: e.code };
+                const prevCode = draft[f.key];
+                const conflict = fields.find(
+                  (other) => other.key !== f.key && draft[other.key] === e.code
+                );
+                const nextDraft: KeybindConfig = { ...draft, [f.key]: e.code };
+                if (conflict) {
+                  nextDraft[conflict.key] = prevCode;
+                }
+                draft = nextDraft;
                 this.keybinds = { ...draft };
                 this.callbacks.onSaveKeybinds?.(draft);
                 this.syncMatchControlsText();
+                if (conflict) {
+                  this.showInfoToast(
+                    `🔁 Đã hoán đổi phím trùng với "${conflict.label}" (${this.formatKeyCode(prevCode)})!`
+                  );
+                }
               }
               cleanupCapture();
               renderKeys();
@@ -5029,7 +5375,7 @@ export class UIManager {
         const note = document.createElement('div');
         note.className = 'ap-keybind-note';
         note.textContent =
-          '👥 Chế độ 2 Người (P2): Mũi Tên di chuyển · Shift Phải chạy · Enter/Numpad0 nhảy · / đấm · . túm · , đá · ; húc · \' né · ] khiên.';
+          '👥 Chế độ 2 Người (P2): Mũi Tên di chuyển · Shift Phải chạy · Enter/Numpad0 nhảy · / đấm · . túm · , đá · ; húc · \' né · ] khiên · \\ ULT.';
 
         const resetBtn = document.createElement('button');
         resetBtn.type = 'button';
@@ -5303,19 +5649,24 @@ export class UIManager {
   private buildMatchControlsHtml(): string {
     const k = this.keybinds;
     const mv = `${this.escapeHtml(this.formatKeyCode(k.moveUp))}${this.escapeHtml(this.formatKeyCode(k.moveLeft))}${this.escapeHtml(this.formatKeyCode(k.moveDown))}${this.escapeHtml(this.formatKeyCode(k.moveRight))}`;
+    const ultKey = this.escapeHtml(this.formatKeyCode(k.ult));
+    const p2Suffix = this.matchLocalCoop
+      ? ` <span class="ap-p2-controls-sep">|</span> <strong>👥 P2:</strong> <span class="ap-kbd">↑↓←→</span> Chạy · <span class="ap-kbd">Enter</span> Nhảy · <span class="ap-kbd">/</span> Đấm · <span class="ap-kbd">.</span> Ôm · <span class="ap-kbd">,</span> Đá · <span class="ap-kbd">;</span> Húc · <span class="ap-kbd">'</span> Né · <span class="ap-kbd">]</span> Đỡ · <span class="ap-kbd">\\</span> ULT`
+      : '';
     if (this.controlPreset === 'brawler') {
-      return `<span class="ap-kbd">${mv}</span> Chạy · <span class="ap-kbd">Shift</span> Tăng tốc · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.jump))}</span> Nhảy · <span class="ap-kbd">Trái/${this.escapeHtml(this.formatKeyCode(k.punch))}</span> Đấm · <span class="ap-kbd">Phải/${this.escapeHtml(this.formatKeyCode(k.dropkick))}</span> Đá/Ném · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.grab))}/E</span> Ôm · <span class="ap-kbd">Giữa/${this.escapeHtml(this.formatKeyCode(k.headbutt))}</span> Húc · <span class="ap-kbd">Shift+L/${this.escapeHtml(this.formatKeyCode(k.dodge))}</span> Lăn né · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.guard))}</span> Đỡ · <span class="ap-kbd">X</span> ULT`;
+      return `<span class="ap-kbd">${mv}</span> Chạy · <span class="ap-kbd">Shift</span> Tăng tốc · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.jump))}</span> Nhảy · <span class="ap-kbd">Trái/${this.escapeHtml(this.formatKeyCode(k.punch))}</span> Đấm · <span class="ap-kbd">Phải/${this.escapeHtml(this.formatKeyCode(k.dropkick))}</span> Đá/Ném · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.grab))}/E</span> Ôm · <span class="ap-kbd">Giữa/${this.escapeHtml(this.formatKeyCode(k.headbutt))}</span> Húc · <span class="ap-kbd">Shift+L/${this.escapeHtml(this.formatKeyCode(k.dodge))}</span> Lăn né · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.guard))}</span> Đỡ · <span class="ap-kbd">${ultKey}</span> ULT${p2Suffix}`;
     }
-    return `<span class="ap-kbd">Trái/${this.escapeHtml(this.formatKeyCode(k.punch))}</span> Đấm · <span class="ap-kbd">Phải/${this.escapeHtml(this.formatKeyCode(k.grab))}</span> Ôm · <span class="ap-kbd">Giữa/${this.escapeHtml(this.formatKeyCode(k.dropkick))}</span> Đá bay · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.jump))}</span> Nhảy · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.headbutt))}</span> Húc · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.dodge))}</span> Né · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.guard))}</span> Đỡ · <span class="ap-kbd">X</span> ULT`;
+    return `<span class="ap-kbd">Trái/${this.escapeHtml(this.formatKeyCode(k.punch))}</span> Đấm · <span class="ap-kbd">Phải/${this.escapeHtml(this.formatKeyCode(k.grab))}</span> Ôm · <span class="ap-kbd">Giữa/${this.escapeHtml(this.formatKeyCode(k.dropkick))}</span> Đá bay · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.jump))}</span> Nhảy · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.headbutt))}</span> Húc · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.dodge))}</span> Né · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.guard))}</span> Đỡ · <span class="ap-kbd">${ultKey}</span> ULT${p2Suffix}`;
   }
 
   private buildFirstHintHtml(): string {
     const k = this.keybinds;
     const mv = `${this.escapeHtml(this.formatKeyCode(k.moveUp))}${this.escapeHtml(this.formatKeyCode(k.moveLeft))}${this.escapeHtml(this.formatKeyCode(k.moveDown))}${this.escapeHtml(this.formatKeyCode(k.moveRight))}`;
+    const ultKey = this.escapeHtml(this.formatKeyCode(k.ult));
     if (this.controlPreset === 'brawler') {
-      return `💡 <span class="ap-kbd">${mv}</span> Chạy · <span class="ap-kbd">Shift</span> Tăng tốc · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.jump))}</span> Nhảy · <span class="ap-kbd">Trái/${this.escapeHtml(this.formatKeyCode(k.punch))}</span> Đấm · <span class="ap-kbd">Phải/${this.escapeHtml(this.formatKeyCode(k.dropkick))}</span> Đá/Ném · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.grab))}/E</span> Ôm · <span class="ap-kbd">X</span> ULT · <span class="ap-kbd">P</span> Chụp ảnh!`;
+      return `💡 <span class="ap-kbd">${mv}</span> Chạy · <span class="ap-kbd">Shift</span> Tăng tốc · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.jump))}</span> Nhảy · <span class="ap-kbd">Trái/${this.escapeHtml(this.formatKeyCode(k.punch))}</span> Đấm · <span class="ap-kbd">Phải/${this.escapeHtml(this.formatKeyCode(k.dropkick))}</span> Đá/Ném · <span class="ap-kbd">${this.escapeHtml(this.formatKeyCode(k.grab))}/E</span> Ôm · <span class="ap-kbd">${ultKey}</span> ULT · <span class="ap-kbd">P</span> Chụp ảnh!`;
     }
-    return `💡 <span class="ap-kbd">${mv}</span> Chạy · <span class="ap-kbd">Trái/${this.escapeHtml(this.formatKeyCode(k.punch))}</span> Đấm · <span class="ap-kbd">Phải/${this.escapeHtml(this.formatKeyCode(k.grab))}</span> Ôm · <span class="ap-kbd">Giữa/${this.escapeHtml(this.formatKeyCode(k.dropkick))}</span> Đá bay · <span class="ap-kbd">X</span> ULT · <span class="ap-kbd">P</span> Chụp ảnh!`;
+    return `💡 <span class="ap-kbd">${mv}</span> Chạy · <span class="ap-kbd">Trái/${this.escapeHtml(this.formatKeyCode(k.punch))}</span> Đấm · <span class="ap-kbd">Phải/${this.escapeHtml(this.formatKeyCode(k.grab))}</span> Ôm · <span class="ap-kbd">Giữa/${this.escapeHtml(this.formatKeyCode(k.dropkick))}</span> Đá bay · <span class="ap-kbd">${ultKey}</span> ULT · <span class="ap-kbd">P</span> Chụp ảnh!`;
   }
 
   private syncMatchControlsText(): void {
@@ -5579,21 +5930,36 @@ export class UIManager {
     // Right Arcade Action Buttons
     const actionsCluster = document.createElement('div');
     actionsCluster.className = 'ap-touch-actions';
+    const resetBtnVisuals: Array<() => void> = [];
 
     const makeActionBtn = (
       action: ActionKey,
       icon: string,
+      shortLabel: string,
       title: string,
       variantClass: string
-    ): HTMLButtonElement => {
+    ): { btn: HTMLButtonElement; iconEl: HTMLSpanElement; labelEl: HTMLSpanElement } => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `ap-touch-btn ${variantClass}`;
-      btn.textContent = icon;
       btn.title = title;
       btn.setAttribute('aria-label', title);
 
+      const iconEl = document.createElement('span');
+      iconEl.className = 'ap-touch-btn-icon';
+      iconEl.textContent = icon;
+      const labelEl = document.createElement('span');
+      labelEl.className = 'ap-touch-btn-lbl';
+      labelEl.textContent = shortLabel;
+      btn.append(iconEl, labelEl);
+
       let heldPointerId: number | null = null;
+      const clearVisual = (): void => {
+        heldPointerId = null;
+        btn.classList.remove('is-pressed');
+      };
+      resetBtnVisuals.push(clearVisual);
+
       btn.addEventListener('pointerdown', (e) => {
         e.preventDefault();
         heldPointerId = e.pointerId;
@@ -5607,27 +5973,44 @@ export class UIManager {
       });
       const release = (e: PointerEvent): void => {
         if (heldPointerId !== e.pointerId) return;
-        heldPointerId = null;
-        btn.classList.remove('is-pressed');
+        clearVisual();
         this.callbacks.onTouchAction?.(action, false);
       };
       btn.addEventListener('pointerup', release);
       btn.addEventListener('pointercancel', release);
-      return btn;
+      return { btn, iconEl, labelEl };
     };
 
-    const punchBtn = makeActionBtn('punch', '🥊', 'Đấm / Tụ lực / Ném cà chua', 'btn-punch');
-    this.touchPunchBtn = punchBtn;
-    const grabBtn = makeActionBtn('grab', '✋', 'Túm / Nhặt / Bám mép', 'btn-grab');
-    const jumpBtn = makeActionBtn('jump', '⬆️', 'Nhảy', 'btn-jump');
-    const kickBtn = makeActionBtn('dropkick', '🦶', 'Đá / Song Phi Cước', 'btn-kick');
-    const headBtn = makeActionBtn('headbutt', '💥', 'Húc đầu', 'btn-head');
-    const dodgeBtn = makeActionBtn('dodge', '⚡', 'Né nhanh', 'btn-dodge');
-    const guardBtn = makeActionBtn('guard', '🛡️', 'Khiên / Phản đòn', 'btn-guard');
-    const ultBtn = makeActionBtn('ult', '💥', 'Tuyệt chiêu (ULT)', 'btn-ult');
-    this.touchUltBtn = ultBtn;
+    const punch = makeActionBtn('punch', '🥊', 'Đấm', 'Đấm / Tụ lực / Ném cà chua', 'btn-punch');
+    this.touchPunchBtn = punch.btn;
+    this.touchPunchIconEl = punch.iconEl;
+    this.touchPunchLabelEl = punch.labelEl;
+    const grab = makeActionBtn('grab', '✋', 'Ôm', 'Túm / Nhặt / Bám mép', 'btn-grab');
+    const jump = makeActionBtn('jump', '⬆️', 'Nhảy', 'Nhảy', 'btn-jump');
+    const kick = makeActionBtn('dropkick', '🦶', 'Đá', 'Đá / Song Phi Cước', 'btn-kick');
+    const head = makeActionBtn('headbutt', '🐮', 'Húc', 'Húc đầu', 'btn-head');
+    const dodge = makeActionBtn('dodge', '💨', 'Né', 'Né nhanh', 'btn-dodge');
+    const guard = makeActionBtn('guard', '🛡️', 'Đỡ', 'Khiên / Phản đòn', 'btn-guard');
+    const ult = makeActionBtn('ult', '⚡', 'ULT', 'Tuyệt chiêu (ULT)', 'btn-ult');
+    this.touchUltBtn = ult.btn;
 
-    actionsCluster.append(dodgeBtn, guardBtn, kickBtn, headBtn, ultBtn, grabBtn, jumpBtn, punchBtn);
+    this.resetTouchVisualState = () => {
+      activeJoyPointer = null;
+      joyKnob.style.transform = 'translate(0px, 0px)';
+      joyBase.classList.remove('is-sprint');
+      for (const fn of resetBtnVisuals) fn();
+    };
+
+    actionsCluster.append(
+      dodge.btn,
+      guard.btn,
+      kick.btn,
+      head.btn,
+      ult.btn,
+      grab.btn,
+      jump.btn,
+      punch.btn
+    );
     overlay.append(joyBase, actionsCluster);
     return overlay;
   }
@@ -5644,8 +6027,11 @@ export class UIManager {
   }
 
   private syncTouchOverlayVisibility(): void {
+    const canShowScreen =
+      this.screenMode === 'match' ||
+      (this.screenMode === 'lobby' && this.lobbyPlazaWalkActive);
     const show =
-      this.screenMode === 'match' &&
+      canShowScreen &&
       this.touchEnabled &&
       !this.renderedMatchEndPhase &&
       !this.soloPaused &&
@@ -5657,6 +6043,7 @@ export class UIManager {
       this.touchOverlayEl.classList.toggle('ap-hidden', !show);
     }
     if (!show) {
+      this.resetTouchVisualState?.();
       this.callbacks.onTouchMove?.(0, 0, false);
       (['jump', 'punch', 'grab', 'dropkick', 'headbutt', 'dodge', 'guard', 'ult'] as ActionKey[]).forEach(
         (act) => {
@@ -5909,6 +6296,11 @@ export class UIManager {
       window.clearTimeout(this.controlHintTimerId);
       this.controlHintTimerId = null;
     }
+    if (this.cinemaOverlayTimerId !== null) {
+      window.clearTimeout(this.cinemaOverlayTimerId);
+      this.cinemaOverlayTimerId = null;
+    }
+    this.matchLocalCoop = false;
     this.menuRoomCodeInput = null;
     this.menuRewardsBtn = null;
     this.menuMuteBtn = null;
@@ -5927,6 +6319,7 @@ export class UIManager {
     this.soloCrownWrapEl = null;
     this.soloMapSelectEl = null;
     this.soloCoopBtn = null;
+    this.soloP2RowEl = null;
     this.soloRulesBtn = null;
     this.lobbyChatFeedEl = null;
     this.plazaHudEl = null;
@@ -5954,6 +6347,11 @@ export class UIManager {
     this.hazardBannerEl = null;
     this.fogVignetteEl = null;
     this.lastFogVignetteState = '';
+    this.cinemaFlashEl = null;
+    this.cinemaSpeedLinesEl = null;
+    this.podiumEmoteBarEl = null;
+    this.podiumCountdownBadgeEl = null;
+    this.lastPodiumCountdown = '';
     this.combatHudEl = null;
     this.comboPillEl = null;
     this.chargeMeterEl = null;
@@ -6020,7 +6418,10 @@ export class UIManager {
     this.controlsToggleBtn = null;
     this.touchOverlayEl = null;
     this.touchPunchBtn = null;
+    this.touchPunchIconEl = null;
+    this.touchPunchLabelEl = null;
     this.touchUltBtn = null;
+    this.resetTouchVisualState = null;
     this.lastUltTouchReady = false;
     this.feedStackEl = null;
     this.roundEndEl = null;

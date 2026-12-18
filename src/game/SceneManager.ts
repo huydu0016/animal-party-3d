@@ -101,9 +101,13 @@ interface FighterInterp {
   lastVortexAt: number;
 }
 
+export type PodiumEmote = 'wave' | 'laugh' | 'flex' | 'taunt' | 'jump';
+export type CinemaCueKind = 'impact' | 'guardBreak' | 'reflect' | 'songPhi' | 'ko' | 'charge';
+
 interface PodiumEntry {
   rig: AnimalRig;
   rank: number;
+  fighterId: string;
 }
 
 function createCinemaShader() {
@@ -340,6 +344,10 @@ export class SceneManager {
   private readonly photoFocus = new THREE.Vector3();
   private cameraZoomPreset: CameraZoomPreset = 'close';
   private matchZoomFactor = 1.0;
+  private onCameraZoomChange: ((preset: CameraZoomPreset) => void) | null = null;
+  private onCinemaCue: ((cue: { kind: CinemaCueKind; intensity: number }) => void) | null = null;
+  private baseModeExposure = 1.06;
+  private baseModeRimIntensity = 1.0;
 
   // Match state
   private readonly matchGroup = new THREE.Group();
@@ -360,6 +368,7 @@ export class SceneManager {
   private readonly scratchActiveWeaponIds = new Set<string>();
   private readonly scratchAlivePoints: THREE.Vector3[] = [];
   private readonly scratchCamCentroid = new THREE.Vector3();
+  private readonly scratchCoopAnchor = new THREE.Vector3();
   private currentShadowSpan = 18;
   private lastCustomMapRef: CustomMapDefinition | null | undefined = undefined;
   private readonly fighterRigs = new Map<string, AnimalRig>();
@@ -375,6 +384,7 @@ export class SceneManager {
   private editorGrid: THREE.GridHelper | null = null;
   private editorYaw = -0.55;
   private editorPitch = 0.62;
+  private editorRadius = 29.5;
   private editorAutoSpinPause = 0;
   private slowMoTimer = 0;
   private readonly slowMoFocus = new THREE.Vector3(0, 0.5, 0);
@@ -424,6 +434,11 @@ export class SceneManager {
   // Podium state
   private readonly podiumGroup = new THREE.Group();
   private podiumEntries: PodiumEntry[] = [];
+  private podiumBossRig: BossRig | null = null;
+  private podiumBossSnap: GameSnapshot['boss'] = null;
+  private podiumEmote: PodiumEmote | null = null;
+  private podiumEmoteTimer = 0;
+  private podiumEmoteTargetId: string | null = null;
 
   private disposed = false;
 
@@ -459,10 +474,12 @@ export class SceneManager {
       this.menuAutoSpinPause = 1.1;
     } else if (this.mode === 'editor') {
       const dx = e.clientX - this.menuLastPointerX;
+      const dy = e.clientY - this.menuLastPointerY;
       this.menuLastPointerX = e.clientX;
       this.menuLastPointerY = e.clientY;
       this.editorYaw += dx * 0.009;
-      this.editorAutoSpinPause = 2.0;
+      this.editorPitch = THREE.MathUtils.clamp(this.editorPitch + dy * 0.007, 0.28, 1.18);
+      this.editorAutoSpinPause = 2.4;
     } else if (this.mode === 'match' && this.photoMode) {
       const dx = e.clientX - this.menuLastPointerX;
       const dy = e.clientY - this.menuLastPointerY;
@@ -491,6 +508,16 @@ export class SceneManager {
   };
 
   private readonly onWheel = (e: WheelEvent): void => {
+    if (this.mode === 'editor' && e.target === this.renderer.domElement) {
+      e.preventDefault();
+      this.editorRadius = THREE.MathUtils.clamp(
+        this.editorRadius + Math.sign(e.deltaY) * 2.2,
+        14.0,
+        46.0
+      );
+      this.editorAutoSpinPause = Math.max(this.editorAutoSpinPause, 1.8);
+      return;
+    }
     if (this.mode === 'match' && this.photoMode) {
       e.preventDefault();
       this.adjustPhotoZoom(Math.sign(e.deltaY) * 1.15);
@@ -501,12 +528,16 @@ export class SceneManager {
       const step = Math.sign(e.deltaY) * 0.06;
       if (step !== 0) {
         this.matchZoomFactor = THREE.MathUtils.clamp(this.matchZoomFactor + step, 0.8, 1.4);
-        this.cameraZoomPreset =
+        const nextPreset: CameraZoomPreset =
           this.matchZoomFactor <= 1.09
             ? 'close'
             : this.matchZoomFactor <= 1.27
             ? 'medium'
             : 'wide';
+        if (nextPreset !== this.cameraZoomPreset) {
+          this.cameraZoomPreset = nextPreset;
+          this.onCameraZoomChange?.(nextPreset);
+        }
       }
     }
   };
@@ -659,6 +690,8 @@ export class SceneManager {
           }
 
           gl_FragColor = vec4(skyCol, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
         }
       `,
     });
@@ -884,6 +917,7 @@ export class SceneManager {
     }
     this.weatherGroup.visible = isHighOrUltra;
     this.applySnowVisibility();
+    this.applyQualityLightingBoost();
     this.arenaRenderer.setLightingQuality(quality);
     if (this.menuLanternLight) {
       this.menuLanternLight.visible = isHighOrUltra;
@@ -906,6 +940,7 @@ export class SceneManager {
     this.clearPodiumState();
     this.clearEditorState();
     this.vfx.clear();
+    this.vfx.setMap('menu');
 
     this.mode = 'menu';
     this.menuDragging = false;
@@ -1245,17 +1280,23 @@ export class SceneManager {
     this.camera.lookAt(this.camCurrentLook);
   }
 
+  private buildCustomMapGeoKey(customMap: CustomMapDefinition | null | undefined): string {
+    if (!customMap) return '';
+    return JSON.stringify({ theme: customMap.theme, pieces: customMap.pieces });
+  }
+
   public setModeEditor(customMap: CustomMapDefinition): void {
     const enteringEditor = this.mode !== 'editor';
     const nextTheme = customMap.theme ?? 'ocean';
     const themeChanged = nextTheme !== this.activeCustomTheme;
-    const nextKey = JSON.stringify(customMap);
+    const nextKey = this.buildCustomMapGeoKey(customMap);
 
     if (enteringEditor) {
       this.clearMenuState();
       this.clearPodiumState();
       this.clearMatchState();
       this.vfx.clear();
+      this.vfx.setMap('editor');
 
       this.mode = 'editor';
       this.currentMap = 'custom';
@@ -1266,6 +1307,7 @@ export class SceneManager {
       this.renderer.domElement.style.cursor = 'grab';
       this.editorYaw = -0.55;
       this.editorPitch = 0.62;
+      this.editorRadius = 29.5;
       this.editorAutoSpinPause = 0;
 
       if (this.graphicsQuality !== 'smooth') {
@@ -1309,6 +1351,7 @@ export class SceneManager {
     this.clearEditorState();
     this.clearPodiumState();
     this.vfx.clear();
+    this.vfx.setMap('podium');
 
     this.mode = 'podium';
     this.menuGroup.visible = false;
@@ -1348,6 +1391,30 @@ export class SceneManager {
     this.podiumFireworkTimer = 0.25;
     this.vfx.setConfettiActive(true, new THREE.Vector3(0, 6.4, 0));
     this.snapPodiumCamera();
+  }
+
+  public triggerPodiumEmote(emote: PodiumEmote, fighterId?: string | null): void {
+    if (this.mode !== 'podium') return;
+    this.podiumEmote = emote;
+    this.podiumEmoteTimer = emote === 'jump' ? 0.95 : 1.45;
+    this.podiumEmoteTargetId = fighterId ?? null;
+    const targetEntry =
+      (fighterId ? this.podiumEntries.find((e) => e.fighterId === fighterId) : undefined) ??
+      this.podiumEntries[0];
+    if (targetEntry) {
+      const p = targetEntry.rig.root.position;
+      this.vfx.spawnFireworkBurst(p.x, p.y + 1.35, p.z + 0.25, emote === 'jump' ? 0x38bdf8 : 0xffd700);
+    }
+  }
+
+  public setOnCameraZoomChange(cb: ((preset: CameraZoomPreset) => void) | null): void {
+    this.onCameraZoomChange = cb;
+  }
+
+  public setOnCinemaCue(
+    cb: ((cue: { kind: CinemaCueKind; intensity: number }) => void) | null
+  ): void {
+    this.onCinemaCue = cb;
   }
 
   public triggerArenaCelebration(colorHex = 0xffd700): void {
@@ -1491,13 +1558,14 @@ export class SceneManager {
     snapshot: GameSnapshot,
     dt: number,
     localPlayerId?: string | null,
-    localInput?: PlayerInput | null
+    localInput?: PlayerInput | null,
+    secondaryPlayerId?: string | null
   ): void {
     if (this.mode !== 'match' || this.photoMode) return;
 
     if (snapshot.map === 'custom' && snapshot.customMap !== this.lastCustomMapRef) {
       this.lastCustomMapRef = snapshot.customMap;
-      const nextKey = JSON.stringify(snapshot.customMap ?? null);
+      const nextKey = this.buildCustomMapGeoKey(snapshot.customMap);
       if (nextKey !== this.activeCustomMapKey) {
         this.activeCustomMapKey = nextKey;
         const theme = snapshot.customMap?.theme ?? 'ocean';
@@ -1604,6 +1672,7 @@ export class SceneManager {
     const alivePoints = this.scratchAlivePoints;
     alivePoints.length = 0;
     let localPos: THREE.Vector3 | null = null;
+    let secondaryPos: THREE.Vector3 | null = null;
     let maxChargeRatio = 0;
 
     this.isReplayMode = Boolean(snapshot.isReplay);
@@ -2224,6 +2293,8 @@ export class SceneManager {
         alivePoints.push(interp.pos);
         if (isLocal) {
           localPos = interp.pos;
+        } else if (secondaryPlayerId && f.id === secondaryPlayerId) {
+          secondaryPos = interp.pos;
         }
       }
     }
@@ -2285,8 +2356,12 @@ export class SceneManager {
     // Sync interactive map props (jump pads, hazard buttons, deck cannons, anchor pillars)
     this.arenaRenderer.syncMapProps(snapshot.mapProps, dt);
 
-    // Sync shrinking battle-royale poison fog ring
-    this.arenaRenderer.syncPoisonFog(snapshot.fogRadius ?? null, { x: 0, z: 0 }, dt);
+    // Sync shrinking battle-royale poison fog ring (match GameSimulation koth center!)
+    this.arenaRenderer.syncPoisonFog(
+      snapshot.fogRadius ?? null,
+      { x: snapshot.koth?.x ?? 0, z: snapshot.koth?.z ?? 0 },
+      dt
+    );
 
     // Sync soccer ball / ice-hockey puck visual (re-creates seamlessly on kind/radius change)
     if (snapshot.ball) {
@@ -2397,9 +2472,11 @@ export class SceneManager {
         sz += pt.z;
       }
       const n = alivePoints.length;
-      const cx = THREE.MathUtils.clamp(sx / n, -12, 12);
-      const cy = THREE.MathUtils.clamp(sy / n, -2, 6);
-      const cz = THREE.MathUtils.clamp(sz / n, -10, 10);
+      const zLimit = this.currentMap === 'gauntlet' ? 26 : 14;
+      const yMax = this.currentMap === 'sky_tower' ? 16 : 12;
+      const cx = THREE.MathUtils.clamp(sx / n, -14, 14);
+      const cy = THREE.MathUtils.clamp(sy / n, -4, yMax);
+      const cz = THREE.MathUtils.clamp(sz / n, -zLimit, zLimit);
       const alpha = 1 - Math.exp(-6 * dt);
       this.shadowCentroid.x += (cx - this.shadowCentroid.x) * alpha;
       this.shadowCentroid.y += (cy - this.shadowCentroid.y) * alpha;
@@ -2409,7 +2486,7 @@ export class SceneManager {
       this.sunLight.target.updateMatrixWorld();
     }
 
-    this.updateMatchCamera(alivePoints, localPos, dt);
+    this.updateMatchCamera(alivePoints, localPos, secondaryPos, dt);
   }
 
   public handleEvents(events: GameEvent[]): void {
@@ -2449,7 +2526,10 @@ export class SceneManager {
         this.chromaticPulse = Math.max(this.chromaticPulse, isFinisher ? 0.85 : 0.52);
         this.fovKick = Math.max(this.fovKick, isFinisher ? 4.2 : 2.6);
         this.dutchRoll = (Math.random() > 0.5 ? 1 : -1) * (isFinisher ? 0.036 : 0.02);
-        if (isFinisher) this.slowMoFocus.set(ev.x, Math.max(0.2, ev.y), ev.z);
+        if (isFinisher) {
+          this.slowMoFocus.set(ev.x, Math.max(0.2, ev.y), ev.z);
+          this.onCinemaCue?.({ kind: 'ko', intensity });
+        }
       } else if (ev.type === 'splash' || ev.type === 'fallout') {
         if (isFinisher) {
           this.shakeIntensity = Math.min(0.72, Math.max(this.shakeIntensity, 0.48));
@@ -2466,12 +2546,14 @@ export class SceneManager {
         this.slowMoFocus.set(ev.x, Math.max(0.3, ev.y), ev.z);
         this.triggerArenaCelebration(0xffd700);
       } else if (ev.type === 'parry') {
-        this.shakeIntensity = Math.min(0.55, Math.max(this.shakeIntensity, 0.36));
+        const isReflect = ev.text === '🛡️ PHẢN ĐẠN!' || ev.text === '🛡️ PHẢN CẦU!';
+        this.shakeIntensity = Math.min(0.55, Math.max(this.shakeIntensity, isReflect ? 0.42 : 0.36));
         this.hitstopTimer = Math.max(this.hitstopTimer, 0.055);
         this.chromaticPulse = Math.max(this.chromaticPulse, 0.85);
         this.fovKick = Math.max(this.fovKick, 3.8);
         this.flareCurrent = Math.max(this.flareCurrent, 0.95);
         this.dutchRoll = (Math.random() > 0.5 ? 1 : -1) * 0.032;
+        this.onCinemaCue?.({ kind: isReflect ? 'reflect' : 'impact', intensity });
       } else if (ev.type === 'clash') {
         this.shakeIntensity = Math.min(0.5, Math.max(this.shakeIntensity, 0.3));
         this.hitstopTimer = Math.max(this.hitstopTimer, 0.045);
@@ -2484,6 +2566,7 @@ export class SceneManager {
         this.fovKick = Math.max(this.fovKick, 4.5);
         this.flareCurrent = Math.max(this.flareCurrent, 0.95);
         this.dutchRoll = (Math.random() > 0.5 ? 1 : -1) * 0.042;
+        this.onCinemaCue?.({ kind: 'charge', intensity });
         if (intensity >= 1.1) {
           const scorchY = this.arenaRenderer.getGroundYAt(ev.x, ev.z, this.latestHazard);
           if (scorchY !== null && Math.abs(ev.y - scorchY) < 2.0) {
@@ -2522,6 +2605,7 @@ export class SceneManager {
           ev.weaponType === 'bat' ||
           ev.weaponType === 'shovel' ||
           ev.weaponType === 'nunchucks';
+        const isGuardBreak = ev.text === '💔 VỠ KHIÊN!';
         const isHaymaker = ev.text === 'MEGA POW!';
         const isSongPhiHit = !ev.weaponType && ev.text === 'SONG PHI CƯỚC!';
         const isRoundhouseHit = !ev.weaponType && ev.text === 'ĐÁ XOAY!';
@@ -2531,20 +2615,25 @@ export class SceneManager {
         const isUppercut =
           !ev.weaponType &&
           !isKickOrHeadbutt &&
+          !isGuardBreak &&
           (ev.moveVariant === 2 || ev.text === 'MÓC HÀM!');
         const isCrossHit =
           !ev.weaponType &&
           !isKickOrHeadbutt &&
+          !isGuardBreak &&
           !isUppercut &&
           (ev.moveVariant === 1 || ev.text === 'CHÁT!');
         const isJabHit =
           !ev.weaponType &&
           !isKickOrHeadbutt &&
+          !isGuardBreak &&
           !isUppercut &&
           !isCrossHit &&
           ev.text !== 'BOING!';
         const boost = isFinisher
           ? 0.48
+          : isGuardBreak
+          ? 0.42
           : isSongPhiHit
           ? 0.38
           : isHeavyWeapon || isHaymaker || isRoundhouseHit || isUppercut
@@ -2554,15 +2643,23 @@ export class SceneManager {
           : 0.12;
         this.shakeIntensity = Math.min(0.75, Math.max(this.shakeIntensity, boost * intensity));
 
-        if (isFinisher) {
+        if (isGuardBreak) {
+          this.hitstopTimer = Math.max(this.hitstopTimer, 0.056);
+          this.chromaticPulse = Math.max(this.chromaticPulse, 0.72);
+          this.fovKick = Math.max(this.fovKick, 3.4);
+          this.dutchRoll = (Math.random() > 0.5 ? 1 : -1) * 0.032;
+          this.onCinemaCue?.({ kind: 'guardBreak', intensity });
+        } else if (isFinisher) {
           this.hitstopTimer = Math.max(this.hitstopTimer, 0.065);
           this.chromaticPulse = Math.max(this.chromaticPulse, 0.65);
           this.fovKick = Math.max(this.fovKick, 3.2);
+          this.onCinemaCue?.({ kind: 'impact', intensity });
         } else if (isSongPhiHit) {
           this.hitstopTimer = Math.max(this.hitstopTimer, 0.06);
           this.chromaticPulse = Math.max(this.chromaticPulse, 0.62);
           this.fovKick = Math.max(this.fovKick, 3.4);
           this.dutchRoll = (Math.random() > 0.5 ? 1 : -1) * 0.03;
+          this.onCinemaCue?.({ kind: 'songPhi', intensity });
         } else if (isHaymaker || isUppercut) {
           this.hitstopTimer = Math.max(this.hitstopTimer, 0.042);
           this.chromaticPulse = Math.max(this.chromaticPulse, 0.52);
@@ -2628,6 +2725,7 @@ export class SceneManager {
           this.chromaticPulse = Math.max(this.chromaticPulse, 0.36);
           this.fovKick = Math.max(this.fovKick, 2.4);
           this.dutchRoll = (Math.random() > 0.5 ? 1 : -1) * 0.02;
+          this.onCinemaCue?.({ kind: 'songPhi', intensity: intensity * 0.8 });
         } else if (kickVariant === 1) {
           this.shakeIntensity = Math.min(0.42, Math.max(this.shakeIntensity, 0.14 * intensity));
           this.fovKick = Math.max(this.fovKick, 1.35);
@@ -2867,6 +2965,8 @@ export class SceneManager {
     }
     this.onAnimalModelReady = null;
     this.onManifestSettled = null;
+    this.onCameraZoomChange = null;
+    this.onCinemaCue = null;
 
     const canvas = this.renderer.domElement;
     canvas.removeEventListener('pointerdown', this.onPointerDown);
@@ -3246,8 +3346,43 @@ export class SceneManager {
       );
     }
 
+    if (this.podiumEmoteTimer > 0) {
+      this.podiumEmoteTimer = Math.max(0, this.podiumEmoteTimer - dt);
+      if (this.podiumEmoteTimer <= 0) {
+        this.podiumEmote = null;
+        this.podiumEmoteTargetId = null;
+      }
+    }
+    const updatePodiumWithEmote = this.animalFactory.updatePodiumPose.bind(this.animalFactory) as (
+      rig: AnimalRig,
+      stepDt: number,
+      time: number,
+      rank: number,
+      emote?: PodiumEmote | null
+    ) => void;
     for (const entry of this.podiumEntries) {
-      this.animalFactory.updatePodiumPose(entry.rig, dt, this.elapsedTime, entry.rank);
+      const activeEmote =
+        this.podiumEmote &&
+        (!this.podiumEmoteTargetId ||
+          entry.fighterId === this.podiumEmoteTargetId ||
+          this.podiumEntries.every((e) => e.fighterId !== this.podiumEmoteTargetId))
+          ? this.podiumEmote
+          : null;
+      updatePodiumWithEmote(entry.rig, dt, this.elapsedTime, entry.rank, activeEmote);
+    }
+    if (this.podiumBossRig && this.podiumBossSnap) {
+      this.animalFactory.updateBossRig(
+        this.podiumBossRig,
+        {
+          ...this.podiumBossSnap,
+          x: 0,
+          y: 1.62,
+          z: -0.25,
+          facing: Math.sin(this.elapsedTime * 0.7) * 0.22,
+          action: Math.sin(this.elapsedTime * 1.4) > 0.4 ? 'roar' : 'idle',
+        },
+        dt
+      );
     }
     if (this.podiumZoomPulse > 0) {
       this.podiumZoomPulse = Math.max(0, this.podiumZoomPulse - dt * 1.4);
@@ -3274,6 +3409,7 @@ export class SceneManager {
   private updateMatchCamera(
     alivePoints: THREE.Vector3[],
     localPos: THREE.Vector3 | null,
+    secondaryPos: THREE.Vector3 | null,
     _dt: number
   ): void {
     if (this.isReplayMode && this.replayFocusPos) {
@@ -3307,23 +3443,41 @@ export class SceneManager {
     }
 
     const isSlowMo = this.slowMoTimer > 0.05;
+    const isDualLocal = Boolean(localPos && secondaryPos);
 
     if (this.currentMap === 'gauntlet') {
       let leadPoint = alivePoints[0];
       for (const p of alivePoints) {
         if (p.z < leadPoint.z) leadPoint = p;
       }
-      const focus = localPos ?? leadPoint;
-      const lookX = focus.x * 0.45;
-      const lookY = Math.max(-0.5, focus.y + 0.45);
-      const lookZ = focus.z - 4.0;
+      const focusX = isDualLocal
+        ? (localPos!.x + secondaryPos!.x) * 0.5
+        : (localPos ?? secondaryPos ?? leadPoint).x;
+      const focusY = isDualLocal
+        ? (localPos!.y + secondaryPos!.y) * 0.5
+        : (localPos ?? secondaryPos ?? leadPoint).y;
+      const focusZ = isDualLocal
+        ? (localPos!.z + secondaryPos!.z) * 0.5
+        : (localPos ?? secondaryPos ?? leadPoint).z;
+      const coopExtra = isDualLocal
+        ? Math.min(
+            9.5,
+            Math.max(
+              Math.abs(localPos!.x - secondaryPos!.x) * 0.55,
+              Math.abs(localPos!.z - secondaryPos!.z) * 0.62
+            )
+          )
+        : 0;
+      const lookX = focusX * 0.45;
+      const lookY = Math.max(-0.5, focusY + 0.45);
+      const lookZ = focusZ - 4.0;
       this.camTargetLook.set(lookX, lookY, lookZ);
       if (isSlowMo) {
         this.camTargetLook.lerp(this.slowMoFocus, 0.35);
       }
-      const camLift = (isSlowMo ? 5.6 : 6.8) * this.matchZoomFactor;
-      const camBack = (isSlowMo ? 8.8 : 10.6) * this.matchZoomFactor;
-      this.camTargetPos.set(this.camTargetLook.x, this.camTargetLook.y + camLift, focus.z + camBack);
+      const camLift = ((isSlowMo ? 5.6 : 6.8) + coopExtra * 0.58) * this.matchZoomFactor;
+      const camBack = ((isSlowMo ? 8.8 : 10.6) + coopExtra * 0.85) * this.matchZoomFactor;
+      this.camTargetPos.set(this.camTargetLook.x, this.camTargetLook.y + camLift, focusZ + camBack);
       return;
     }
 
@@ -3333,21 +3487,29 @@ export class SceneManager {
     }
     centroid.divideScalar(alivePoints.length);
 
+    const anchorPos = isDualLocal
+      ? this.scratchCoopAnchor.set(
+          (localPos!.x + secondaryPos!.x) * 0.5,
+          (localPos!.y + secondaryPos!.y) * 0.5,
+          (localPos!.z + secondaryPos!.z) * 0.5
+        )
+      : localPos ?? secondaryPos;
+
     if (this.currentMap === 'sky_tower') {
-      if (localPos) {
-        centroid.lerp(localPos, 0.62);
+      if (anchorPos) {
+        centroid.lerp(anchorPos, 0.62);
       }
       centroid.x *= 0.8;
       centroid.z *= 0.8;
     } else if (this.currentMap === 'plaza') {
-      if (localPos) {
-        centroid.lerp(localPos, 0.68);
+      if (anchorPos) {
+        centroid.lerp(anchorPos, 0.68);
       }
       centroid.x *= 0.82;
       centroid.z *= 0.82;
     } else {
-      if (localPos) {
-        centroid.lerp(localPos, 0.56);
+      if (anchorPos) {
+        centroid.lerp(anchorPos, isDualLocal ? 0.64 : 0.56);
       }
       centroid.x *= 0.78;
       centroid.y = centroid.y * 0.78 + 0.11;
@@ -3356,8 +3518,10 @@ export class SceneManager {
 
     let maxSpan = 2.8;
     for (const p of alivePoints) {
-      const dx = Math.min(8.5, Math.abs(p.x - centroid.x));
-      const dz = Math.min(8.5, Math.abs(p.z - centroid.z));
+      const isHumanPair = isDualLocal && (p === localPos || p === secondaryPos);
+      const capXZ = isHumanPair ? 14.0 : 8.5;
+      const dx = Math.min(capXZ, Math.abs(p.x - centroid.x));
+      const dz = Math.min(capXZ, Math.abs(p.z - centroid.z));
       const dy = Math.min(6.5, Math.abs(p.y - centroid.y));
       maxSpan = Math.max(maxSpan, dx * 1.15, dz * 1.35, dy * 1.2);
     }
@@ -3367,12 +3531,13 @@ export class SceneManager {
     }
 
     const manyPlayers = alivePoints.length >= 7;
+    const maxDistCap = isDualLocal ? 24.5 : manyPlayers ? 21.5 : 19.2;
     const baseDist =
       this.currentMap === 'plaza'
-        ? THREE.MathUtils.clamp(9.0 + maxSpan * 0.65, 10.5, manyPlayers ? 17.5 : 15.8)
+        ? THREE.MathUtils.clamp(9.0 + maxSpan * 0.65, 10.5, isDualLocal ? 21.5 : manyPlayers ? 17.5 : 15.8)
         : this.currentMap === 'sky_tower'
-        ? THREE.MathUtils.clamp(11.0 + maxSpan * 0.78, 12.6, manyPlayers ? 22.0 : 19.8)
-        : THREE.MathUtils.clamp(9.4 + maxSpan * 0.78, 10.8, manyPlayers ? 21.5 : 19.2);
+        ? THREE.MathUtils.clamp(11.0 + maxSpan * 0.78, 12.6, isDualLocal ? 25.0 : manyPlayers ? 22.0 : 19.8)
+        : THREE.MathUtils.clamp(9.4 + maxSpan * 0.78, 10.8, maxDistCap);
     const zoomedDist = baseDist * this.matchZoomFactor;
     const dist = isSlowMo ? Math.max(8.8, zoomedDist * 0.78) : zoomedDist;
     this.camTargetLook.set(
@@ -4163,11 +4328,40 @@ export class SceneManager {
       }
     }
 
+    const isTeamMode =
+      snapshot.gameMode === 'teams' ||
+      snapshot.gameMode === 'soccer' ||
+      snapshot.gameMode === 'candy_heist' ||
+      snapshot.gameMode === 'hockey';
+    const winningTeam =
+      isTeamMode && snapshot.teamScores
+        ? snapshot.teamScores.red > snapshot.teamScores.blue
+          ? 'red'
+          : snapshot.teamScores.blue > snapshot.teamScores.red
+            ? 'blue'
+            : snapshot.winnerId === 'team_red'
+              ? 'red'
+              : snapshot.winnerId === 'team_blue'
+                ? 'blue'
+                : snapshot.fighters.find((f) => f.id === snapshot.winnerId)?.team ?? null
+        : null;
+    const bossWon =
+      snapshot.gameMode === 'boss_raid' &&
+      Boolean(snapshot.boss) &&
+      (snapshot.winnerId === 'boss' ||
+        (snapshot.boss!.hp > 0 && snapshot.boss!.action !== 'defeated'));
+
     const ranked: FighterSnapshot[] = [...snapshot.fighters].sort((a, b) => {
+      if (winningTeam) {
+        const aWin = a.team === winningTeam ? 1 : 0;
+        const bWin = b.team === winningTeam ? 1 : 0;
+        if (bWin !== aWin) return bWin - aWin;
+      }
       if (b.score !== a.score) return b.score - a.score;
       if (a.id === snapshot.winnerId) return -1;
       if (b.id === snapshot.winnerId) return 1;
-      return Number(b.alive) - Number(a.alive);
+      if (a.alive !== b.alive) return a.alive ? -1 : 1;
+      return b.hp - a.hp;
     });
 
     const concreteBaseMat = makePbrMaterial('reinforcedConcrete', {
@@ -4277,6 +4471,16 @@ export class SceneManager {
       plaqueFace.position.set(step.x, plaqueY, 0.8);
       this.podiumGroup.add(plaqueFace);
 
+      if (bossWon && i === 0 && snapshot.boss) {
+        const bRig = this.animalFactory.createBossRig(snapshot.boss.id);
+        bRig.root.scale.setScalar(0.85);
+        bRig.root.position.set(0, step.h + 0.07, -0.25);
+        this.podiumGroup.add(bRig.root);
+        this.podiumBossRig = bRig;
+        this.podiumBossSnap = snapshot.boss;
+        continue;
+      }
+
       const rig = this.animalFactory.createRig(
         `podium-${fighter.id}`,
         normalizeAnimalId(fighter.animal),
@@ -4289,9 +4493,9 @@ export class SceneManager {
       );
       this.animalFactory.setRigSkin(rig, fighter.skin ?? 'classic');
       rig.root.position.set(step.x, step.h + 0.62, 0);
-      rig.crownMesh.visible = i === 0 && rig.loadout.head !== 'crown';
+      rig.crownMesh.visible = !bossWon && i === 0 && rig.loadout.head !== 'crown';
       this.podiumGroup.add(rig.root);
-      this.podiumEntries.push({ rig, rank: i });
+      this.podiumEntries.push({ rig, rank: bossWon ? 2 : i, fighterId: fighter.id });
     }
   }
 
@@ -4351,8 +4555,8 @@ export class SceneManager {
 
   private updateEditorCameraTransform(): void {
     const yaw = this.editorYaw;
-    const pitch = THREE.MathUtils.clamp(this.editorPitch, 0.28, 1.15);
-    const radius = 29.5;
+    const pitch = THREE.MathUtils.clamp(this.editorPitch, 0.28, 1.18);
+    const radius = THREE.MathUtils.clamp(this.editorRadius, 14.0, 46.0);
     const horiz = Math.cos(pitch) * radius;
     const camY = 0.8 + Math.sin(pitch) * radius;
     const sinY = Math.sin(yaw);
@@ -4785,8 +4989,23 @@ export class SceneManager {
       this.sunLight.shadow.camera.right = shadowSpan;
       this.sunLight.shadow.camera.top = shadowSpan;
       this.sunLight.shadow.camera.bottom = -shadowSpan;
-      this.sunLight.shadow.camera.far = map === 'gauntlet' ? 88 : 78;
+      this.sunLight.shadow.camera.far = map === 'gauntlet' ? 96 : map === 'sky_tower' ? 90 : 78;
       this.sunLight.shadow.camera.updateProjectionMatrix();
+    }
+    this.baseModeExposure = this.renderer.toneMappingExposure;
+    this.baseModeRimIntensity = this.rimLight.intensity;
+    this.applyQualityLightingBoost();
+  }
+
+  private applyQualityLightingBoost(): void {
+    // On 'high' (where EffectComposer + cinemaPass are bypassed for locked 60 FPS),
+    // add subtle exposure warmth & crisp rim separation so plush coats & arenas pop like Ultra.
+    if (this.graphicsQuality === 'high') {
+      this.renderer.toneMappingExposure = this.baseModeExposure + 0.045;
+      this.rimLight.intensity = this.baseModeRimIntensity * 1.12;
+    } else {
+      this.renderer.toneMappingExposure = this.baseModeExposure;
+      this.rimLight.intensity = this.baseModeRimIntensity;
     }
   }
 
@@ -5261,6 +5480,15 @@ export class SceneManager {
       this.animalFactory.disposeRig(entry.rig);
     }
     this.podiumEntries = [];
+    if (this.podiumBossRig) {
+      this.podiumGroup.remove(this.podiumBossRig.root);
+      this.animalFactory.disposeBossRig(this.podiumBossRig);
+      this.podiumBossRig = null;
+    }
+    this.podiumBossSnap = null;
+    this.podiumEmote = null;
+    this.podiumEmoteTimer = 0;
+    this.podiumEmoteTargetId = null;
     this.podiumSpotlights = [];
     if (this.podiumBokeh) {
       this.podiumGroup.remove(this.podiumBokeh);

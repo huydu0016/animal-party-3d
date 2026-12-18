@@ -99,7 +99,7 @@ import {
   type ProgressionState,
 } from '../utils/progression';
 import { InputManager, type ActionKey } from './InputManager';
-import { SceneManager } from './SceneManager';
+import { SceneManager, type PodiumEmote } from './SceneManager';
 
 const PROFILE_STORAGE_KEY = 'ap_profile_v1';
 
@@ -160,6 +160,8 @@ export class GameController {
   private soloCustomMap: CustomMapDefinition | null = null;
   private botDifficulty: BotDifficulty = 'medium';
   private localCoop = false;
+  private activeMatchLocalCoop = false;
+  private selectedP2Animal: AnimalId = this.loadP2AnimalPref();
   private customRules: CustomMatchRules = { ...DEFAULT_CUSTOM_RULES };
   private cameraZoomPreset: CameraZoomPreset = 'close';
   private lobbyPlazaWalkActive = false;
@@ -283,10 +285,31 @@ export class GameController {
     }
 
     if (
+      this.screen === 'match' &&
+      this.latestSnapshot?.phase === 'match_end' &&
+      !this.replayActive &&
+      !this.ui.isModalOpen()
+    ) {
+      const podiumKeyMap: Record<string, PodiumEmote | undefined> = {
+        Digit1: 'wave',
+        Digit2: 'laugh',
+        Digit3: 'flex',
+        Digit4: 'taunt',
+        Space: 'jump',
+      };
+      const podiumEmote = podiumKeyMap[e.code];
+      if (podiumEmote) {
+        e.preventDefault();
+        this.handlePodiumEmote(podiumEmote);
+        return;
+      }
+    }
+
+    if (
       e.code === 'Escape' &&
       this.screen === 'match' &&
       this.localClient &&
-      this.latestSnapshot?.phase === 'playing'
+      (this.latestSnapshot?.phase === 'playing' || this.localClient.isPaused())
     ) {
       e.preventDefault();
       this.toggleSoloPause();
@@ -405,6 +428,7 @@ export class GameController {
 
     this.ui = new UIManager(uiHost, {
       onSelectAnimal: (animal) => this.handleSelectMenuAnimal(animal),
+      onSelectP2Animal: (animal) => this.handleSelectP2Animal(animal),
       onSelectAccessory: (accessory) => this.handleSelectMenuAccessory(accessory),
       onSelectLoadout: (loadout) => this.handleSelectMenuLoadout(loadout),
       onSelectSkin: (skin) => this.handleSelectMenuSkin(skin),
@@ -445,6 +469,7 @@ export class GameController {
       onToggleFullscreen: () => this.toggleFullscreen(),
       onCycleCameraZoom: () => this.handleCycleCameraZoom(),
       onEmote: (emote) => this.triggerEmote(emote),
+      onPodiumEmote: (emote) => this.handlePodiumEmote(emote),
       onSelectSpectatorItem: (item) => this.handleSelectSpectatorItem(item),
       onVoteMap: (map) => this.handleVoteMap(map),
       onLaunchVotedMap: (map) => this.launchNextMapMatch(map),
@@ -489,12 +514,20 @@ export class GameController {
     this.scene.setOnMenuPreviewEnd(() => {
       this.ui.syncMenuPreviewMove('idle');
     });
+    this.scene.setOnCameraZoomChange((preset) => {
+      this.cameraZoomPreset = preset;
+      this.ui.syncCameraZoomPreset(preset);
+    });
+    this.scene.setOnCinemaCue((cue) => {
+      this.ui.triggerCinemaOverlayCue(cue.kind, cue.intensity, this.graphicsQuality);
+    });
     this.scene.setModeMenu(this.selectedAnimal, this.selectedAccessory);
     this.scene.setMenuLoadout(this.selectedLoadout);
     this.setMenuSkinIfAvailable(this.selectedSkin);
     this.ui.showMenu({
       name: this.playerName,
       animal: this.selectedAnimal,
+      p2Animal: this.selectedP2Animal,
       accessory: this.selectedAccessory,
       loadout: this.selectedLoadout,
       skin: this.selectedSkin,
@@ -615,15 +648,18 @@ export class GameController {
           modalOpen ? null : playerInput
         );
       }
+    } else if (this.screen === 'match' && photoFrozen && this.transportMode === 'p2p-host' && this.p2pHostSim) {
+      if (this.localPlayerId) {
+        this.p2pHostSim.setInput(this.localPlayerId, { ...NEUTRAL_INPUT });
+      }
+      this.stepP2PHost(dt, now);
     } else if (this.screen === 'match' && !isPaused) {
+      const useLocalCoop = Boolean(this.localClient && this.activeMatchLocalCoop);
       const playerInput = modalOpen ? { ...NEUTRAL_INPUT } : this.input.getInput();
-      const p2Input = modalOpen ? { ...NEUTRAL_INPUT } : this.localCoop ? this.input.getP2Input() : null;
+      const p2Input = modalOpen ? { ...NEUTRAL_INPUT } : useLocalCoop ? this.input.getP2Input() : null;
       if (this.transportMode === 'p2p-host' && this.p2pHostSim) {
         if (this.localPlayerId) {
           this.p2pHostSim.setInput(this.localPlayerId, playerInput);
-        }
-        if (this.localCoop && p2Input) {
-          this.p2pHostSim.setInput('local-2', p2Input);
         }
         this.stepP2PHost(dt, now);
       } else {
@@ -631,7 +667,7 @@ export class GameController {
           this.session.sendInput(playerInput);
         }
         if (this.localClient) {
-          if (this.localCoop && p2Input) {
+          if (useLocalCoop && p2Input) {
             this.localClient.sendP2Input(p2Input);
           }
           this.localClient.tick(dt);
@@ -645,7 +681,13 @@ export class GameController {
           !modalOpen && (this.transportMode === 'p2p-guest' || this.transportMode === 'server')
             ? playerInput
             : null;
-        this.scene.updateMatch(this.latestSnapshot, dt, this.localPlayerId, predInput);
+        this.scene.updateMatch(
+          this.latestSnapshot,
+          dt,
+          this.localPlayerId,
+          predInput,
+          useLocalCoop ? 'local-2' : null
+        );
       }
     }
 
@@ -688,6 +730,7 @@ export class GameController {
   private handleSelectMenuAnimal(animal: AnimalId): void {
     const safeAnimal = normalizeAnimalId(animal);
     this.sound.unlock();
+    this.sound.stopMenuPreviewAudio();
     this.sound.playUiClick();
     this.sound.playAnimalVoice(safeAnimal);
     this.selectedAnimal = safeAnimal;
@@ -700,6 +743,34 @@ export class GameController {
       !this.scene.hasAnimalModel(safeAnimal) && !this.scene.isManifestSettled()
     );
     this.ui.setCustomModelActive(safeAnimal, this.scene.hasUserAnimalGlbOverride(safeAnimal));
+  }
+
+  private handleSelectP2Animal(animal: AnimalId): void {
+    const safeAnimal = normalizeAnimalId(animal, 'otter');
+    this.sound.unlock();
+    this.sound.playUiClick();
+    this.sound.playAnimalVoice(safeAnimal);
+    this.selectedP2Animal = safeAnimal;
+    try {
+      window.localStorage?.setItem('fb_p2_animal', safeAnimal);
+    } catch {
+      // ignore storage failure
+    }
+  }
+
+  private handlePodiumEmote(emote: PodiumEmote): void {
+    if (this.screen !== 'match' || this.latestSnapshot?.phase !== 'match_end') return;
+    this.sound.unlock();
+    this.sound.playUiClick();
+    const localFighter = this.localPlayerId
+      ? this.latestSnapshot.fighters.find((f) => f.id === this.localPlayerId)
+      : undefined;
+    if (emote === 'jump') {
+      this.sound.playFirework();
+    } else if (localFighter) {
+      this.sound.playAnimalVoice(normalizeAnimalId(localFighter.animal));
+    }
+    this.scene.triggerPodiumEmote(emote, this.localPlayerId);
   }
 
   private handlePreviewMenuMove(move: MenuPreviewMove): void {
@@ -871,6 +942,7 @@ export class GameController {
   private startSoloMatch(opts: {
     name: string;
     animal: AnimalId;
+    p2Animal?: AnimalId;
     accessory: AccessoryId;
     loadout?: AccessoryLoadout;
     skin?: SkinId;
@@ -885,11 +957,20 @@ export class GameController {
     customMap?: CustomMapDefinition | null;
   }): void {
     this.sound.unlock();
+    this.sound.stopMenuPreviewAudio();
     this.sound.playUiClick();
     this.cleanupSession();
 
     this.playerName = opts.name;
     this.selectedAnimal = normalizeAnimalId(opts.animal);
+    if (opts.p2Animal) {
+      this.selectedP2Animal = normalizeAnimalId(opts.p2Animal, 'otter');
+      try {
+        window.localStorage?.setItem('fb_p2_animal', this.selectedP2Animal);
+      } catch {
+        // ignore storage failure
+      }
+    }
     this.selectedLoadout = sanitizeUnlockedLoadout(
       normalizeLoadout(opts.loadout, opts.accessory),
       this.profileWins,
@@ -912,7 +993,9 @@ export class GameController {
     }
     const normalizedDiff = normalizeBotDifficulty(opts.botDifficulty);
     this.botDifficulty = normalizedDiff;
-    this.localCoop = Boolean(opts.localCoop);
+    const effectiveLocalCoop = opts.soloMode === 'dojo' ? false : Boolean(opts.localCoop);
+    this.localCoop = effectiveLocalCoop;
+    this.activeMatchLocalCoop = effectiveLocalCoop;
     if (opts.customRules) {
       this.customRules = { ...opts.customRules };
     }
@@ -928,7 +1011,7 @@ export class GameController {
       resolvedMap === 'custom'
         ? (opts.customMap ?? this.soloCustomMap ?? STARTER_CUSTOM_MAPS[0])
         : null;
-    const localId = this.localCoop ? 'local-1' : 'local-player';
+    const localId = effectiveLocalCoop ? 'local-1' : 'local-player';
     const clampedBots = Math.min(PHYSICS.MAX_FIGHTERS - 1, Math.max(0, opts.botCount));
     const roster = this.buildSoloRoster(
       opts.name,
@@ -937,7 +1020,8 @@ export class GameController {
       this.selectedSkin,
       opts.soloMode,
       clampedBots,
-      this.localCoop
+      effectiveLocalCoop,
+      this.selectedP2Animal
     );
     const targetScore =
       gameMode === 'dojo' || gameMode === 'plaza'
@@ -954,7 +1038,7 @@ export class GameController {
         soloMode: opts.soloMode,
         gameMode,
         customRules: { ...this.customRules },
-        localCoop: this.localCoop,
+        localCoop: effectiveLocalCoop,
         bossId: gameMode === 'boss_raid' ? this.soloBossId : undefined,
         customMap: activeCustomMap,
       },
@@ -976,7 +1060,7 @@ export class GameController {
     this.screen = 'match';
     this.transportMode = 'solo';
     this.currentPingMs = null;
-    this.input.setLocalCoop(this.localCoop);
+    this.input.setLocalCoop(effectiveLocalCoop);
     this.input.setInMatch(true);
     this.input.setSpectatorMode(false);
     this.ui.showMatch({
@@ -986,6 +1070,7 @@ export class GameController {
       quality: this.graphicsQuality,
       snowfallEnabled: this.snowfallEnabled,
       isMultiplayer: false,
+      localCoop: effectiveLocalCoop,
       botDifficulty: this.botDifficulty,
       cameraZoomPreset: this.cameraZoomPreset,
     });
@@ -1002,7 +1087,8 @@ export class GameController {
     playerSkin: SkinId,
     soloMode: SoloMode,
     botCount: number,
-    localCoop: boolean
+    localCoop: boolean,
+    p2AnimalPref?: AnimalId
   ): RosterEntry[] {
     const isTeamMode =
       soloMode === 'teams' ||
@@ -1011,7 +1097,13 @@ export class GameController {
       soloMode === 'hockey';
     const isCoopRaid = soloMode === 'boss_raid';
     const safePlayerAnimal = normalizeAnimalId(playerAnimal);
-    const otherAnimals = this.shuffled(ANIMAL_IDS.filter((id) => id !== safePlayerAnimal));
+    const safeP2Animal = normalizeAnimalId(
+      p2AnimalPref ?? this.selectedP2Animal,
+      ANIMAL_IDS.find((id) => id !== safePlayerAnimal) ?? DEFAULT_ANIMAL_ID
+    );
+    const otherAnimals = this.shuffled(
+      ANIMAL_IDS.filter((id) => id !== safePlayerAnimal && (!localCoop || id !== safeP2Animal))
+    );
     const localId = localCoop ? 'local-1' : 'local-player';
     const roster: RosterEntry[] = [
       {
@@ -1030,14 +1122,10 @@ export class GameController {
     ];
 
     if (localCoop) {
-      const p2Animal =
-        otherAnimals.shift() ??
-        ANIMAL_IDS.find((id) => id !== safePlayerAnimal) ??
-        DEFAULT_ANIMAL_ID;
       roster.push({
         id: 'local-2',
         name: 'Người Chơi 2',
-        animal: p2Animal,
+        animal: safeP2Animal,
         isBot: false,
         color: PLAYER_COLORS[1],
         skin: 'classic',
@@ -1125,6 +1213,7 @@ export class GameController {
     skin?: SkinId;
   }): void {
     this.sound.unlock();
+    this.sound.stopMenuPreviewAudio();
     this.sound.playUiClick();
     this.playerName = opts.name;
     this.selectedAnimal = normalizeAnimalId(opts.animal);
@@ -1164,6 +1253,7 @@ export class GameController {
     skin?: SkinId;
   }): void {
     this.sound.unlock();
+    this.sound.stopMenuPreviewAudio();
     this.sound.playUiClick();
     this.playerName = opts.name;
     this.selectedAnimal = normalizeAnimalId(opts.animal);
@@ -1280,6 +1370,30 @@ export class GameController {
       onPeerPlayAgain: () => {
         if (this.transportMode === 'p2p-host') {
           this.resetP2PHostMatch();
+        }
+      },
+      onPeerVoteMap: (peerId, map) => {
+        if (this.transportMode === 'p2p-host' && this.p2pHostSim) {
+          const simWithVote = this.p2pHostSim as GameSimulation & {
+            castMapVote?: (playerId: string, chosen: MapId) => void;
+          };
+          simWithVote.castMapVote?.(peerId, map);
+        }
+      },
+      onPeerDojoSpawn: (peerId, weapon) => {
+        if (this.transportMode === 'p2p-host' && this.p2pHostSim) {
+          const simWithDojo = this.p2pHostSim as GameSimulation & {
+            spawnDojoWeapon?: (w: WeaponType, nearId?: string) => void;
+          };
+          simWithDojo.spawnDojoWeapon?.(weapon, peerId);
+        }
+      },
+      onPeerPlazaInteract: (peerId) => {
+        if (this.transportMode === 'p2p-host' && this.p2pHostSim) {
+          const simWithPlaza = this.p2pHostSim as GameSimulation & {
+            triggerPlazaInteract?: (playerId: string) => boolean | void;
+          };
+          simWithPlaza.triggerPlazaInteract?.(peerId);
         }
       },
       onHostBye: () => {
@@ -1603,8 +1717,22 @@ export class GameController {
 
     const aliveCount = snapshot.fighters.filter((f) => f.alive).length;
     for (const ev of snapshot.events) {
-      const isLocalEvent =
+      const isP1Event =
         !this.localPlayerId || ev.actorId === this.localPlayerId || ev.targetId === this.localPlayerId;
+      const isP2Event = Boolean(
+        this.activeMatchLocalCoop && (ev.actorId === 'local-2' || ev.targetId === 'local-2')
+      );
+      const isLocalEvent = isP1Event || isP2Event;
+      const rumbleLocal = (low: number, high: number, ms: number): void => {
+        if (isP1Event) this.input.rumbleGamepad(low, high, ms, 0);
+        if (isP2Event) this.input.rumbleGamepad(low, high, ms, 1);
+      };
+      const rumbleAllLocal = (low: number, high: number, ms: number): void => {
+        this.input.rumbleGamepad(low, high, ms, 0);
+        if (this.activeMatchLocalCoop) {
+          this.input.rumbleGamepad(low, high, ms, 1);
+        }
+      };
       switch (ev.type) {
         case 'matchEnd':
           this.sound.playTrailerBoom();
@@ -1618,47 +1746,52 @@ export class GameController {
         case 'bossDefeat':
           this.sound.playFirework();
           this.sound.playCrowdCheer(1.3);
-          this.input.rumbleGamepad(0.85, 0.75, 220, 0);
+          rumbleAllLocal(0.85, 0.75, 220);
           this.triggerSceneCelebration(0xffd426);
           break;
         case 'raceFinish':
           this.sound.playFirework();
           this.sound.playCrowdCheer(1.15);
           if (isLocalEvent) {
-            this.input.rumbleGamepad(0.65, 0.85, 170, 0);
+            rumbleLocal(0.65, 0.85, 170);
           }
           this.triggerSceneCelebration(this.resolveEventColor(snapshot, ev.actorId, 0x38bdf8));
           break;
         case 'goal':
           this.sound.playFirework();
           this.sound.playCrowdCheer(1.25);
-          this.input.rumbleGamepad(0.65, 0.8, 170, 0);
+          rumbleAllLocal(0.65, 0.8, 170);
           this.triggerSceneCelebration(this.resolveEventColor(snapshot, ev.actorId, 0x38bdf8));
           break;
         case 'candyScore':
           this.sound.playFirework();
           this.sound.playCrowdCheer(1.1);
           if (isLocalEvent) {
-            this.input.rumbleGamepad(0.5, 0.75, 140, 0);
+            rumbleLocal(0.5, 0.75, 140);
           }
           this.triggerSceneCelebration(this.resolveEventColor(snapshot, ev.actorId, 0xf472b6));
           break;
         case 'explosion':
           this.sound.playTrailerBoom();
-          this.input.rumbleGamepad(0.8, 0.55, 180, 0);
+          rumbleAllLocal(0.8, 0.55, 180);
           break;
         case 'hit':
-          if (isLocalEvent) {
+          if (ev.text === '💔 VỠ KHIÊN!') {
+            if (isLocalEvent) {
+              rumbleLocal(0.82, 0.9, 175);
+              this.sound.playCrowdCheer(0.95);
+            }
+          } else if (isLocalEvent) {
             if (!ev.weaponType && ev.text === 'SONG PHI CƯỚC!') {
-              this.input.rumbleGamepad(0.76, 0.88, 150, 0);
+              rumbleLocal(0.76, 0.88, 150);
               this.sound.playCrowdCheer(0.88);
             } else if (
               !ev.weaponType &&
               (ev.text === 'ĐÁ XOAY!' || ev.text === 'MÓC HÀM!' || ev.moveVariant === 2)
             ) {
-              this.input.rumbleGamepad(0.56, 0.74, 115, 0);
+              rumbleLocal(0.56, 0.74, 115);
             } else {
-              this.input.rumbleGamepad(0.32, 0.52, 85, 0);
+              rumbleLocal(0.32, 0.52, 85);
             }
           }
           break;
@@ -1672,17 +1805,17 @@ export class GameController {
                 ? 1
                 : 0);
             if (kickVariant === 2) {
-              this.input.rumbleGamepad(0.52, 0.72, 120, 0);
+              rumbleLocal(0.52, 0.72, 120);
             } else if (kickVariant === 1) {
-              this.input.rumbleGamepad(0.34, 0.48, 85, 0);
+              rumbleLocal(0.34, 0.48, 85);
             } else {
-              this.input.rumbleGamepad(0.22, 0.34, 60, 0);
+              rumbleLocal(0.22, 0.34, 60);
             }
           }
           break;
         case 'chargeHit':
           if (isLocalEvent) {
-            this.input.rumbleGamepad(0.85, 0.65, 160, 0);
+            rumbleLocal(0.85, 0.65, 160);
             this.sound.playCrowdCheer(0.9);
           }
           break;
@@ -1691,34 +1824,38 @@ export class GameController {
             this.sound.playTrailerBoom();
           }
           if (isLocalEvent) {
-            this.input.rumbleGamepad(0.95, 0.75, 220, 0);
+            rumbleLocal(0.95, 0.75, 220);
             this.sound.playCrowdCheer(1.05);
           }
           break;
         case 'shock':
           this.sound.playLightningCrack();
           if (isLocalEvent) {
-            this.input.rumbleGamepad(0.55, 0.75, 130, 0);
+            rumbleLocal(0.55, 0.75, 130);
           }
           break;
         case 'parry':
           this.sound.playLightningCrack();
           if (isLocalEvent) {
-            this.input.rumbleGamepad(0.7, 0.9, 140, 0);
-            this.sound.playCrowdCheer(1.0);
+            const isReflect = ev.text === '🛡️ PHẢN ĐẠN!';
+            rumbleLocal(isReflect ? 0.76 : 0.7, isReflect ? 0.95 : 0.9, isReflect ? 160 : 140);
+            this.sound.playCrowdCheer(isReflect ? 1.1 : 1.0);
           }
           break;
         case 'clash':
           this.sound.playLightningCrack();
-          this.input.rumbleGamepad(0.6, 0.8, 120, 0);
+          rumbleAllLocal(0.6, 0.8, 120);
           break;
         case 'sleighDrop':
           this.sound.playCrowdCheer(0.9);
-          this.input.rumbleGamepad(0.35, 0.55, 110, 0);
+          rumbleAllLocal(0.35, 0.55, 110);
           break;
         case 'ultimate':
           if (ev.actorId === this.localPlayerId) {
             this.input.rumbleGamepad(0.9, 0.8, 220, 0);
+            this.sound.playCrowdCheer(1.0);
+          } else if (this.activeMatchLocalCoop && ev.actorId === 'local-2') {
+            this.input.rumbleGamepad(0.9, 0.8, 220, 1);
             this.sound.playCrowdCheer(1.0);
           }
           break;
@@ -1911,7 +2048,11 @@ export class GameController {
       capturePolaroidDataUrl?: (winnerName: string, subtitle: string) => string | null;
     };
     if (!sceneWithPolaroid.capturePolaroidDataUrl) return;
-    const winnerLabel = snapshot.winnerName || 'Nhà Vô Địch';
+    const winnerLabel =
+      snapshot.winnerName ||
+      (snapshot.gameMode === 'boss_raid' && snapshot.boss && snapshot.boss.hp > 0
+        ? snapshot.boss.name
+        : 'Nhà Vô Địch');
     const subtitle = `Hiệp ${snapshot.round} · ${MAPS[snapshot.map].name}`;
     const dataUrl = sceneWithPolaroid.capturePolaroidDataUrl(winnerLabel, subtitle);
     if (dataUrl) {
@@ -2137,8 +2278,23 @@ export class GameController {
           tone: 'info',
         };
       }
+      case 'hit': {
+        if (ev.text === '💔 VỠ KHIÊN!' && actor) {
+          return {
+            text: `💔 ${actor.name} phá vỡ khiên${target ? ` của ${target.name}` : ''}!`,
+            tone: 'ko',
+          };
+        }
+        return null;
+      }
       case 'parry': {
         if (!actor) return null;
+        if (ev.text === '🛡️ PHẢN ĐẠN!') {
+          return {
+            text: `🛡️ ${actor.name} phản đòn bật ngược đạn cực đỉnh!`,
+            tone: 'power',
+          };
+        }
         return {
           text: `🛡️ ${actor.name} phản đòn cực gắt!`,
           tone: 'power',
@@ -2368,6 +2524,7 @@ export class GameController {
     this.matchOutcomeRecorded = false;
     this.matchLocalKos = 0;
     this.polaroidDataUrl = null;
+    this.lastCinemaRoundKey = null;
     this.resetReplayState();
     this.clearMapVoteTimer();
     this.mapVoteWinnerHandled = null;
@@ -2384,6 +2541,7 @@ export class GameController {
     this.matchOutcomeRecorded = false;
     this.matchLocalKos = 0;
     this.polaroidDataUrl = null;
+    this.lastCinemaRoundKey = null;
     this.resetReplayState();
     this.clearMapVoteTimer();
     this.mapVoteWinnerHandled = null;
@@ -2594,6 +2752,7 @@ export class GameController {
     this.ui.showMenu({
       name: this.playerName,
       animal: this.selectedAnimal,
+      p2Animal: this.selectedP2Animal,
       accessory: this.selectedAccessory,
       loadout: this.selectedLoadout,
       skin: this.selectedSkin,
@@ -2659,9 +2818,12 @@ export class GameController {
     });
   }
 
-  private maybeTriggerPlazaInteract(snapshot: GameSnapshot | null, input: { headbutt: boolean; punch: boolean }): void {
+  private maybeTriggerPlazaInteract(
+    snapshot: GameSnapshot | null,
+    input: { grab?: boolean; headbutt: boolean; punch: boolean }
+  ): void {
     if (!snapshot || (!snapshot.isPlaza && snapshot.map !== 'plaza')) return;
-    if (!input.headbutt && !input.punch) return;
+    if (!input.grab && !input.headbutt && !input.punch) return;
     const me = this.localPlayerId
       ? snapshot.fighters.find((f) => f.id === this.localPlayerId)
       : undefined;
@@ -2670,10 +2832,16 @@ export class GameController {
     if (!nearGacha) return;
     const now = performance.now();
     if (now - this.lastPlazaInteractMs < 650) return;
-    if (this.netClient && (this.screen === 'lobby' || this.screen === 'match')) {
+    if (this.transportMode === 'p2p-host' && this.p2pHostSim && this.localPlayerId) {
+      this.lastPlazaInteractMs = now;
+      const simWithPlaza = this.p2pHostSim as GameSimulation & {
+        triggerPlazaInteract?: (playerId: string) => boolean | void;
+      };
+      simWithPlaza.triggerPlazaInteract?.(this.localPlayerId);
+    } else if (this.netClient && (this.screen === 'lobby' || this.screen === 'match')) {
       this.lastPlazaInteractMs = now;
       this.netClient.sendPlazaInteract();
-    } else if (this.localClient && input.headbutt) {
+    } else if (this.localClient) {
       this.lastPlazaInteractMs = now;
       this.localClient.triggerPlazaInteract();
     }
@@ -2718,6 +2886,7 @@ export class GameController {
   private enterEditor(initialMap?: CustomMapDefinition | null): void {
     this.setPhotoMode(false);
     this.sound.unlock();
+    this.sound.stopMenuPreviewAudio();
     this.sound.playUiClick();
     this.editorReturnTo = this.screen === 'lobby' ? 'lobby' : 'menu';
     this.lobbyPlazaWalkActive = false;
@@ -2776,6 +2945,10 @@ export class GameController {
   private handleEditorDeleteMap(id: string): CustomMapDefinition[] {
     this.sound.unlock();
     this.sound.playUiClick();
+    if (STARTER_CUSTOM_MAPS.some((m) => m.id === id)) {
+      this.ui.showInfoToast('ℹ️ Bản đồ mẫu có sẵn không thể xóa!');
+      return loadSavedCustomMaps();
+    }
     const list = deleteCustomMap(id);
     this.ui.showInfoToast('🗑️ Đã xóa đấu trường khỏi danh sách lưu!');
     return list;
@@ -2787,9 +2960,12 @@ export class GameController {
     this.soloCustomMap = clean;
     saveCustomMap(clean);
     const playableMode: SoloMode =
-      this.soloMode === 'plaza' || this.soloMode === 'boss_raid' || this.soloMode === 'obstacle_race'
-        ? 'classic'
-        : this.soloMode;
+      this.soloMode === 'classic' ||
+      this.soloMode === 'teams' ||
+      this.soloMode === 'koth' ||
+      this.soloMode === 'duel'
+        ? this.soloMode
+        : 'classic';
     this.startSoloMatch({
       name: this.playerName,
       animal: this.selectedAnimal,
@@ -2861,6 +3037,7 @@ export class GameController {
     this.replayFrames = [];
     this.replayActive = false;
     this.replayPendingEndSnapshot = null;
+    this.activeMatchLocalCoop = false;
     this.input.setLocalCoop(false);
     if (this.transportMode === 'p2p-host' && this.netClient) {
       this.netClient.broadcastP2PHostBye();
@@ -3047,6 +3224,15 @@ export class GameController {
     this.hostPrevPhase = null;
     this.hostPrevRound = 1;
     this.hostBroadcastAccum = 0;
+  }
+
+  private loadP2AnimalPref(): AnimalId {
+    try {
+      const raw = window.localStorage?.getItem('fb_p2_animal');
+      return normalizeAnimalId(raw, 'otter');
+    } catch {
+      return 'otter';
+    }
   }
 
   private loadProfile(): StoredProfile {
@@ -3331,17 +3517,12 @@ export class GameController {
     this.clearPhotoKeySuppression();
     this.scene.setPhotoMode(false);
     this.ui.showPhotoModeBar(false);
-    if (
-      this.pausedByPhotoMode &&
-      this.localClient &&
-      this.screen === 'match' &&
-      this.latestSnapshot?.phase === 'playing'
-    ) {
+    if (this.pausedByPhotoMode && this.localClient && this.screen === 'match') {
       this.localClient.resume();
     }
     this.pausedByPhotoMode = false;
     const canControl =
-      ((this.screen === 'match' && this.latestSnapshot?.phase === 'playing') ||
+      ((this.screen === 'match' && this.latestSnapshot?.phase !== 'match_end') ||
         (this.screen === 'lobby' && this.lobbyPlazaWalkActive)) &&
       !this.ui.isModalOpen() &&
       !this.localClient?.isPaused();

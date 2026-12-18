@@ -447,6 +447,9 @@ export class ArenaRenderer {
   private envGenerator: THREE.PMREMGenerator | null = null;
   private envTargets = new Map<string, THREE.WebGLRenderTarget>();
   private envCache = new Map<string, THREE.Texture>();
+  private contactAoTex: THREE.CanvasTexture | null = null;
+  private contactAoGeo: THREE.BufferGeometry | null = null;
+  private arenaContactAoMat: THREE.MeshBasicMaterial | null = null;
   private lightingQuality: GraphicsQuality = 'high';
   private godRayMeshes: THREE.Mesh[] = [];
   private godRayShaders: THREE.ShaderMaterial[] = [];
@@ -1260,48 +1263,94 @@ export class ArenaRenderer {
       const pal = palettes[key] ?? palettes.menu;
       const envScene = new THREE.Scene();
 
-      const skySphere = new THREE.Mesh(
-        new THREE.SphereGeometry(20, 16, 12),
-        new THREE.MeshBasicMaterial({ color: pal.sky, side: THREE.BackSide })
-      );
+      // Studio-grade smooth hemisphere gradient dome (zenith -> glowing horizon band -> ground bounce)
+      const horizonCol = new THREE.Color(pal.sky).lerp(new THREE.Color(pal.key), 0.34);
+      const domeMat = new THREE.ShaderMaterial({
+        uniforms: {
+          uZenith: { value: new THREE.Color(pal.sky) },
+          uHorizon: { value: horizonCol },
+          uGround: { value: new THREE.Color(pal.floor) },
+        },
+        side: THREE.BackSide,
+        depthWrite: false,
+        vertexShader: `
+          varying vec3 vDir;
+          void main() {
+            vDir = normalize(position);
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uZenith;
+          uniform vec3 uHorizon;
+          uniform vec3 uGround;
+          varying vec3 vDir;
+          void main() {
+            float y = vDir.y;
+            vec3 upper = mix(uHorizon, uZenith, pow(clamp(y, 0.0, 1.0), 0.65));
+            vec3 lower = mix(uHorizon * 0.82, uGround, pow(clamp(-y, 0.0, 1.0), 0.55));
+            vec3 col = y >= 0.0 ? upper : lower;
+            float band = exp(-pow(y * 4.5, 2.0)) * 0.16;
+            col += uHorizon * band;
+            gl_FragColor = vec4(col, 1.0);
+          }
+        `,
+      });
+      const skySphere = new THREE.Mesh(new THREE.SphereGeometry(22, 24, 16), domeMat);
       envScene.add(skySphere);
 
-      const floorDisc = new THREE.Mesh(
-        new THREE.CircleGeometry(18, 24).rotateX(-Math.PI / 2),
-        new THREE.MeshBasicMaterial({ color: pal.floor })
+      // Soft radially-feathered studio softbox cards (no harsh rectangular reflection edges)
+      const makeSoftbox = (
+        w: number,
+        h: number,
+        colorHex: number,
+        intensity: number,
+        px: number,
+        py: number,
+        pz: number
+      ): THREE.Mesh => {
+        const mat = new THREE.ShaderMaterial({
+          uniforms: {
+            uColor: { value: new THREE.Color(colorHex).multiplyScalar(intensity) },
+          },
+          transparent: true,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+          vertexShader: `
+            varying vec2 vUv;
+            void main() {
+              vUv = uv;
+              gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+            }
+          `,
+          fragmentShader: `
+            uniform vec3 uColor;
+            varying vec2 vUv;
+            void main() {
+              vec2 d = (vUv - 0.5) * 2.0;
+              float r = length(d);
+              float soft = smoothstep(1.0, 0.18, r);
+              float core = smoothstep(0.75, 0.0, r) * 0.35;
+              gl_FragColor = vec4(uColor * (soft + core), 1.0);
+            }
+          `,
+        });
+        const card = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+        card.position.set(px, py, pz);
+        card.lookAt(0, 0, 0);
+        return card;
+      };
+
+      const canopyHex = new THREE.Color(pal.sky).lerp(new THREE.Color(pal.key), 0.48).getHex();
+      envScene.add(
+        makeSoftbox(14, 9, pal.key, pal.keyMul * 1.05, 8.2, 10.5, 6.8),
+        makeSoftbox(14, 9, pal.fill, 1.4, -10.0, 6.2, 4.5),
+        makeSoftbox(16, 6.5, pal.rim, 1.65, 0, 5.2, -11.2),
+        makeSoftbox(16, 16, canopyHex, 1.05, 0, 14.5, 0.5)
       );
-      floorDisc.position.y = -4.5;
-      envScene.add(floorDisc);
 
-      const keyColor = new THREE.Color(pal.key).multiplyScalar(pal.keyMul);
-      const fillColor = new THREE.Color(pal.fill).multiplyScalar(1.35);
-      const rimColor = new THREE.Color(pal.rim).multiplyScalar(1.45);
-
-      const keyCard = new THREE.Mesh(
-        new THREE.PlaneGeometry(11, 7),
-        new THREE.MeshBasicMaterial({ color: keyColor, side: THREE.DoubleSide })
-      );
-      keyCard.position.set(7.5, 9.0, 6.5);
-      keyCard.lookAt(0, 0, 0);
-      envScene.add(keyCard);
-
-      const fillCard = new THREE.Mesh(
-        new THREE.PlaneGeometry(12, 8),
-        new THREE.MeshBasicMaterial({ color: fillColor, side: THREE.DoubleSide })
-      );
-      fillCard.position.set(-9.5, 6.0, 4.0);
-      fillCard.lookAt(0, 0, 0);
-      envScene.add(fillCard);
-
-      const rimCard = new THREE.Mesh(
-        new THREE.PlaneGeometry(13, 5.5),
-        new THREE.MeshBasicMaterial({ color: rimColor, side: THREE.DoubleSide })
-      );
-      rimCard.position.set(0, 4.5, -10.5);
-      rimCard.lookAt(0, 0, 0);
-      envScene.add(rimCard);
-
-      const rt = this.envGenerator.fromScene(envScene, 0.04);
+      const rt = this.envGenerator.fromScene(envScene, 0.03);
       disposeHierarchy(envScene);
       envScene.clear();
 
@@ -1490,6 +1539,9 @@ export class ArenaRenderer {
           opacity: 0.9,
           side: THREE.DoubleSide,
           depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -2,
         })
       );
       group.add(outerRing);
@@ -1504,9 +1556,12 @@ export class ArenaRenderer {
           opacity: 0.24,
           side: THREE.DoubleSide,
           depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
         })
       );
-      innerDisc.position.y = 0.004;
+      innerDisc.position.y = 0.01;
       group.add(innerDisc);
 
       const spinnerGeo = new THREE.RingGeometry(0.56, 0.64, 16);
@@ -1519,9 +1574,12 @@ export class ArenaRenderer {
           opacity: 0.68,
           side: THREE.DoubleSide,
           depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
         })
       );
-      spinnerRing.position.y = 0.008;
+      spinnerRing.position.y = 0.016;
       group.add(spinnerRing);
 
       const beaconGeo = new THREE.CylinderGeometry(0.96, 0.96, 2.5, 40, 1, true);
@@ -1847,6 +1905,9 @@ export class ArenaRenderer {
           opacity: 0.26,
           side: THREE.DoubleSide,
           depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
         });
         const rimMat = new THREE.MeshBasicMaterial({
           color: 0xff6b81,
@@ -1854,6 +1915,9 @@ export class ArenaRenderer {
           opacity: 0.85,
           side: THREE.DoubleSide,
           depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
         });
 
         let fillMesh: THREE.Mesh;
@@ -1868,7 +1932,7 @@ export class ArenaRenderer {
           const rimGeo = new THREE.RingGeometry(0.88, 1.0, 32);
           rimGeo.rotateX(-Math.PI / 2);
           rimMesh = new THREE.Mesh(rimGeo, rimMat);
-          rimMesh.position.y = 0.004;
+          rimMesh.position.y = 0.012;
           group.add(fillMesh, rimMesh);
         } else {
           const planeGeo = new THREE.PlaneGeometry(1, 1);
@@ -1899,7 +1963,7 @@ export class ArenaRenderer {
           ]);
           rimGeo.computeVertexNormals();
           rimMesh = new THREE.Mesh(rimGeo, rimMat);
-          rimMesh.position.y = 0.004;
+          rimMesh.position.y = 0.012;
           group.add(fillMesh, rimMesh);
 
           if (t.kind === 'laser') {
@@ -1989,6 +2053,7 @@ export class ArenaRenderer {
     this.root.clear();
     this.microDetailHandle = null;
     this.microDetailGroups = [];
+    this.arenaContactAoMat = null;
     for (const tex of this.arenaTextures) {
       if (!isSharedPbrTexture(tex)) tex.dispose();
     }
@@ -2165,9 +2230,85 @@ export class ArenaRenderer {
       this.envGenerator.dispose();
       this.envGenerator = null;
     }
+    if (this.contactAoTex) {
+      this.contactAoTex.dispose();
+      this.contactAoTex = null;
+    }
+    if (this.contactAoGeo) {
+      this.contactAoGeo.dispose();
+      this.contactAoGeo = null;
+    }
+  }
+
+  private getContactAoResources(): {
+    geo: THREE.BufferGeometry;
+    mat: THREE.MeshBasicMaterial;
+  } | null {
+    if (typeof document === 'undefined') return null;
+    if (!this.contactAoTex) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 64;
+      canvas.height = 64;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      const grad = ctx.createRadialGradient(32, 32, 4, 32, 32, 31);
+      grad.addColorStop(0.0, 'rgba(8, 12, 24, 0.88)');
+      grad.addColorStop(0.55, 'rgba(8, 12, 24, 0.44)');
+      grad.addColorStop(0.85, 'rgba(8, 12, 24, 0.12)');
+      grad.addColorStop(1.0, 'rgba(8, 12, 24, 0.0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 64, 64);
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.NoColorSpace;
+      tex.needsUpdate = true;
+      this.contactAoTex = tagSharedPbr(tex);
+    }
+    if (!this.contactAoGeo) {
+      const geo = new THREE.PlaneGeometry(1, 1);
+      geo.rotateX(-Math.PI / 2);
+      geo.userData = { ...(geo.userData ?? {}), sharedPbr: true };
+      this.contactAoGeo = geo;
+    }
+    if (!this.arenaContactAoMat) {
+      this.arenaContactAoMat = new THREE.MeshBasicMaterial({
+        map: this.contactAoTex,
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -2,
+      });
+    }
+    return { geo: this.contactAoGeo, mat: this.arenaContactAoMat };
+  }
+
+  private addContactAoPad(
+    x: number,
+    y: number,
+    z: number,
+    width: number,
+    depth: number,
+    parent: THREE.Object3D = this.root,
+    ownMaterial = false
+  ): void {
+    const res = this.getContactAoResources();
+    if (!res) return;
+    const pad = new THREE.Mesh(res.geo, ownMaterial ? res.mat.clone() : res.mat);
+    pad.position.set(x, y + 0.014, z);
+    pad.scale.set(width, 1, depth);
+    pad.castShadow = false;
+    pad.receiveShadow = false;
+    pad.renderOrder = 1;
+    pad.matrixAutoUpdate = false;
+    pad.updateMatrix();
+    parent.add(pad);
   }
 
   private trackTexture(tex: THREE.CanvasTexture): THREE.CanvasTexture {
+    if ((tex.anisotropy ?? 1) < 4) {
+      tex.anisotropy = 4;
+    }
     if (!isSharedPbrTexture(tex)) {
       tex.userData = { ...(tex.userData ?? {}), disposeWithHierarchy: true };
       this.arenaTextures.push(tex);
@@ -2339,6 +2480,8 @@ export class ArenaRenderer {
           col = mix(col, uFoamColor, clamp(foam, 0.0, 1.0));
           float alpha = clamp(uOpacity + fresnel * 0.12 + foam * 0.2, 0.0, 0.98);
           gl_FragColor = vec4(col, alpha);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
           #include <fog_fragment>
         }
       `,
@@ -2386,31 +2529,36 @@ export class ArenaRenderer {
           float edgeX = smoothstep(0.0, 0.16, vUv.x) * smoothstep(1.0, 0.84, vUv.x);
           float fadeY = pow(max(smoothstep(0.0, 0.28, vUv.y), 0.0001), 1.35) * smoothstep(1.0, 0.08, vUv.y);
 
-          vec3 colEmeraldBot = vec3(0.18, 0.98, 0.62);
-          vec3 colEmeraldMid = vec3(0.14, 0.84, 0.96);
-          vec3 colEmeraldTop = vec3(0.56, 0.28, 0.95);
+          vec3 colEmeraldBot = vec3(0.03, 0.86, 0.34);
+          vec3 colEmeraldMid = vec3(0.02, 0.62, 0.86);
+          vec3 colEmeraldTop = vec3(0.24, 0.06, 0.84);
           vec3 baseCol = mix(colEmeraldBot, colEmeraldMid, smoothstep(0.1, 0.52, vUv.y));
           baseCol = mix(baseCol, colEmeraldTop, smoothstep(0.45, 0.92, vUv.y));
 
-          vec3 violetCurtain = mix(vec3(0.32, 0.72, 1.0), vec3(0.84, 0.24, 0.98), smoothstep(0.15, 0.85, vUv.y));
+          vec3 violetCurtain = mix(vec3(0.08, 0.44, 0.94), vec3(0.60, 0.05, 0.90), smoothstep(0.15, 0.85, vUv.y));
           vec3 col = mix(baseCol, violetCurtain, clamp(uVioletMix, 0.0, 1.0));
 
           float pulse = 0.75 + 0.25 * sin(uTime * 0.75 + uPhase);
           float alpha = curtain * edgeX * fadeY * 0.66 * pulse;
           gl_FragColor = vec4(col, alpha);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
         }
       `,
     });
   }
 
-  private createCloudFloorShaderMaterial(): THREE.ShaderMaterial {
+  private createCloudFloorShaderMaterial(
+    creamHex = 0xfff8eb,
+    shadowHex = 0x9fbce8
+  ): THREE.ShaderMaterial {
     return new THREE.ShaderMaterial({
       uniforms: THREE.UniformsUtils.merge([
         THREE.UniformsLib.fog,
         {
           uTime: { value: 0 },
-          uCreamColor: { value: new THREE.Color(0xfff8eb) },
-          uShadowColor: { value: new THREE.Color(0x9fbce8) },
+          uCreamColor: { value: new THREE.Color(creamHex) },
+          uShadowColor: { value: new THREE.Color(shadowHex) },
         },
       ]),
       fog: true,
@@ -2453,6 +2601,8 @@ export class ArenaRenderer {
           float t = clamp(vBillow * 0.65 + puff * 0.45, 0.0, 1.0);
           vec3 col = mix(uShadowColor, uCreamColor, smoothstep(0.18, 0.86, t));
           gl_FragColor = vec4(col, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
           #include <fog_fragment>
         }
       `,
@@ -2547,10 +2697,10 @@ export class ArenaRenderer {
           float riseBoost = smoothstep(-3.4, -0.85, uLavaLevel) * 0.18;
           heat = clamp(heat + rimGlow + riseBoost, 0.0, 1.0);
 
-          vec3 crustCol = vec3(0.09, 0.03, 0.035);
-          vec3 crimsonCol = vec3(0.72, 0.07, 0.01);
-          vec3 orangeCol = vec3(1.0, 0.39, 0.03);
-          vec3 coreCol = vec3(1.0, 0.95, 0.46);
+          vec3 crustCol = vec3(0.022, 0.011, 0.015);
+          vec3 crimsonCol = vec3(0.40, 0.016, 0.003);
+          vec3 orangeCol = vec3(0.90, 0.14, 0.008);
+          vec3 coreCol = vec3(1.22, 0.56, 0.08);
 
           vec3 col = mix(crustCol, crimsonCol, smoothstep(0.18, 0.46, heat));
           col = mix(col, orangeCol, smoothstep(0.42, 0.74, heat));
@@ -2558,6 +2708,8 @@ export class ArenaRenderer {
 
           float pulse = 0.92 + 0.08 * sin(uTime * 2.4 + n * 6.28);
           gl_FragColor = vec4(col * pulse, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
           #include <fog_fragment>
         }
       `,
@@ -4113,26 +4265,30 @@ export class ArenaRenderer {
 
           vec3 col;
           if (uIsSpicy > 0.5) {
-            vec3 deepChili = vec3(0.58, 0.07, 0.04);
-            vec3 brightOil = vec3(0.95, 0.28, 0.05);
-            vec3 goldRing = vec3(1.0, 0.68, 0.16);
+            // Linear Sichuan chili-oil crimson & golden simmer rings (balanced for ACES + Bloom)
+            vec3 deepChili = vec3(0.28, 0.014, 0.008);
+            vec3 brightOil = vec3(0.76, 0.068, 0.008);
+            vec3 goldRing = vec3(0.95, 0.36, 0.03);
             float oilDrop = smoothstep(0.76, 0.86, hpNoise(uv * 5.8 - vec2(t * 0.25, t * 0.15)));
             col = mix(deepChili, brightOil, clamp(n1 * 0.8 + 0.15 + oilDrop * 0.25, 0.0, 1.0));
             col = mix(col, goldRing, clamp(boilRing * (0.65 + uBoil * 0.35) + simmerBubbles * 0.85, 0.0, 1.0));
           } else {
-            vec3 creamBroth = vec3(0.86, 0.76, 0.56);
-            vec3 milkyGold = vec3(0.98, 0.93, 0.81);
-            vec3 foamCream = vec3(1.0, 0.99, 0.95);
+            // Linear savory golden bone broth & soft herb flecks (zero Bloom whiteout)
+            vec3 creamBroth = vec3(0.54, 0.40, 0.21);
+            vec3 milkyGold = vec3(0.74, 0.63, 0.42);
+            vec3 foamCream = vec3(0.86, 0.80, 0.65);
             float herb = smoothstep(0.86, 0.96, hpNoise(uv * 7.5 + 3.1));
             col = mix(creamBroth, milkyGold, clamp(n1 * 0.85 + 0.1, 0.0, 1.0));
-            col = mix(col, vec3(0.24, 0.62, 0.22), herb * 0.65);
-            col = mix(col, foamCream, clamp(boilRing * (0.55 + uBoil * 0.4) + simmerBubbles * 0.9, 0.0, 1.0));
+            col = mix(col, vec3(0.05, 0.32, 0.04), herb * 0.65);
+            col = mix(col, foamCream, clamp(boilRing * (0.55 + uBoil * 0.4) + simmerBubbles * 0.85, 0.0, 1.0));
           }
 
           // Rim glow near brass pot wall & active boiling surge
           float rimWarm = smoothstep(0.86, 1.0, ellipseD) * 0.15;
-          col += vec3(0.18, 0.08, 0.02) * (uBoil * 0.6 + uSteam * 0.25 + rimWarm) + vec3(0.22, 0.18, 0.12) * simmerBubbles;
+          col += vec3(0.08, 0.03, 0.01) * (uBoil * 0.5 + uSteam * 0.2 + rimWarm) + vec3(0.10, 0.08, 0.05) * simmerBubbles;
           gl_FragColor = vec4(col, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
           #include <fog_fragment>
         }
       `,
@@ -4383,13 +4539,15 @@ export class ArenaRenderer {
           float hotRing = exp(-(hotDelta * hotDelta));
           float doppler = 0.84 + 0.26 * cos(ang - uTime * 0.7);
 
-          vec3 colCalm = mix(vec3(0.24, 0.12, 0.76), vec3(0.16, 0.88, 1.0), streak);
-          vec3 colDanger = mix(vec3(0.72, 0.1, 0.78), vec3(1.0, 0.54, 0.12), streak);
+          vec3 colCalm = mix(vec3(0.055, 0.018, 0.54), vec3(0.03, 0.70, 0.96), streak);
+          vec3 colDanger = mix(vec3(0.48, 0.015, 0.58), vec3(0.96, 0.24, 0.02), streak);
           vec3 col = mix(colCalm, colDanger, clamp(uAlert, 0.0, 1.0)) * doppler;
-          col += mix(vec3(0.55, 0.88, 1.0), vec3(1.0, 0.92, 0.65), uAlert) * (hotRing * (0.7 + uAlert * 0.45) + photonRing * 1.15);
+          col += mix(vec3(0.26, 0.72, 1.0), vec3(1.0, 0.78, 0.32), uAlert) * (hotRing * (0.55 + uAlert * 0.35) + photonRing * 0.9);
 
           float alpha = clamp(innerEdge * outerFade * (0.36 + streak * 0.64 + hotRing * 0.42 + photonRing * 0.5), 0.0, 0.96);
           gl_FragColor = vec4(col, alpha);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
           #include <fog_fragment>
         }
       `,
@@ -4457,12 +4615,14 @@ export class ArenaRenderer {
           float outerMask = smoothstep(uRadius - 0.15, uRadius + 1.4, dist);
           float farFade = 1.0 - smoothstep(38.0, 54.0, dist);
 
-          vec3 darkToxic = vec3(0.04, 0.44, 0.14);
-          vec3 brightAcid = vec3(0.28, 0.95, 0.32);
+          vec3 darkToxic = vec3(0.008, 0.17, 0.025);
+          vec3 brightAcid = vec3(0.07, 0.85, 0.10);
           vec3 col = mix(darkToxic, brightAcid, billow * 0.8 + rimLine * 0.65);
 
           float alpha = clamp((outerMask * (0.34 + billow * 0.32) + rimLine * 0.72) * farFade, 0.0, 0.88);
           gl_FragColor = vec4(col, alpha);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
           #include <fog_fragment>
         }
       `,
@@ -4529,9 +4689,11 @@ export class ArenaRenderer {
           float edgeDelta = (vUv.y - 0.05) * 16.0;
           float bottomEdge = exp(-(edgeDelta * edgeDelta));
 
-          vec3 col = mix(vec3(0.07, 0.52, 0.18), vec3(0.44, 1.0, 0.36), swirl * 0.75 + bottomEdge * 0.55);
+          vec3 col = mix(vec3(0.012, 0.24, 0.035), vec3(0.16, 0.92, 0.12), swirl * 0.75 + bottomEdge * 0.55);
           float alpha = clamp((botFade * topFade * (0.28 + swirl * 0.46) + bottomEdge * 0.35), 0.0, 0.76);
           gl_FragColor = vec4(col, alpha);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
           #include <fog_fragment>
         }
       `,
@@ -4624,18 +4786,19 @@ export class ArenaRenderer {
     bumpCanvas.height = size;
     const bCtx = bumpCanvas.getContext('2d')!;
 
-    ctx.fillStyle = '#fff5fa';
+    ctx.fillStyle = '#e6c2d5';
     ctx.fillRect(0, 0, size, size);
     bCtx.fillStyle = '#929292';
     bCtx.fillRect(0, 0, size, size);
 
     const tile = 64;
-    const palette = ['#ffe4ef', '#e2faf4', '#fff7dc', '#f0e7ff'];
+    // Rich confection pastel tiles (tamed luminance so Bloom never blows floor to flat white & contact shadows pop)
+    const palette = ['#f0b2cd', '#b2e4d8', '#f2d494', '#cfbded'];
     for (let gx = 0; gx < 8; gx++) {
       for (let gy = 0; gy < 8; gy++) {
         ctx.fillStyle = palette[(gx + gy) % palette.length];
         ctx.fillRect(gx * tile + 2, gy * tile + 2, tile - 4, tile - 4);
-        ctx.strokeStyle = 'rgba(255, 168, 204, 0.45)';
+        ctx.strokeStyle = 'rgba(204, 118, 158, 0.48)';
         ctx.lineWidth = 2;
         ctx.strokeRect(gx * tile + 2, gy * tile + 2, tile - 4, tile - 4);
 
@@ -4848,6 +5011,8 @@ export class ArenaRenderer {
           float rays = 0.78 + 0.22 * sin(vUv.x * 25.1327 + uTime * 0.45 + vUv.y * 2.0);
           float alpha = clamp(edgeFade * vertFade * rays * uOpacity, 0.0, 0.45);
           gl_FragColor = vec4(uColor, alpha);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
           #include <fog_fragment>
         }
       `,
@@ -4996,21 +5161,23 @@ export class ArenaRenderer {
 
           vec3 col;
           if (uIsChocolate > 0.5) {
-            vec3 darkCocoa = vec3(0.24, 0.11, 0.06);
-            vec3 silkyMilk = vec3(0.56, 0.29, 0.14);
-            vec3 caramel = vec3(0.94, 0.72, 0.48);
+            vec3 darkCocoa = vec3(0.05, 0.014, 0.006);
+            vec3 silkyMilk = vec3(0.26, 0.075, 0.022);
+            vec3 caramel = vec3(0.78, 0.44, 0.18);
             col = mix(darkCocoa, silkyMilk, smoothstep(0.2, 0.78, streak));
             col = mix(col, caramel, smoothstep(0.72, 0.96, streak) * 0.7);
           } else {
-            vec3 basalt = vec3(0.22, 0.04, 0.02);
-            vec3 magma = vec3(0.98, 0.34, 0.04);
-            vec3 brightHot = vec3(1.0, 0.86, 0.26);
+            vec3 basalt = vec3(0.045, 0.006, 0.003);
+            vec3 magma = vec3(0.90, 0.10, 0.005);
+            vec3 brightHot = vec3(1.15, 0.56, 0.06);
             col = mix(basalt, magma, smoothstep(0.24, 0.76, streak));
             col = mix(col, brightHot, smoothstep(0.74, 0.98, streak));
           }
 
           float alpha = clamp(bankFade * endsFade * 0.94, 0.0, 0.96);
           gl_FragColor = vec4(col, alpha);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
           #include <fog_fragment>
         }
       `,
@@ -5063,10 +5230,12 @@ export class ArenaRenderer {
           float speed = 5.5 + uAlert * 7.5;
           float wave = 0.55 + 0.45 * sin(vUv.y * 26.0 - uTime * speed + sin(vUv.x * 12.566) * 1.4);
 
-          vec3 col = mix(vec3(0.22, 0.86, 1.0), vec3(0.84, 0.3, 1.0), clamp(vUv.y * 0.75 + uAlert * 0.25, 0.0, 1.0));
+          vec3 col = mix(vec3(0.045, 0.68, 1.0), vec3(0.65, 0.08, 1.0), clamp(vUv.y * 0.75 + uAlert * 0.25, 0.0, 1.0));
           float intensity = 0.22 + uAlert * 0.26;
           float alpha = clamp(edgeFade * lenFade * wave * intensity, 0.0, 0.48);
           gl_FragColor = vec4(col, alpha);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
           #include <fog_fragment>
         }
       `,
@@ -5730,16 +5899,11 @@ export class ArenaRenderer {
       grabBar.rotation.z = Math.PI / 2;
       grabBar.position.set(0, 1.25, side * 1.74);
       this.root.add(grabBar);
-
-      const towerWreath = createChristmasWreath(0.38);
-      towerWreath.position.set(0, 2.02, side * 1.76);
-      if (side < 0) towerWreath.rotation.y = Math.PI;
-      this.root.add(towerWreath);
     }
-    this.root.add(
-      createFairyLightStrand(new THREE.Vector3(-2.15, 2.98, 1.65), new THREE.Vector3(2.15, 2.98, 1.65), 0.25, 8, 'warm'),
-      createFairyLightStrand(new THREE.Vector3(-0.9, 3.78, 0), new THREE.Vector3(0.45, 3.95, 0), 0.18, 5, 'warm')
-    );
+    this.addContactAoPad(0, 0, 0, 5.4, 4.4);
+    for (const side of [-1, 1]) {
+      this.addContactAoPad(side * 3.4, 0, 0, 1.6, 3.3);
+    }
     for (const ry of [2.05, 2.32, 2.58, 2.82]) {
       for (const rx of [-2.22, 2.22]) {
         const rung = new THREE.Mesh(rungGeo, brassMat);
@@ -6048,9 +6212,7 @@ export class ArenaRenderer {
         lhLantern.position.set(-isl.r * 0.28, 10.35, 2.2);
         const lhRoof = new THREE.Mesh(new THREE.ConeGeometry(1.05, 1.1, 10), lighthouseRedMat);
         lhRoof.position.set(-isl.r * 0.28, 11.45, 2.2);
-        const lhTree = createChristmasTree(1.25, { lit: true, gifts: true, snowDusted: true });
-        lhTree.position.set(-isl.r * 0.28 + 2.2, 4.3, 2.2);
-        ig.add(lhBase, lhBand, lhLantern, lhRoof, lhTree);
+        ig.add(lhBase, lhBand, lhLantern, lhRoof);
       }
 
       this.root.add(ig);
@@ -7821,24 +7983,6 @@ export class ArenaRenderer {
     cowcatcher.position.set(14.8, -2.05, 0);
     trainGroup.add(cowcatcher);
 
-    // Festive Train Decorations strictly outside walkable decks: nose & rear wreaths + side eave fairy-light strands
-    const noseWreath = createChristmasWreath(0.46);
-    noseWreath.rotation.y = Math.PI / 2;
-    noseWreath.position.set(14.95, -0.78, 0);
-    const rearWreath = createChristmasWreath(0.46);
-    rearWreath.rotation.y = -Math.PI / 2;
-    rearWreath.position.set(-13.42, -0.55, 0);
-    trainGroup.add(noseWreath, rearWreath);
-
-    for (const side of [-1, 1]) {
-      const sz = side * 3.24;
-      trainGroup.add(
-        createFairyLightStrand(new THREE.Vector3(-13.2, -0.1, sz), new THREE.Vector3(-5.2, -0.1, sz), 0.28, 9, 'warm'),
-        createFairyLightStrand(new THREE.Vector3(-4.7, -0.1, sz), new THREE.Vector3(4.7, -0.1, sz), 0.3, 10, 'warm'),
-        createFairyLightStrand(new THREE.Vector3(5.2, -0.1, sz), new THREE.Vector3(13.2, -0.1, sz), 0.28, 9, 'warm')
-      );
-    }
-
     // Spinning steel bogie wheels & side-rods beneath all 3 cars
     const wheelRimGeo = new THREE.CylinderGeometry(0.46, 0.46, 0.24, 16);
     const wheelHubGeo = new THREE.CylinderGeometry(0.16, 0.16, 0.28, 10);
@@ -8159,15 +8303,16 @@ export class ArenaRenderer {
     const crackTex = this.createVolcanoCrackTexture();
 
     const basaltMat = makePbrMaterial('carvedVolcanicBasalt', {
+      color: 0xc8b8c4,
       map: stoneTex,
       bumpMap: stoneBumpTex,
       bumpScale: 0.04,
       repeatX: 3,
       repeatY: 3,
-      roughness: 0.78,
+      roughness: 0.72,
       metalness: 0.14,
     });
-    const darkObsidianMat = makePbrMaterial('carvedVolcanicBasalt', { color: 0x201a24, repeatX: 2, repeatY: 2, roughness: 0.58, metalness: 0.26 });
+    const darkObsidianMat = makePbrMaterial('carvedVolcanicBasalt', { color: 0x3a2f42, repeatX: 2, repeatY: 2, roughness: 0.56, metalness: 0.26 });
     const carvedGoldMat = makePbrMaterial('brushedGoldMetal', { color: 0xf4b63f, roughness: 0.28, metalness: 0.78 });
     const emberMat = new THREE.MeshStandardMaterial({
       color: 0xff9f1c,
@@ -8207,16 +8352,21 @@ export class ArenaRenderer {
     const altarFootTrim = new THREE.Mesh(new THREE.CylinderGeometry(3.32, 3.42, 0.04, 8), darkObsidianMat);
     altarFootTrim.position.set(0, 0.02, 0);
     this.root.add(altarBand, altarFootTrim);
+    this.addContactAoPad(0, 0, 0, 7.6, 7.6);
 
-    // Flush glowing magma channels radiating from Central Sun Altar to the 3 geyser fissures (y = 0.004)
+    // Flush glowing magma channels radiating from Central Sun Altar to the 3 geyser fissures (polygonOffset prevents z-fighting)
+    const magmaChannelMat = emberMat.clone();
+    magmaChannelMat.polygonOffset = true;
+    magmaChannelMat.polygonOffsetFactor = -1;
+    magmaChannelMat.polygonOffsetUnits = -2;
     for (const [gx, gz] of [
       [5.4, 0],
       [-2.7, 4.7],
       [-2.7, -4.7],
     ]) {
       const ang = Math.atan2(gz, gx);
-      const channel = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.005, 0.14), emberMat);
-      channel.position.set(Math.cos(ang) * 4.25, 0.004, Math.sin(ang) * 4.25);
+      const channel = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.008, 0.14), magmaChannelMat);
+      channel.position.set(Math.cos(ang) * 4.25, 0.008, Math.sin(ang) * 4.25);
       channel.rotation.y = -ang;
       channel.castShadow = false;
       this.root.add(channel);
@@ -8920,27 +9070,11 @@ export class ArenaRenderer {
       new THREE.MeshBasicMaterial({ map: scoreboardTex })
     );
     boardFace.position.set(0, 8.4, 0.48);
-    for (const side of [-1, 1]) {
-      const pylonWreath = createChristmasWreath(0.65);
-      pylonWreath.position.set(side * 6.8, 4.6, 0.6);
-      archGroup.add(pylonWreath);
-    }
-    archGroup.add(
-      createFairyLightStrand(new THREE.Vector3(-6.8, 6.45, 0.55), new THREE.Vector3(6.8, 6.45, 0.55), 0.65, 13, 'festive')
-    );
     archGroup.add(boardBox, boardFace);
     this.root.add(archGroup);
-
-    this.root.add(
-      createFairyLightStrand(new THREE.Vector3(-12.2, 2.15, -7.9), new THREE.Vector3(0, 2.15, -7.9), 0.35, 11, 'warm'),
-      createFairyLightStrand(new THREE.Vector3(0, 2.15, -7.9), new THREE.Vector3(12.2, 2.15, -7.9), 0.35, 11, 'warm')
-    );
-    for (const sx of [-1, 1]) {
-      const stadTree = createChristmasTree(1.65, { lit: true, gifts: true, snowDusted: true });
-      stadTree.position.set(sx * 15.8, -0.25, -9.2);
-      const stadGift = createGiftBox(sx < 0 ? 0xd62839 : 0x2674c9, 0xf4c542, 0.65, 'polka');
-      stadGift.position.set(sx * 14.5, -0.25, -9.5);
-      this.root.add(stadTree, stadGift);
+    for (const side of [-1, 1]) {
+      this.addContactAoPad(side * 12.1, 0, -2.6, 1.3, 1.3);
+      this.addContactAoPad(side * 12.1, 0, 2.6, 1.3, 1.3);
     }
 
     // Waving colorful pennant bunting flags along North grandstand upper rail
@@ -9555,23 +9689,10 @@ export class ArenaRenderer {
     }
 
     for (const sx of [-1, 1]) {
-      const cauldronWreath = createChristmasWreath(0.54);
-      cauldronWreath.rotation.y = sx < 0 ? -Math.PI / 2 : Math.PI / 2;
-      cauldronWreath.position.set(sx * 16.52, -0.05, 0);
-      const hpTree = createChristmasTree(1.55, { lit: true, gifts: true, snowDusted: false });
-      hpTree.position.set(sx * 18.8, -4.2, -10.5);
-      const hpGift = createGiftBox(sx < 0 ? 0xb61728 : 0x1f8e56, 0xf4c542, 0.85, 'striped');
-      hpGift.position.set(sx * 17.2, -4.2, -11.4);
-      this.root.add(cauldronWreath, hpTree, hpGift);
       for (const sz of [-1, 1]) {
         this.addCelebrationPyro(sx * 15.6, -0.3, sz * 9.4, 0.95);
       }
     }
-    this.root.add(
-      createFairyLightStrand(new THREE.Vector3(-14, 6.9, -13), new THREE.Vector3(-5, 7.9, -15), 0.75, 11, 'warm'),
-      createFairyLightStrand(new THREE.Vector3(-5, 7.9, -15), new THREE.Vector3(5, 7.9, -15), 0.75, 11, 'warm'),
-      createFairyLightStrand(new THREE.Vector3(5, 7.9, -15), new THREE.Vector3(14, 6.9, -13), 0.75, 11, 'warm')
-    );
   }
 
   private updateHotpot(hazard: HazardSnapshot | null, _dt: number, time: number): void {
@@ -9772,11 +9893,8 @@ export class ArenaRenderer {
         lantern.position.set(lzOff, 1.35, -8.52);
         sg.add(lantern);
       }
-      const sternWreath = createChristmasWreath(0.42);
-      sternWreath.position.set(0, 1.15, -8.28);
-      const sternTree = createChristmasTree(0.72, { lit: true, gifts: true, snowDusted: false });
-      sternTree.position.set(side * 3.15, 1.16, -8.46);
-      sg.add(sternWreath, sternTree);
+      this.addContactAoPad(0, 0, -3.45, 4.4, 2.0, sg);
+      this.addContactAoPad(side * 4.05, 0, -1.2, 1.6, 1.6, sg);
 
       // Captain's wooden helm wheel on stern rail (z = -8.05, clear of central fighting deck)
       const wheelGroup = new THREE.Group();
@@ -9847,17 +9965,13 @@ export class ArenaRenderer {
       nestRim.position.set(outerX, 9.34, -1.2);
       sg.add(crowsNest, nestRim);
 
-      // Braided rigging shroud ropes & warm golden fairy lights draping from masthead to rails
+      // Braided rigging shroud ropes draping from masthead to rails
       for (const rzOff of [-3.2, 3.2]) {
         const shroud = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 9.2, 6), ropeMat);
         shroud.position.set(outerX, 4.6, -1.2 + rzOff * 0.5);
         shroud.rotation.x = rzOff > 0 ? -0.34 : 0.34;
         sg.add(shroud);
       }
-      sg.add(
-        createFairyLightStrand(new THREE.Vector3(outerX, 9.1, -1.2), new THREE.Vector3(outerX, 0.65, 7.6), 0.72, 11, 'warm'),
-        createFairyLightStrand(new THREE.Vector3(outerX, 9.1, -1.2), new THREE.Vector3(outerX, 0.65, -3.4), 0.52, 8, 'warm')
-      );
 
       const sailGeo = new THREE.PlaneGeometry(5.6, 4.4, 8, 6);
       const sPos = sailGeo.attributes.position as THREE.BufferAttribute;
@@ -10137,6 +10251,9 @@ export class ArenaRenderer {
       emissiveIntensity: 1.2,
       roughness: 0.25,
       side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -2,
     });
     this.blackholeFloorGlowMat = floorGlowMat;
     const floorRingGeo = new THREE.RingGeometry(2.05, 2.38, 48);
@@ -10405,10 +10522,10 @@ export class ArenaRenderer {
       bumpScale: 0.018,
       repeatX: 6,
       repeatY: 4,
-      roughness: 0.34,
-      metalness: 0.04,
-      clearcoat: 0.55,
-      clearcoatRoughness: 0.18,
+      roughness: 0.56,
+      metalness: 0.03,
+      clearcoat: 0.22,
+      clearcoatRoughness: 0.28,
     });
     const waferSideMat = makePbrMaterial('agedOakPlanks', { color: 0xf4a261, roughness: 0.72, repeatX: 4, repeatY: 1 });
     const chocolateMat = makePbrMaterial('frostedCandyTile', { color: 0x4a2518, roughness: 0.32, clearcoat: 0.45 });
@@ -11251,11 +11368,11 @@ export class ArenaRenderer {
   // =========================================================================
   private buildGauntlet(): void {
     const deckMat = makePbrMaterial('brushedSciFiCarbon', {
-      color: 0x3b486b,
+      color: 0x4b5c88,
       repeatX: 3,
       repeatY: 3,
-      roughness: 0.46,
-      metalness: 0.44,
+      roughness: 0.44,
+      metalness: 0.4,
     });
     const trimCyanMat = new THREE.MeshStandardMaterial({
       color: 0x38e8ff,
@@ -11268,7 +11385,7 @@ export class ArenaRenderer {
       emissiveIntensity: 0.9,
     });
     const goldMat = makePbrMaterial('brushedGoldMetal', { roughness: 0.26, metalness: 0.82 });
-    const ironMat = makePbrMaterial('rivetedNavalSteel', { color: 0x1e293b, roughness: 0.4, metalness: 0.72 });
+    const ironMat = makePbrMaterial('rivetedNavalSteel', { color: 0x354769, roughness: 0.38, metalness: 0.66 });
     const checkTex = this.createCheckeredFinishTexture();
     const beltTex = this.createCandyBeltTexture();
     this.gauntletBeltTex = beltTex;
@@ -11387,14 +11504,7 @@ export class ArenaRenderer {
       beam.position.set(0, 5.55, pz);
       const truss = new THREE.Mesh(new THREE.BoxGeometry(10.6, 0.2, 0.28), goldMat);
       truss.position.set(0, 5.9, pz);
-      const gantryGarland = createFairyLightStrand(
-        new THREE.Vector3(-5.1, 5.52, pz + 0.32),
-        new THREE.Vector3(5.1, 5.52, pz + 0.32),
-        0.38,
-        11,
-        'warm'
-      );
-      this.root.add(beam, truss, gantryGarland);
+      this.root.add(beam, truss);
 
       const piv = createRealisticPendulumHammer(4.6, 0xff4757);
       piv.position.set(0, 5.2, pz);
@@ -11443,37 +11553,22 @@ export class ArenaRenderer {
     const finishSignBack = finishSign.clone();
     finishSignBack.rotation.y = Math.PI;
     finishSignBack.position.set(0, 6.2, -0.47);
-    const finishWreathFront = createChristmasWreath(0.75);
-    finishWreathFront.position.set(0, 6.2, 0.5);
-    const finishWreathBack = createChristmasWreath(0.75);
-    finishWreathBack.rotation.y = Math.PI;
-    finishWreathBack.position.set(0, 6.2, -0.5);
-    const finishGarland = createFairyLightStrand(
-      new THREE.Vector3(-5.8, 5.52, 0),
-      new THREE.Vector3(5.8, 5.52, 0),
-      0.48,
-      13,
-      'festive'
-    );
-    archGroup.add(header, finishSign, finishSignBack, finishWreathFront, finishWreathBack, finishGarland);
+    archGroup.add(header, finishSign, finishSignBack);
     this.root.add(archGroup);
-
-    for (const sx of [-1, 1]) {
-      const startGift = createGiftBox(sx < 0 ? 0xd62839 : 0x269258, 0xf4c542, 0.95, 'striped');
-      startGift.position.set(sx * 16.5, -1.8, 32);
-      const finishTree = createChristmasTree(1.7, { lit: true, gifts: true, snowDusted: true });
-      finishTree.position.set(sx * 17.5, -2.5, -34);
-      this.root.add(startGift, finishTree);
+    for (const sx of [-6.2, 6.2]) {
+      this.addContactAoPad(sx, 0, -32.6, 1.8, 1.8);
     }
 
     for (const sx of [-6.2, 6.2]) {
       this.addCelebrationPyro(sx, 0, -37.2, 1.25);
     }
 
-    // Twilight Obstacle Course Backdrop Pillars, Multi-Layer Horizon Clouds & Sky Balloons
+    // Twilight Obstacle Course Backdrop Pillars, Animated Glowing Cloud Sea & Sky Balloons
+    const backCloudShader = this.createCloudFloorShaderMaterial(0x9aa9fa, 0x333b7e);
+    this.skyCloudFloorShader = backCloudShader;
     const backCloud = new THREE.Mesh(
-      new THREE.PlaneGeometry(280, 280).rotateX(-Math.PI / 2),
-      new THREE.MeshStandardMaterial({ color: 0x1e2554, roughness: 0.92 })
+      new THREE.PlaneGeometry(280, 280, 36, 36).rotateX(-Math.PI / 2),
+      backCloudShader
     );
     backCloud.position.y = -11;
     this.root.add(backCloud);
@@ -11505,12 +11600,13 @@ export class ArenaRenderer {
       for (const sx of [-1, 1]) {
         const pylon = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 1.2, 22 + (i % 3) * 6, 8), ironMat);
         pylon.position.set(sx * (19 + (i % 3) * 5), -2, gz);
-        const cap = new THREE.Mesh(
-          new THREE.SphereGeometry(1.1, 10, 8),
-          (i + (sx > 0 ? 1 : 0)) % 2 === 0 ? trimCyanMat : trimPinkMat
-        );
+        const accentMat = (i + (sx > 0 ? 1 : 0)) % 2 === 0 ? trimCyanMat : trimPinkMat;
+        const rimBand = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.14, 6, 16), accentMat);
+        rimBand.rotation.x = Math.PI / 2;
+        rimBand.position.set(sx * (19 + (i % 3) * 5), 5.2 + (i % 3) * 2.2, gz);
+        const cap = new THREE.Mesh(new THREE.SphereGeometry(1.1, 10, 8), accentMat);
         cap.position.set(sx * (19 + (i % 3) * 5), 9.5 + (i % 3) * 3, gz);
-        this.root.add(pylon, cap);
+        this.root.add(pylon, rimBand, cap);
       }
     }
 
@@ -11560,6 +11656,9 @@ export class ArenaRenderer {
     if (this.gauntletHammer2) this.gauntletHammer2.rotation.z = hm2;
     if (this.gauntletBeltTex) {
       this.gauntletBeltTex.offset.x = -(bOff * 0.5);
+    }
+    if (this.skyCloudFloorShader) {
+      this.skyCloudFloorShader.uniforms.uTime.value = time * 0.35;
     }
     for (let i = 0; i < this.gauntletCheckpointMats.length; i++) {
       this.gauntletCheckpointMats[i].emissiveIntensity = 1.05 + 0.42 * Math.sin(time * 4.2 + i * 1.6);
@@ -11611,12 +11710,6 @@ export class ArenaRenderer {
         const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.45, 10, 8), glowTrimMat);
         beacon.position.set(sx * 6.85, 10.8, sz * 6.85);
         this.root.add(beacon);
-
-        if (sz > 0) {
-          const towerWreath = createChristmasWreath(0.5);
-          towerWreath.position.set(sx * 6.85, 5.8, sz * 7.18);
-          this.root.add(towerWreath);
-        }
       }
     }
 
@@ -11632,12 +11725,6 @@ export class ArenaRenderer {
         this.root.add(beamZ);
       }
     }
-    this.root.add(
-      createFairyLightStrand(new THREE.Vector3(-6.85, 8.05, -6.85), new THREE.Vector3(6.85, 8.05, -6.85), 0.45, 13, 'warm'),
-      createFairyLightStrand(new THREE.Vector3(-6.85, 8.05, 6.85), new THREE.Vector3(6.85, 8.05, 6.85), 0.45, 13, 'warm'),
-      createFairyLightStrand(new THREE.Vector3(-6.85, 8.05, -6.85), new THREE.Vector3(-6.85, 8.05, 6.85), 0.45, 13, 'festive'),
-      createFairyLightStrand(new THREE.Vector3(6.85, 8.05, -6.85), new THREE.Vector3(6.85, 8.05, 6.85), 0.45, 13, 'festive')
-    );
 
     // Backlit Dusk Skyscraper Horizon Silhouettes & Dramatic Multi-Layer Cloud Floor
     const cloudBed = new THREE.Mesh(
@@ -11713,7 +11800,16 @@ export class ArenaRenderer {
       roughness: 0.68,
     });
     const floorTex = this.createPlazaFloorTexture();
-    const starDecalMat = new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.6, transparent: true, opacity: 0.38 });
+    const starDecalMat = new THREE.MeshStandardMaterial({
+      map: floorTex,
+      roughness: 0.6,
+      transparent: true,
+      opacity: 0.38,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -2,
+    });
     const winterSnowMat = makePbrMaterial('snowDriftFrost', {
       repeatX: 24,
       repeatY: 24,
@@ -11742,7 +11838,7 @@ export class ArenaRenderer {
     this.floorMeshes.push(deck);
 
     const emblemOverlay = new THREE.Mesh(new THREE.PlaneGeometry(21.6, 17.6).rotateX(-Math.PI / 2), starDecalMat);
-    emblemOverlay.position.y = 0.004;
+    emblemOverlay.position.y = 0.01;
     emblemOverlay.receiveShadow = true;
     this.root.add(emblemOverlay);
 
@@ -12339,11 +12435,15 @@ export class ArenaRenderer {
     this.root.add(iceApron);
 
     // Central cobblestone courtyard patio inlay + pulsing Hearth Warmth Radius Ring (r = 5.4m)
+    const cobbleInlayMat = cobbleMat.clone();
+    cobbleInlayMat.polygonOffset = true;
+    cobbleInlayMat.polygonOffsetFactor = -1;
+    cobbleInlayMat.polygonOffsetUnits = -1;
     const cobbleInlay = new THREE.Mesh(
       new THREE.RingGeometry(2.75, 5.25, 36).rotateX(-Math.PI / 2),
-      cobbleMat
+      cobbleInlayMat
     );
-    cobbleInlay.position.y = 0.004;
+    cobbleInlay.position.y = 0.01;
     cobbleInlay.receiveShadow = true;
     this.root.add(cobbleInlay);
 
@@ -12353,13 +12453,16 @@ export class ArenaRenderer {
       opacity: 0.56,
       side: THREE.DoubleSide,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
     });
     this.northPoleHearthRingMat = hearthRingMat;
     const hearthAuraRing = new THREE.Mesh(
       new THREE.RingGeometry(5.18, 5.46, 48).rotateX(-Math.PI / 2),
       hearthRingMat
     );
-    hearthAuraRing.position.y = 0.007;
+    hearthAuraRing.position.y = 0.016;
     this.root.add(hearthAuraRing);
 
     const hearthFloorGlow = new THREE.Mesh(
@@ -12370,9 +12473,12 @@ export class ArenaRenderer {
         opacity: 0.12,
         side: THREE.DoubleSide,
         depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -2,
       })
     );
-    hearthFloorGlow.position.y = 0.005;
+    hearthFloorGlow.position.y = 0.013;
     this.root.add(hearthFloorGlow);
 
     // 2) Central Raised Hearth Plinth: r = 2.85, top strictly y = 0.25 + Roaring Fire Core + Towering Christmas Tree
@@ -12382,6 +12488,7 @@ export class ArenaRenderer {
     plinth.castShadow = true;
     this.root.add(plinth);
     this.floorMeshes.push(plinth);
+    this.addContactAoPad(0, 0, 0, 6.9, 6.9);
 
     const plinthBrassRim = new THREE.Mesh(new THREE.TorusGeometry(2.86, 0.055, 8, 36), brassMat);
     plinthBrassRim.rotation.x = Math.PI / 2;
@@ -12836,6 +12943,9 @@ export class ArenaRenderer {
       opacity: 0.0,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     });
     this.studioWarningDiscMat = flashDiscMat;
     const flashDisc = new THREE.Mesh(new THREE.CircleGeometry(4.6, 40).rotateX(-Math.PI / 2), flashDiscMat);
@@ -12848,6 +12958,9 @@ export class ArenaRenderer {
       opacity: 0.55,
       side: THREE.DoubleSide,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
     });
     this.studioFlashRingMat = flashRingMat;
     const flashRing = new THREE.Mesh(
@@ -12873,6 +12986,7 @@ export class ArenaRenderer {
       ped.receiveShadow = true;
       this.root.add(ped);
       this.floorMeshes.push(ped);
+      this.addContactAoPad(b.x, 0, b.z, b.sx + 0.9, b.sz + 0.9);
 
       const trim = new THREE.Mesh(
         getStudioPrimitiveGeometry('prim_box'),
@@ -13043,6 +13157,7 @@ export class ArenaRenderer {
   private createMapPropVisual(p: MapPropSnapshot): MapPropVisual {
     if (p.kind === 'jump_pad') {
       const built = createDetailedJumpPad();
+      this.addContactAoPad(0, 0, 0, 2.2, 2.2, built.group, true);
       return {
         id: p.id,
         kind: p.kind,
@@ -13056,6 +13171,7 @@ export class ArenaRenderer {
 
     if (p.kind === 'hazard_button') {
       const built = createDetailedHazardButton();
+      this.addContactAoPad(0, 0, 0, 1.7, 1.7, built.group, true);
       return {
         id: p.id,
         kind: p.kind,
@@ -13068,6 +13184,7 @@ export class ArenaRenderer {
 
     if (p.kind === 'anchor_pillar') {
       const built = createDetailedAnchorPillar();
+      this.addContactAoPad(0, 0, 0, 2.1, 2.1, built.group, true);
       return {
         id: p.id,
         kind: p.kind,
@@ -13078,6 +13195,7 @@ export class ArenaRenderer {
     }
 
     const built = createDetailedDeckCannon();
+    this.addContactAoPad(0, 0, 0, 2.0, 2.0, built.group, true);
     return {
       id: p.id,
       kind: p.kind,

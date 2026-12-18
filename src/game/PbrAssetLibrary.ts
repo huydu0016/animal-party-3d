@@ -1502,18 +1502,21 @@ function buildBaseTextureSet(key: PbrMaterialKey): PbrTextureSet {
     map.colorSpace = THREE.SRGBColorSpace;
     map.wrapS = THREE.RepeatWrapping;
     map.wrapT = THREE.RepeatWrapping;
+    map.anisotropy = 4;
     map.needsUpdate = true;
 
     const normalMap = new THREE.CanvasTexture(normalCanvas);
     normalMap.colorSpace = THREE.NoColorSpace;
     normalMap.wrapS = THREE.RepeatWrapping;
     normalMap.wrapT = THREE.RepeatWrapping;
+    normalMap.anisotropy = 4;
     normalMap.needsUpdate = true;
 
     const roughnessMap = new THREE.CanvasTexture(rough.canvas);
     roughnessMap.colorSpace = THREE.NoColorSpace;
     roughnessMap.wrapS = THREE.RepeatWrapping;
     roughnessMap.wrapT = THREE.RepeatWrapping;
+    roughnessMap.anisotropy = 4;
     roughnessMap.needsUpdate = true;
 
     return {
@@ -1529,6 +1532,7 @@ function buildBaseTextureSet(key: PbrMaterialKey): PbrTextureSet {
 function cloneTextureView(baseTex: THREE.Texture, rx: number, ry: number): THREE.Texture {
   const clone = baseTex.clone();
   clone.repeat.set(rx, ry);
+  clone.anisotropy = Math.max(baseTex.anisotropy ?? 1, 4);
   clone.needsUpdate = true;
   return tagSharedPbr(clone);
 }
@@ -1571,10 +1575,14 @@ export function makePbrMaterial(
   const texSet = getPbrTextures(key, repeatX, repeatY);
   const defs = MATERIAL_DEFAULTS[key];
   const ns = normalStrength ?? defs.normalStrength;
+  // When a caller provides a custom procedural bumpMap (e.g. hero arena floor decks) without
+  // an explicit normalMap, suppress the generic library normalMap so mismatched tile seams
+  // don't double-perturb the surface or waste extra fragment texture fetches.
+  const useLibraryNormal = !(rest.bumpMap && rest.normalMap === undefined);
 
   return new THREE.MeshPhysicalMaterial({
     map: texSet.map,
-    normalMap: texSet.normalMap,
+    normalMap: useLibraryNormal ? texSet.normalMap : null,
     normalScale: new THREE.Vector2(ns, ns),
     roughnessMap: texSet.roughnessMap,
     roughness: defs.roughness,

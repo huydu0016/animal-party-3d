@@ -2,8 +2,10 @@ import type {
   GameEvent,
   GameSnapshot,
   LobbyState,
+  MapId,
   PlayerInput,
   RtcSignalPayload,
+  WeaponType,
 } from '../../shared/types';
 import type { WireSnapshot } from '../../shared/snapshotCodec';
 
@@ -13,6 +15,9 @@ export interface P2PManagerCallbacks {
   onGuestChannelOpen?: () => void;
   onPeerInput: (peerId: string, input: PlayerInput) => void;
   onPeerPlayAgain: (peerId: string) => void;
+  onPeerVoteMap?: (peerId: string, map: MapId) => void;
+  onPeerDojoSpawn?: (peerId: string, weapon: WeaponType) => void;
+  onPeerPlazaInteract?: (peerId: string) => void;
   onSnapshot: (snapshot: WireSnapshot | GameSnapshot) => void;
   onEvents: (events: GameEvent[]) => void;
   onHostBye: () => void;
@@ -28,7 +33,10 @@ type UnreliableWireMessage =
 type ReliableWireMessage =
   | { t: 'ev'; d: GameEvent[] }
   | { t: 'again' }
-  | { t: 'bye' };
+  | { t: 'bye' }
+  | { t: 'vote'; map: MapId }
+  | { t: 'dojo'; weapon: WeaponType }
+  | { t: 'plaza' };
 
 interface PeerLink {
   peerId: string;
@@ -237,12 +245,28 @@ export class P2PManager {
   }
 
   sendPlayAgainToHost(): void {
+    this.sendReliableToHost({ t: 'again' });
+  }
+
+  sendVoteMapToHost(map: MapId): void {
+    this.sendReliableToHost({ t: 'vote', map });
+  }
+
+  sendDojoSpawnToHost(weapon: WeaponType): void {
+    this.sendReliableToHost({ t: 'dojo', weapon });
+  }
+
+  sendPlazaInteractToHost(): void {
+    this.sendReliableToHost({ t: 'plaza' });
+  }
+
+  private sendReliableToHost(msg: ReliableWireMessage): void {
     if (this.disposed || this.isHost || !this.hostId) return;
     const link = this.peers.get(this.hostId);
     const ch = link?.reliable;
     if (!ch || ch.readyState !== 'open') return;
     try {
-      ch.send(JSON.stringify({ t: 'again' } satisfies ReliableWireMessage));
+      ch.send(JSON.stringify(msg));
     } catch {
       // ignore
     }
@@ -462,6 +486,12 @@ export class P2PManager {
         const msg = JSON.parse(String(ev.data)) as ReliableWireMessage;
         if (msg.t === 'again') {
           this.callbacks.onPeerPlayAgain(link.peerId);
+        } else if (msg.t === 'vote' && msg.map) {
+          this.callbacks.onPeerVoteMap?.(link.peerId, msg.map);
+        } else if (msg.t === 'dojo' && msg.weapon) {
+          this.callbacks.onPeerDojoSpawn?.(link.peerId, msg.weapon);
+        } else if (msg.t === 'plaza') {
+          this.callbacks.onPeerPlazaInteract?.(link.peerId);
         }
       } catch {
         // ignore

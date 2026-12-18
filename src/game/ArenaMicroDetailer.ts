@@ -1302,9 +1302,7 @@ function buildTrainDetails(parent: THREE.Group, updaters: UpdaterFn[]): void {
     trainHost.add(vent);
   }
 
-  // 2. Warm glowing clerestory coach windows & mini wreaths along carriage sides
-  const trainWreathsGroup = new THREE.Group();
-  trainHost.add(trainWreathsGroup);
+  // 2. Warm glowing clerestory coach windows along carriage sides
   for (const carX of [-9.2, 0]) {
     for (const side of [-1, 1]) {
       for (const wx of [-2.8, -0.95, 0.95, 2.8]) {
@@ -1315,15 +1313,8 @@ function buildTrainDetails(parent: THREE.Group, updaters: UpdaterFn[]): void {
         pane.castShadow = false;
         trainHost.add(frame, pane);
       }
-      const wreath = createChristmasWreath(0.26);
-      wreath.position.set(carX, -0.56, side * 3.26);
-      if (side < 0) wreath.rotation.y = Math.PI;
-      trainWreathsGroup.add(wreath);
     }
   }
-  updaters.push((_dt, time) => {
-    animateChristmasProps(trainWreathsGroup, time);
-  });
 
   // 3. Vintage railway signal lanterns on locomotive cheeks & swaying brass cabin bulkhead lanterns
   for (const side of [-1, 1]) {
@@ -1956,23 +1947,6 @@ function buildPirateDetails(parent: THREE.Group, updaters: UpdaterFn[]): void {
       host.add(davit);
       addHangingLantern(host, baseOffsetX + side * 4.64, 0.7, lz, 0xffbe55, updaters, lz + side);
     }
-
-    // 7. Festive holiday wreaths mounted along outer carved bulwarks & stern taffrail
-    const pirateWreaths = new THREE.Group();
-    for (const wz of [-5.2, 1.1]) {
-      const sideWreath = createChristmasWreath(0.32);
-      sideWreath.position.set(baseOffsetX + side * 4.48, 0.34, wz);
-      sideWreath.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
-      pirateWreaths.add(sideWreath);
-    }
-    const sternWreath = createChristmasWreath(0.38);
-    sternWreath.position.set(baseOffsetX, 1.24, -8.62);
-    sternWreath.rotation.y = Math.PI;
-    pirateWreaths.add(sternWreath);
-    host.add(pirateWreaths);
-    updaters.push((_dt, time) => {
-      animateChristmasProps(pirateWreaths, time);
-    });
   }
 
   updaters.push((_dt, time) => {
@@ -2221,17 +2195,8 @@ function buildCandyFactoryDetails(parent: THREE.Group, updaters: UpdaterFn[]): v
   }
   attachSteamSystem(parent, vatEmitters, 0xfff3e0, updaters, 0.36);
 
-  // 5. Festive gumdrop bunting along overhead hopper span
-  const strand = createFairyLightStrand(
-    new THREE.Vector3(-12.75, 4.1, -2.2),
-    new THREE.Vector3(12.75, 4.1, -2.2),
-    1.15,
-    13,
-    'festive'
-  );
-  parent.add(strand);
-
-  // 6. Sparkling sugar crystal ambient particles drifting above molten chocolate river & outer candy vats
+  // 5. Sparkling sugar crystal ambient particles drifting above molten chocolate river & outer candy vats
+  // (Foreground hopper-span wire removed so it never slices across the arena camera)
   const sugarCrystals: Array<{ x: number; y: number; z: number; rise: number; sway: number; scale: number; speed: number }> = [];
   for (let i = 0; i < 24; i++) {
     const isNorthRiver = i < 16;

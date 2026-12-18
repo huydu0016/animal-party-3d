@@ -160,7 +160,7 @@ function attachFurShellShader(mat: THREE.MeshStandardMaterial, spec: FurShellMat
         '#include <lights_fragment_end>',
         `#include <lights_fragment_end>
         float furNdotV = clamp(abs(dot(geometryNormal, geometryViewDir)), 0.0, 1.0);
-        float furRim = pow(1.0 - furNdotV, 2.4) * (0.14 + uFurLayer * 0.14);
+        float furRim = pow(1.0 - furNdotV, 2.3) * (0.16 + uFurLayer * 0.15);
         totalEmissiveRadiance += uFurRimColor * furRim * (0.45 + diffuseColor.rgb * 0.55);`
       );
   };
@@ -1329,6 +1329,183 @@ function gradeEmbeddedAlbedoTexture(
 }
 
 /**
+ * Draws a crisp golden paw-print emblem centered on Corgi's chest brass medallion UV oval
+ * (`u ≈ 0.675, v ≈ 0.095`, 1.92:1 UV aspect, rotated +90° so toes point world +Y),
+ * cleanly replacing the legacy engraved commercial mark on both albedo and normal maps.
+ */
+function drawCollarMedallionPawPath(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  drawShape: (fillStyle: string, offsetX: number, offsetY: number) => void,
+  styles: Array<{ color: string; dx: number; dy: number }>
+): void {
+  const cx = w * 0.675;
+  const cy = h * 0.095;
+  const unit = h * 0.056;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(1.92, 1.0);
+  ctx.rotate(Math.PI * 0.5);
+
+  const renderPaw = (dx: number, dy: number): void => {
+    // Central palm bean pad
+    ctx.beginPath();
+    ctx.ellipse(dx, dy + unit * 0.28, unit * 0.36, unit * 0.28, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Four symmetrical upper toe beans
+    const toes: ReadonlyArray<readonly [number, number, number, number, number]> = [
+      [-0.44, -0.1, 0.15, 0.21, -0.32],
+      [-0.16, -0.34, 0.16, 0.22, -0.1],
+      [0.16, -0.34, 0.16, 0.22, 0.1],
+      [0.44, -0.1, 0.15, 0.21, 0.32],
+    ];
+    for (const [tx, ty, rx, ry, rot] of toes) {
+      ctx.beginPath();
+      ctx.ellipse(dx + tx * unit, dy + ty * unit, rx * unit, ry * unit, rot, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  };
+
+  for (const st of styles) {
+    drawShape(st.color, st.dx, st.dy);
+    renderPaw(st.dx, st.dy);
+  }
+  ctx.restore();
+}
+
+function rebrandCorgiCollarAlbedo(origTex: THREE.Texture): THREE.Texture {
+  if (typeof document === 'undefined') return origTex;
+  const img = origTex.image as HTMLImageElement | HTMLCanvasElement | ImageBitmap | undefined;
+  if (!img) return origTex;
+  const w = (img as { width?: number }).width ?? 0;
+  const h = (img as { height?: number }).height ?? 0;
+  if (w < 32 || h < 32) return origTex;
+
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return origTex;
+    ctx.drawImage(img as CanvasImageSource, 0, 0, w, h);
+
+    // Sample clean brass surface color inside the medallion face (outside the legacy mark)
+    const sample = ctx.getImageData(Math.round(w * 0.51), Math.round(h * 0.08), 1, 1).data;
+    const br = sample[0] || 189;
+    const bg = sample[1] || 136;
+    const bb = sample[2] || 76;
+
+    // Smoothly paint over the legacy mark on the medallion face while keeping the outer collar intact
+    const cx = w * 0.675;
+    const cy = h * 0.095;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(1.92, 1.0);
+    const faceGrad = ctx.createRadialGradient(-h * 0.012, -h * 0.01, h * 0.006, 0, 0, h * 0.072);
+    faceGrad.addColorStop(0, `rgb(${Math.min(255, br + 16)},${Math.min(255, bg + 14)},${Math.min(255, bb + 10)})`);
+    faceGrad.addColorStop(0.85, `rgb(${br},${bg},${bb})`);
+    faceGrad.addColorStop(1, `rgb(${Math.max(0, br - 12)},${Math.max(0, bg - 10)},${Math.max(0, bb - 8)})`);
+    ctx.fillStyle = faceGrad;
+    ctx.beginPath();
+    ctx.arc(0, 0, h * 0.072, 0, Math.PI * 2);
+    ctx.fill();
+    // Subtle inner engraved gold ring accent
+    ctx.strokeStyle = `rgba(${Math.min(255, br + 44)},${Math.min(255, bg + 38)},${Math.min(255, bb + 18)},0.65)`;
+    ctx.lineWidth = Math.max(1, h * 0.006);
+    ctx.beginPath();
+    ctx.arc(0, 0, h * 0.062, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    // Embossed shadow + bright brushed-gold paw-print relief
+    drawCollarMedallionPawPath(
+      ctx,
+      w,
+      h,
+      (color) => {
+        ctx.fillStyle = color;
+      },
+      [
+        { color: `rgba(${Math.max(0, br - 54)},${Math.max(0, bg - 44)},${Math.max(0, bb - 28)},0.85)`, dx: 0.7, dy: 0.9 },
+        { color: `rgb(${Math.min(255, br + 56)},${Math.min(255, bg + 52)},${Math.min(255, bb + 26)})`, dx: 0, dy: 0 },
+      ]
+    );
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.flipY = origTex.flipY;
+    tex.wrapS = origTex.wrapS;
+    tex.wrapT = origTex.wrapT;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    tex.needsUpdate = true;
+    tex.userData = { sharedCustomGlb: true };
+    origTex.dispose();
+    return tex;
+  } catch {
+    return origTex;
+  }
+}
+
+function rebrandCorgiCollarNormal(origTex: THREE.Texture): THREE.Texture {
+  if (typeof document === 'undefined') return origTex;
+  const img = origTex.image as HTMLImageElement | HTMLCanvasElement | ImageBitmap | undefined;
+  if (!img) return origTex;
+  const w = (img as { width?: number }).width ?? 0;
+  const h = (img as { height?: number }).height ?? 0;
+  if (w < 32 || h < 32) return origTex;
+
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return origTex;
+    ctx.drawImage(img as CanvasImageSource, 0, 0, w, h);
+
+    // Flatten inner medallion face to neutral tangent normal (128,128,255), preserving outer gold rim bevel
+    const cx = w * 0.675;
+    const cy = h * 0.095;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(1.92, 1.0);
+    ctx.fillStyle = 'rgb(128,128,255)';
+    ctx.beginPath();
+    ctx.arc(0, 0, h * 0.068, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Subtle embossed paw-print bevel normals
+    drawCollarMedallionPawPath(
+      ctx,
+      w,
+      h,
+      (color) => {
+        ctx.fillStyle = color;
+      },
+      [
+        { color: 'rgb(166,162,248)', dx: -0.6, dy: -0.6 },
+        { color: 'rgb(92,96,248)', dx: 0.6, dy: 0.6 },
+        { color: 'rgb(128,128,255)', dx: 0, dy: 0 },
+      ]
+    );
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.flipY = origTex.flipY;
+    tex.wrapS = origTex.wrapS;
+    tex.wrapT = origTex.wrapT;
+    tex.colorSpace = THREE.NoColorSpace;
+    tex.anisotropy = 4;
+    tex.needsUpdate = true;
+    tex.userData = { sharedCustomGlb: true };
+    origTex.dispose();
+    return tex;
+  } catch {
+    return origTex;
+  }
+}
+
+/**
  * Generates per-vertex `aFurMask` (`vec2`: x=presence 0..1, y=length 0..1) on auto-rigged furry
  * species (`golden`, `husky`, `otter`) so Fur Shells stay crisp around eyes/nose/soles and lush
  * everywhere else.
@@ -2218,15 +2395,24 @@ export class CustomModelLoader {
         const origRough = typeof std.roughness === 'number' ? std.roughness : 0.76;
         const origMetal = typeof std.metalness === 'number' ? std.metalness : 0.02;
 
-        // Apply load-time in-memory color grading on native non-Corgi species textures
+        // Apply load-time in-memory color grading on native non-Corgi species textures,
+        // and rebrand Corgi's chest brass medallion into an embossed golden paw-print badge.
         let resolvedMap: THREE.Texture | null = std.map ?? null;
+        let resolvedNormalMap: THREE.Texture | null = std.normalMap ?? null;
         if (target === 'native' && resolvedMap) {
-          resolvedMap = gradeEmbeddedAlbedoTexture(animal, meshName || matName, resolvedMap);
+          if (animal === 'corgi' && isBuiltInCollarMesh) {
+            resolvedMap = rebrandCorgiCollarAlbedo(resolvedMap);
+            if (resolvedNormalMap) {
+              resolvedNormalMap = rebrandCorgiCollarNormal(resolvedNormalMap);
+            }
+          } else {
+            resolvedMap = gradeEmbeddedAlbedoTexture(animal, meshName || matName, resolvedMap);
+          }
         }
 
         tagSharedGlbTexture(resolvedMap, true, 4);
         tagSharedGlbTexture(std.emissiveMap, true, 2);
-        tagSharedGlbTexture(std.normalMap, false, 4);
+        tagSharedGlbTexture(resolvedNormalMap, false, 4);
         tagSharedGlbTexture(std.roughnessMap, false, 2);
         tagSharedGlbTexture(std.metalnessMap, false, 2);
         tagSharedGlbTexture(std.aoMap, false, 2);
@@ -2280,7 +2466,7 @@ export class CustomModelLoader {
         }
 
         let color = std.color ? std.color.clone() : new THREE.Color(0xffffff);
-        let normalMap = std.normalMap ?? null;
+        let normalMap = resolvedNormalMap;
         let normalScale = std.normalScale ? std.normalScale.clone() : new THREE.Vector2(1, 1);
         let roughness = std.roughnessMap ? Math.max(origRough, 0.88) : Math.max(origRough, 0.84);
         let metalness = 0.0;
@@ -2344,14 +2530,14 @@ export class CustomModelLoader {
             sheen = 0.0;
           }
         } else if (isGlossyEye) {
-          // Rich wet-glass Pixar acrylic eye finish
-          roughness = Math.min(origRough, 0.045);
+          // Rich wet-glass Pixar acrylic eye finish with crisp studio specular catchlights
+          roughness = Math.min(origRough, 0.035);
           metalness = Math.min(origMetal, 0.03);
           ior = 1.54;
-          reflectivity = 0.96;
-          envMapIntensity = 1.42;
+          reflectivity = 0.98;
+          envMapIntensity = 1.55;
           clearcoat = 1.0;
-          clearcoatRoughness = 0.02;
+          clearcoatRoughness = 0.015;
           sheen = 0.0;
           if (alphaTest > 0.38) {
             alphaTest = 0.36;
@@ -2649,7 +2835,10 @@ export class CustomModelLoader {
             shellMesh.castShadow = false;
             shellMesh.receiveShadow = false;
             shellMesh.frustumCulled = false;
-            shellMesh.renderOrder = i + 1;
+            // Keep renderOrder = 0 so Guard Bubbles, Frozen Ice Cubes, and front-facing VFX
+            // depth-sort properly in front of furry fighters; Three.js reversePainterSortStable
+            // preserves exact 0 -> 1 -> 2 shell layering via creation id tiebreaker.
+            shellMesh.renderOrder = 0;
             shellMesh.userData = {
               isCustomFurShell: true,
               furShellIndex: i,

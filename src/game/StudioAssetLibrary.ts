@@ -135,6 +135,7 @@ function loadTextureSafe(
           tex.wrapT = THREE.RepeatWrapping;
           tex.repeat.set(opts.repeatX ?? 1, opts.repeatY ?? 1);
         }
+        tex.anisotropy = 4;
         tagSharedPbr(tex);
         cachedTextures.set(url, tex);
         resolve(tex);
@@ -468,6 +469,7 @@ export function createFluffyStudioMarqueeSign(
 
         tex = new THREE.CanvasTexture(canvas);
         tex.colorSpace = THREE.SRGBColorSpace;
+        tex.anisotropy = 4;
         tagSharedPbr(tex);
         cachedMarqueeTextures.set(cacheKey, tex);
       }

@@ -44,6 +44,9 @@ export interface NetworkCallbacks {
   onSnapshot?: (snapshot: GameSnapshot) => void;
   onPeerInput?: (peerId: string, input: PlayerInput) => void;
   onPeerPlayAgain?: (peerId: string) => void;
+  onPeerVoteMap?: (peerId: string, map: MapId) => void;
+  onPeerDojoSpawn?: (peerId: string, weapon: WeaponType) => void;
+  onPeerPlazaInteract?: (peerId: string) => void;
   onHostBye?: () => void;
   onPing?: (pingMs: number) => void;
   onError?: (message: string) => void;
@@ -108,6 +111,15 @@ export class NetworkClient implements IGameSession {
       },
       onPeerPlayAgain: (peerId) => {
         this.callbacks.onPeerPlayAgain?.(peerId);
+      },
+      onPeerVoteMap: (peerId, map) => {
+        this.callbacks.onPeerVoteMap?.(peerId, map);
+      },
+      onPeerDojoSpawn: (peerId, weapon) => {
+        this.callbacks.onPeerDojoSpawn?.(peerId, weapon);
+      },
+      onPeerPlazaInteract: (peerId) => {
+        this.callbacks.onPeerPlazaInteract?.(peerId);
       },
       onSnapshot: (snap) => {
         this.handleIncomingP2PSnapshot(snap);
@@ -299,6 +311,10 @@ export class NetworkClient implements IGameSession {
   }
 
   spawnDojoWeapon(weapon: WeaponType): void {
+    if (this.transportMode === 'p2p-guest') {
+      this.p2p.sendDojoSpawnToHost(weapon);
+      return;
+    }
     this.send({ type: 'dojo_spawn_weapon', weapon });
   }
 
@@ -307,6 +323,10 @@ export class NetworkClient implements IGameSession {
   }
 
   sendPlazaInteract(): void {
+    if (this.transportMode === 'p2p-guest') {
+      this.p2p.sendPlazaInteractToHost();
+      return;
+    }
     this.send({ type: 'plaza_interact' });
   }
 
@@ -471,6 +491,10 @@ export class NetworkClient implements IGameSession {
   }
 
   voteMap(map: MapId): void {
+    if (this.transportMode === 'p2p-guest') {
+      this.p2p.sendVoteMapToHost(map);
+      return;
+    }
     this.send({ type: 'vote_map', map });
   }
 

@@ -40,6 +40,8 @@ export type MenuPreviewMove =
   | 'roundhouse'
   | 'sprint';
 
+export type PodiumEmote = 'wave' | 'laugh' | 'flex' | 'taunt' | 'jump';
+
 const SKIN_GOLD_LIGHT = new THREE.Color(0xffdc52);
 const SKIN_SAKURA_LIGHT = new THREE.Color(0xffb8d4);
 const COLOR_WHITE = new THREE.Color(0xffffff);
@@ -1183,40 +1185,48 @@ function blendProFighterGuardPose(
   idPhase: number,
   prof: SpeciesSkelProfile,
   hasWeapon: boolean,
-  w: number
+  w: number,
+  weaponType: WeaponType | null = null
 ): void {
   if (w <= 0.001) return;
   const bob = Math.sin(time * 8.6 + idPhase);
   const shift = Math.sin(time * 4.3 + idPhase);
   const crouchPulse = Math.max(0, -bob);
+  const isRanged =
+    weaponType === 'freeze' ||
+    weaponType === 'taser' ||
+    weaponType === 'plunger' ||
+    weaponType === 'leaf_blower';
+  const twoHandRanged = weaponType === 'plunger' || weaponType === 'leaf_blower';
 
-  const gPelvisYaw = -0.28 - shift * 0.035;
+  // Squared-up marksman stance for ranged weapons so muzzle aims dead-ahead along +Z; bladed boxer stance otherwise!
+  const gPelvisYaw = isRanged ? -0.04 - shift * 0.015 : -0.28 - shift * 0.035;
   const gPelvisPitch = 0.09 + crouchPulse * 0.03;
   const gPelvisRoll = -shift * 0.04;
-  const gSpineYaw = -0.2 - shift * 0.03;
-  const gSpinePitch = 0.16 + prof.stancePosturePitch * 0.5 + crouchPulse * 0.035;
+  const gSpineYaw = isRanged ? 0.04 + shift * 0.015 : -0.2 - shift * 0.03;
+  const gSpinePitch = (isRanged ? 0.1 : 0.16) + prof.stancePosturePitch * 0.5 + crouchPulse * 0.035;
   const gSpineRoll = shift * 0.03;
-  const gHeadYaw = 0.44 + shift * 0.05;
+  const gHeadYaw = isRanged ? 0.02 : 0.44 + shift * 0.05;
   const gHeadPitch = -0.07 - crouchPulse * 0.02;
-  const gHeadRoll = 0.04;
+  const gHeadRoll = isRanged ? 0.015 : 0.04;
 
-  const gLLegSwing = (-0.34 - shift * 0.05) * prof.legSwingScale;
-  const gRLegSwing = (0.36 + shift * 0.05) * prof.legSwingScale;
+  const gLLegSwing = ((isRanged ? -0.22 : -0.34) - shift * 0.05) * prof.legSwingScale;
+  const gRLegSwing = ((isRanged ? 0.24 : 0.36) + shift * 0.05) * prof.legSwingScale;
   const gLLegSpread = Math.max(0.11, prof.stanceLegSpread + 0.07);
   const gRLegSpread = -Math.max(0.11, prof.stanceLegSpread + 0.07);
-  const gRLegYaw = 0.18;
+  const gRLegYaw = isRanged ? 0.08 : 0.18;
   const gLKnee = 0.28 + crouchPulse * 0.09 + Math.max(0, shift) * 0.05;
   const gRKnee = 0.32 + crouchPulse * 0.09 + Math.max(0, -shift) * 0.05;
   const gRAnkle = 0.14 + Math.max(0, bob) * 0.05;
 
-  const gLArmDrop = -prof.ribArmDrop * 0.92;
-  const gRArmDrop = prof.ribArmDrop * (hasWeapon ? 0.84 : 0.95);
-  const gLArmSwing = -0.9 + bob * 0.05;
-  const gRArmSwing = hasWeapon ? -0.86 + bob * 0.04 : -0.78 - bob * 0.04;
-  const gLArmSpread = -0.22;
-  const gRArmSpread = hasWeapon ? 0.12 : 0.34;
-  const gLElbow = -1.26;
-  const gRElbow = hasWeapon ? 0.92 : 1.38;
+  const gLArmDrop = -prof.ribArmDrop * (twoHandRanged ? 0.86 : 0.92);
+  const gRArmDrop = prof.ribArmDrop * (isRanged ? 0.92 : hasWeapon ? 0.84 : 0.95);
+  const gLArmSwing = twoHandRanged ? -1.14 + bob * 0.03 : -0.9 + bob * 0.05;
+  const gRArmSwing = isRanged ? -0.94 + bob * 0.025 : hasWeapon ? -0.86 + bob * 0.04 : -0.78 - bob * 0.04;
+  const gLArmSpread = twoHandRanged ? -0.36 : -0.22;
+  const gRArmSpread = isRanged ? 0.1 : hasWeapon ? 0.12 : 0.34;
+  const gLElbow = twoHandRanged ? -0.66 : -1.26;
+  const gRElbow = isRanged ? 0.68 : hasWeapon ? 0.92 : 1.38;
 
   target.pelvisYaw = THREE.MathUtils.lerp(target.pelvisYaw, gPelvisYaw, w);
   target.pelvisPitch = THREE.MathUtils.lerp(target.pelvisPitch, gPelvisPitch, w);
@@ -1411,6 +1421,34 @@ const SCRATCH_X_AXIS = new THREE.Vector3(1, 0, 0);
 const SCRATCH_CHAIN_MAT = new THREE.Matrix4();
 const SCRATCH_THORAX_MAT = new THREE.Matrix4();
 const SCRATCH_BONE_CHAIN: THREE.Object3D[] = [];
+const SCRATCH_ELBOW_POS = new THREE.Vector3();
+const SCRATCH_FOREARM_DIR = new THREE.Vector3();
+const SCRATCH_FIST_UP_HINT = new THREE.Vector3();
+const SCRATCH_WEP_RIGHT = new THREE.Vector3();
+const SCRATCH_WEP_UP = new THREE.Vector3();
+const SCRATCH_WEP_BASIS = new THREE.Matrix4();
+const SCRATCH_WEP_OFFSET_QUAT = new THREE.Quaternion();
+const HELD_WEAPON_DYNAMIC_NAMES = new Set([
+  '__fuseSpark',
+  '__bombAura',
+  '__bombRing',
+  '__candyOrbiters',
+  '__candyStar',
+  'turbineFanL',
+  'turbineFanR',
+]);
+
+function isRangedWeaponType(w: WeaponType | null): boolean {
+  return w === 'freeze' || w === 'taser' || w === 'plunger' || w === 'leaf_blower';
+}
+
+function getWeaponBaseGripPitch(w: WeaponType | null): number {
+  if (!w) return 0;
+  if (isRangedWeaponType(w)) return -0.22;
+  if (w === 'shovel') return -0.64;
+  if (w === 'bomb' || w === 'sticky_bomb' || w === 'banana' || w === 'candy') return -0.46;
+  return -1.06;
+}
 
 interface CachedRigBones {
   pelvis?: CustomBoneBinding;
@@ -1634,6 +1672,11 @@ export interface WeaponModelHandle {
   fuseSpark: THREE.Mesh | null;
   bombBodyMat: THREE.MeshStandardMaterial | null;
   candyGlowMat: THREE.MeshStandardMaterial | null;
+  bombDangerAura?: THREE.Mesh | null;
+  bombDangerRing?: THREE.Mesh | null;
+  candyOrbiters?: THREE.Group | null;
+  turbineFanL?: THREE.Object3D | null;
+  turbineFanR?: THREE.Object3D | null;
 }
 
 export interface SkinMaterialBackup {
@@ -1677,6 +1720,8 @@ export interface AnimalRig {
   crownMesh: THREE.Group;
   frozenCube: THREE.Group;
   shockRing: THREE.Group;
+  universalXraySkull: THREE.Group;
+  universalXrayTorso: THREE.Group;
   guardBubbleMesh: THREE.Group;
   chargeGlow: THREE.Group;
   exhaustSweatGroup: THREE.Group;
@@ -2365,8 +2410,8 @@ export class AnimalMeshFactory {
     bindLazyDetachedNode(crownMesh, () => headPivot, (g) => this.populateCrownGroup(g));
 
     const dizzyRing = new THREE.Group();
-    dizzyRing.position.set(0, 1.02, 0);
-    bindLazyDetachedNode(dizzyRing, () => root, (g) => this.populateDizzyRingGroup(g));
+    dizzyRing.position.set(0, preset.crownLeaderY + 0.08, 0);
+    bindLazyDetachedNode(dizzyRing, () => headPivot, (g) => this.populateDizzyRingGroup(g));
 
     const powerAura = new THREE.Group();
     powerAura.position.set(0, -0.2, 0);
@@ -2390,6 +2435,14 @@ export class AnimalMeshFactory {
     const shockRing = new THREE.Group();
     shockRing.position.set(0, 0.14, 0);
     bindLazyDetachedNode(shockRing, () => bodyPivot, (g) => this.populateShockRingGroup(g));
+
+    const universalXraySkull = new THREE.Group();
+    bindLazyDetachedNode(universalXraySkull, () => headPivot, (g) => this.populateUniversalXraySkull(g));
+
+    const universalXrayTorso = new THREE.Group();
+    bindLazyDetachedNode(universalXrayTorso, () => customModelContainer, (g) =>
+      this.populateUniversalXrayTorso(g)
+    );
 
     const guardBubbleMesh = new THREE.Group();
     guardBubbleMesh.position.set(0, 0.18, 0.02);
@@ -2505,6 +2558,8 @@ export class AnimalMeshFactory {
       crownMesh,
       frozenCube,
       shockRing,
+      universalXraySkull,
+      universalXrayTorso,
       guardBubbleMesh,
       chargeGlow,
       exhaustSweatGroup,
@@ -3010,6 +3065,8 @@ export class AnimalMeshFactory {
       rig.streakFlameGroup,
       rig.frozenCube,
       rig.shockRing,
+      rig.universalXraySkull,
+      rig.universalXrayTorso,
       rig.guardBubbleMesh,
       rig.chargeGlow,
       rig.exhaustSweatGroup,
@@ -4007,22 +4064,64 @@ export class AnimalMeshFactory {
 
     this.syncEquippedWeapon(rig, snapshot.weaponType);
 
-    // Animate held bomb spark & pulsing red fuse warning
-    if (snapshot.weaponType === 'bomb') {
-      const bombHandle = rig.weaponHandles.get('bomb');
-      if (bombHandle) {
-        const urgency = options?.heldBombUrgency ?? 0.25;
-        const flashFreq = 7 + urgency * 24;
-        const flash = 0.5 + 0.5 * Math.sin(time * flashFreq);
-        if (bombHandle.bombBodyMat) {
-          bombHandle.bombBodyMat.emissive.setHex(0xff2a2a);
-          bombHandle.bombBodyMat.emissiveIntensity = flash * (0.45 + urgency * 1.1);
-        }
-        if (bombHandle.fuseSpark) {
-          bombHandle.fuseSpark.visible = true;
-          bombHandle.fuseSpark.scale.setScalar(0.85 + flash * (0.55 + urgency * 0.65));
-          bombHandle.fuseSpark.rotation.y = time * (10 + urgency * 12);
-          bombHandle.fuseSpark.rotation.z = time * 9;
+    // Animate held weapon live sub-FX (bomb fuse/danger aura, sticky_bomb LED, leaf_blower intake fans, candy orbiting stars!)
+    if (snapshot.weaponType) {
+      const wHandle = rig.weaponHandles.get(snapshot.weaponType);
+      if (wHandle) {
+        if (snapshot.weaponType === 'bomb') {
+          const urgency = options?.heldBombUrgency ?? 0.25;
+          const flashFreq = 7 + urgency * 24;
+          const flash = 0.5 + 0.5 * Math.sin(time * flashFreq);
+          if (wHandle.bombBodyMat) {
+            wHandle.bombBodyMat.emissive.setHex(0xff2a2a);
+            wHandle.bombBodyMat.emissiveIntensity = flash * (0.45 + urgency * 1.1);
+          }
+          if (wHandle.fuseSpark) {
+            wHandle.fuseSpark.visible = true;
+            wHandle.fuseSpark.scale.setScalar(0.85 + flash * (0.55 + urgency * 0.65));
+            wHandle.fuseSpark.rotation.y = time * (10 + urgency * 12);
+            wHandle.fuseSpark.rotation.z = time * 9;
+          }
+          const showDanger = urgency > 0.28;
+          if (wHandle.bombDangerAura) {
+            wHandle.bombDangerAura.visible = showDanger;
+            if (showDanger) {
+              const auraMat = wHandle.bombDangerAura.material as THREE.MeshBasicMaterial;
+              auraMat.opacity = (0.1 + urgency * 0.24) * (0.45 + 0.55 * flash);
+              wHandle.bombDangerAura.scale.setScalar(0.9 + flash * (0.16 + urgency * 0.3));
+            }
+          }
+          if (wHandle.bombDangerRing) {
+            wHandle.bombDangerRing.visible = showDanger;
+            if (showDanger) {
+              const ringMat = wHandle.bombDangerRing.material as THREE.MeshBasicMaterial;
+              ringMat.opacity = (0.24 + urgency * 0.48) * (0.4 + 0.6 * flash);
+              wHandle.bombDangerRing.scale.setScalar(0.88 + flash * (0.22 + urgency * 0.38));
+            }
+          }
+        } else if (snapshot.weaponType === 'sticky_bomb' && wHandle.fuseSpark) {
+          const blink = 0.5 + 0.5 * Math.sin(time * 8.5);
+          (wHandle.fuseSpark.material as THREE.MeshStandardMaterial).emissiveIntensity =
+            0.35 + blink * 0.72;
+          wHandle.fuseSpark.scale.setScalar(0.92 + blink * 0.16);
+        } else if (snapshot.weaponType === 'leaf_blower') {
+          const rpm = snapshot.action === 'punch' ? 38 : 15;
+          if (wHandle.turbineFanL) wHandle.turbineFanL.rotation.x = time * rpm;
+          if (wHandle.turbineFanR) wHandle.turbineFanR.rotation.x = -time * rpm;
+        } else if (snapshot.weaponType === 'candy') {
+          if (wHandle.candyGlowMat) {
+            wHandle.candyGlowMat.emissiveIntensity = 0.42 + Math.sin(time * 5.2) * 0.24;
+          }
+          if (wHandle.candyOrbiters) {
+            wHandle.candyOrbiters.rotation.y = -time * 3.2;
+            wHandle.candyOrbiters.position.y = 0.2 + Math.sin(time * 4.2) * 0.04;
+            const stars = wHandle.candyOrbiters.children;
+            for (let i = 0; i < stars.length; i++) {
+              const twinkle = 0.8 + 0.32 * Math.sin(time * 6.5 + i * 1.57);
+              stars[i].scale.setScalar(twinkle);
+              stars[i].rotation.z = time * 2.5 + i;
+            }
+          }
         }
       }
     }
@@ -4067,9 +4166,13 @@ export class AnimalMeshFactory {
 
     rig.frozenCube.visible = isFrozen;
     if (isFrozen) {
-      const thawShake = (snapshot.frozenTimer ?? 0) < 0.75 ? Math.sin(time * 42) * 0.025 : 0;
-      rig.frozenCube.rotation.y = thawShake;
-      rig.frozenCube.scale.setScalar(1 + Math.sin(time * 16) * 0.008);
+      const fRem = snapshot.frozenTimer ?? 0;
+      const thawRatio = fRem < 1.1 ? 1 - THREE.MathUtils.clamp(fRem / 1.1, 0, 1) : 0;
+      const crackleFreq = 36 + thawRatio * 28;
+      const thawShakeY = thawRatio > 0 ? Math.sin(time * crackleFreq) * (0.014 + thawRatio * 0.036) : 0;
+      const thawShakeZ = thawRatio > 0 ? Math.cos(time * (crackleFreq * 1.23)) * (0.008 + thawRatio * 0.022) : 0;
+      rig.frozenCube.rotation.set(thawShakeZ * 0.6, thawShakeY, thawShakeZ);
+      rig.frozenCube.scale.setScalar(1 + Math.sin(time * (14 + thawRatio * 24)) * (0.008 + thawRatio * 0.014));
     }
 
     rig.shockRing.visible = isShocked;
@@ -4081,8 +4184,11 @@ export class AnimalMeshFactory {
 
     rig.dizzyRing.visible = isKo;
     if (isKo) {
+      const baseCrownLocalY = rig.customGlbFit
+        ? Math.max(0.24, rig.customGlbFit.crownY - rig.customBaseHeadPivotPos.y + 0.12)
+        : 0.34;
       rig.dizzyRing.rotation.y = time * 4.5;
-      rig.dizzyRing.position.y = 0.74 + Math.sin(time * 6) * 0.05;
+      rig.dizzyRing.position.set(0, baseCrownLocalY + Math.sin(time * 6) * 0.035, 0.02);
     }
 
     const hasPower = snapshot.powerTimer > 0;
@@ -4413,21 +4519,21 @@ export class AnimalMeshFactory {
     if (isCarried) {
       const grabPart = snapshot.grabPart ?? 'body';
       if (grabPart === 'foot') {
-        bodyPosY = 0.08 + Math.sin(time * 11) * 0.04;
-        bodyRotX = Math.PI * 0.88 + Math.sin(time * 10) * 0.22;
-        bodyRotZ = Math.sin(time * 12) * 0.32;
+        bodyPosY = -0.48 + Math.sin(time * 11) * 0.035;
+        bodyRotX = Math.PI * 0.88 + Math.sin(time * 10) * 0.2;
+        bodyRotZ = Math.sin(time * 12) * 0.28;
       } else if (grabPart === 'head') {
-        bodyPosY = -0.08;
-        bodyRotX = 0.36 + Math.sin(time * 11) * 0.18;
-        bodyRotZ = Math.sin(time * 13) * 0.26;
+        bodyPosY = -0.6;
+        bodyRotX = 0.36 + Math.sin(time * 11) * 0.16;
+        bodyRotZ = Math.sin(time * 13) * 0.24;
       } else if (isKo) {
-        bodyPosY = 0.02;
-        bodyRotX = 0.95 + Math.sin(time * 9) * 0.22;
-        bodyRotZ = Math.sin(time * 12) * 0.34;
+        bodyPosY = -0.66;
+        bodyRotX = Math.PI * 0.46 + Math.sin(time * 9) * 0.14;
+        bodyRotZ = Math.sin(time * 12) * 0.24;
       } else {
-        bodyPosY = -0.04;
-        bodyRotX = -0.24;
-        bodyRotZ = Math.sin(time * 15) * 0.24;
+        bodyPosY = -0.56;
+        bodyRotX = -0.22;
+        bodyRotZ = Math.sin(time * 15) * 0.22;
       }
     } else {
       const weapon = snapshot.weaponType;
@@ -4647,9 +4753,11 @@ export class AnimalMeshFactory {
           break;
         }
         case 'carrying': {
-          bodyRotX = -0.1;
-          bodyRotZ = (isMoving ? swing * 0.2 : 0) + Math.sin(time * 6.5) * 0.06;
-          bodyPosY = -0.12 + (isMoving ? Math.abs(swing) * 0.05 : 0);
+          const struggle = THREE.MathUtils.clamp(snapshot.struggleProgress ?? 0, 0, 1);
+          const strainSway = Math.sin(time * (7.5 + struggle * 8.5)) * (0.045 + struggle * 0.085);
+          bodyRotX = -0.08 + Math.abs(strainSway) * 0.25;
+          bodyRotZ = (isMoving ? swing * 0.16 : 0) + strainSway;
+          bodyPosY = -0.14 - struggle * 0.025 + (isMoving ? Math.abs(swing) * 0.045 : 0);
           break;
         }
         case 'ledge_grab': {
@@ -5483,7 +5591,13 @@ export class AnimalMeshFactory {
     rig.customModelContainer.scale.set(csxz, csy, csxz);
   }
 
-  public updatePodiumPose(rig: AnimalRig, dt: number, time: number, rank: number): void {
+  public updatePodiumPose(
+    rig: AnimalRig,
+    dt: number,
+    time: number,
+    rank: number,
+    emote?: PodiumEmote | null
+  ): void {
     if (!rig.hasCustomModel) {
       rig.root.visible = false;
       return;
@@ -5496,6 +5610,8 @@ export class AnimalMeshFactory {
     rig.streakFlameGroup.visible = false;
     rig.frozenCube.visible = false;
     rig.shockRing.visible = false;
+    rig.universalXraySkull.visible = false;
+    rig.universalXrayTorso.visible = false;
     rig.guardBubbleMesh.visible = false;
     rig.chargeGlow.visible = false;
     rig.exhaustSweatGroup.visible = false;
@@ -5508,11 +5624,19 @@ export class AnimalMeshFactory {
     rig.bodyPivot.visible = true;
     rig.curSizeScale = 1;
     rig.root.scale.setScalar(1);
-    if (rig.appliedChillQuant !== 0 || rig.hitFlashTimer > 0 || rig.hitFlashApplied) {
+    if (
+      rig.appliedChillQuant !== 0 ||
+      rig.hitFlashTimer > 0 ||
+      rig.hitFlashApplied ||
+      rig.customXrayDimmed
+    ) {
       rig.curChillProgress = 0;
       rig.appliedChillQuant = 0;
       rig.hitFlashTimer = 0;
       rig.hitFlashApplied = false;
+      if (rig.customXrayDimmed) {
+        this.setCustomXrayState(rig, false, false);
+      }
       this.applySkinAndChill(rig);
     }
     rig.crownMesh.visible = rig.loadout.head !== 'crown' && rank === 0;
@@ -5525,14 +5649,33 @@ export class AnimalMeshFactory {
       rig.customMixer.update(dt);
     }
 
-    const phase = time + rank * 0.7;
+    const phase = time + rank * 0.75;
     const isChamp = rank === 0;
-    const hop = evaluateJoyfulHop(phase * (isChamp ? 11.2 : 8.6));
-    const podiumBodyY = -0.06 - hop.cushion * (isChamp ? 0.045 : 0.025) + hop.air * (isChamp ? 0.24 : 0.11);
-    const podiumBodyRotY = hop.yawGroove * (isChamp ? 0.26 : 0.14);
-    const podiumBodyRotZ = hop.altSway * (isChamp ? 0.08 : 0.045);
-    const podiumScarfX = (isChamp ? 0.34 : 0.2) + hop.air * (isChamp ? 0.32 : 0.15);
-    const podiumCapeX = (isChamp ? 0.36 : 0.2) + hop.air * (isChamp ? 0.36 : 0.16);
+    const isSilver = rank === 1;
+    const isJumpEmote = emote === 'jump';
+    const hopRate = isJumpEmote ? 13.8 : isChamp ? 11.2 : 6.4;
+    const hop = evaluateJoyfulHop(phase * hopRate);
+    const airGain = isJumpEmote ? 0.34 : isChamp ? 0.24 : 0;
+    const cushionGain = isJumpEmote ? 0.065 : isChamp ? 0.045 : 0.018;
+
+    let podiumBodyY = -0.06 - hop.cushion * cushionGain + hop.air * airGain;
+    let podiumBodyRotX = 0;
+    let podiumBodyRotY = isChamp ? hop.yawGroove * 0.26 : Math.sin(phase * 2.4) * 0.1;
+    let podiumBodyRotZ = isChamp ? hop.altSway * 0.08 : Math.sin(phase * 3.1) * 0.035;
+    if (emote === 'laugh') {
+      podiumBodyY = -0.08 + Math.abs(Math.sin(time * 16)) * 0.03;
+      podiumBodyRotX = -0.1 + Math.sin(time * 16) * 0.08;
+    } else if (emote === 'flex') {
+      podiumBodyY = -0.07;
+      podiumBodyRotX = -0.08;
+      podiumBodyRotY = Math.sin(time * 3.2) * 0.18;
+    } else if (emote === 'taunt') {
+      podiumBodyRotY = Math.sin(time * 7.5) * 0.22;
+      podiumBodyRotZ = Math.cos(time * 7.5) * 0.09;
+    }
+
+    const podiumScarfX = (isChamp || isJumpEmote ? 0.34 : 0.18) + hop.air * (isJumpEmote ? 0.42 : isChamp ? 0.32 : 0.06);
+    const podiumCapeX = (isChamp || isJumpEmote ? 0.36 : 0.18) + hop.air * (isJumpEmote ? 0.46 : isChamp ? 0.36 : 0.08);
 
     this.applyDampedJoints(
       rig,
@@ -5541,7 +5684,7 @@ export class AnimalMeshFactory {
       podiumBodyY,
       1,
       1,
-      0,
+      podiumBodyRotX,
       podiumBodyRotY,
       podiumBodyRotZ,
       podiumScarfX,
@@ -5550,26 +5693,33 @@ export class AnimalMeshFactory {
       hop.altSway * -0.16
     );
 
-    const podiumWingTarget = Math.sin(phase * (isChamp ? 13.5 : 9.5)) * (isChamp ? 0.36 : 0.22);
+    const podiumWingTarget =
+      Math.sin(phase * (isChamp || isJumpEmote ? 13.5 : 8.2)) * (isJumpEmote ? 0.46 : isChamp ? 0.36 : 0.18);
     this.applyWingFlutter(rig, podiumWingTarget, dt);
     this.applyFestiveHeadMotion(
       rig,
       phase,
-      isChamp ? 0.95 : 0.55,
-      hop.cushion * 0.24 - hop.air * 0.3
+      isChamp || Boolean(emote) ? 0.95 : 0.52,
+      hop.cushion * 0.24 - hop.air * (airGain > 0 ? 0.32 : 0.08)
     );
 
     if (rig.customExtras?.hasSkeleton) {
-      this.updateCustomMenuSkeleton(rig, dt, phase * (isChamp ? 1 : 8.6 / 11.2), true);
+      this.updateCustomPodiumSkeleton(rig, dt, time, phase, rank, emote ?? null);
     } else {
       rig.headPivot.rotation.set(0, 0, 0);
       this.setCustomEyeExpression(rig, 'squint');
     }
 
-    const targetSq = hop.air * (isChamp ? 0.15 : 0.08) - hop.cushion * (isChamp ? 0.12 : 0.07);
-    const targetRotX = -hop.air * (isChamp ? 0.085 : 0.04) + hop.cushion * 0.04;
-    const targetRotY = hop.yawGroove * (isChamp ? 0.2 : 0.12);
-    const targetRotZ = hop.altSway * (0.04 + hop.air * 0.065);
+    const targetSq =
+      emote === 'laugh'
+        ? Math.sin(time * 16) * 0.09
+        : emote === 'flex'
+        ? 0.06
+        : hop.air * (isJumpEmote ? 0.2 : isChamp ? 0.15 : 0.02) -
+          hop.cushion * (isJumpEmote ? 0.16 : isChamp ? 0.12 : isSilver ? 0.04 : 0.03);
+    const targetRotX = -hop.air * (isJumpEmote ? 0.12 : isChamp ? 0.085 : 0) + hop.cushion * 0.035;
+    const targetRotY = isChamp || isJumpEmote ? hop.yawGroove * 0.2 : Math.sin(phase * 2.4) * 0.09;
+    const targetRotZ = isChamp || isJumpEmote ? hop.altSway * (0.04 + hop.air * 0.065) : Math.sin(phase * 3.1) * 0.03;
 
     stepSpring1D(rig.curCustomRotX, rig.customRotVelX, targetRotX, 28, 0.72, dt);
     rig.curCustomRotX = SCRATCH_SPRING_VAL;
@@ -5589,7 +5739,7 @@ export class AnimalMeshFactory {
 
     const csy = 1 + rig.curCustomSquash;
     const csxz = 1 / Math.sqrt(Math.max(0.72, csy));
-    const podiumLift = hop.air * (isChamp ? 0.25 : 0.11);
+    const podiumLift = hop.air * (isJumpEmote ? 0.34 : isChamp ? 0.25 : 0);
     const totalRotX = rig.bodyPivot.rotation.x + rig.curCustomRotX;
     const totalRotZ = rig.bodyPivot.rotation.z + rig.curCustomRotZ;
     const soleGain = SPECIES_SKEL_PROFILE[rig.animal]?.soleDropGain ?? 0.06;
@@ -6556,6 +6706,242 @@ export class AnimalMeshFactory {
     this.syncCustomBoneAttachments(rig);
   }
 
+  private updateCustomPodiumSkeleton(
+    rig: AnimalRig,
+    dt: number,
+    time: number,
+    phase: number,
+    rank: number,
+    emote: PodiumEmote | null
+  ): void {
+    const extras = rig.customExtras;
+    if (!extras?.hasSkeleton) return;
+    if (rig.customXrayDimmed) {
+      this.setCustomXrayState(rig, false, false);
+    }
+
+    const prof = SPECIES_SKEL_PROFILE[rig.animal] ?? SPECIES_SKEL_PROFILE.corgi;
+    const idPhase = (rig.blinkOffset ?? 0) * 1.7;
+    const target = resetCustomSkeletalState(SCRATCH_TARGET_SKEL, rig.animal);
+    let poseKey = rank === 0 ? 'podium_1st' : rank === 1 ? 'podium_2nd' : 'podium_3rd';
+    let transitionDur = 0.14;
+
+    if (emote === 'wave') {
+      poseKey = 'podium_emote_wave';
+      transitionDur = 0.1;
+      const wave = Math.sin(time * 13.5);
+      const waveCos = Math.cos(time * 13.5);
+      target.rShoulderShrug = 0.2;
+      target.rArmDrop = prof.ribArmDrop * 0.68;
+      target.rArmSwing = -2.32 + waveCos * 0.14;
+      target.rArmSpread = 0.24 + wave * 0.26;
+      target.rElbow = 0.42 + wave * 0.16;
+      target.rWristFlex = waveCos * 0.36;
+      target.rFistCurl = 0.0;
+      target.lArmDrop = -prof.ribArmDrop * 0.62;
+      target.lArmSwing = 0.18;
+      target.lArmSpread = -0.3;
+      target.lElbow = -1.16;
+      target.lFistCurl = 0.85;
+      target.pelvisRoll = -0.09;
+      target.spineRoll = 0.07;
+      target.headRoll = 0.15 * prof.curiousTiltGain;
+      target.headPitch = -0.08;
+      target.jawOpen = 0.28;
+      target.tonguePitch = 0.22;
+      target.tailWagY = Math.sin(time * 14) * 0.6 * prof.tailWagScale;
+      this.setCustomEyeExpression(rig, 'squint');
+    } else if (emote === 'laugh') {
+      poseKey = 'podium_emote_laugh';
+      transitionDur = 0.095;
+      const chuckle = Math.sin(time * 16);
+      target.lShoulderShrug = 0.14 + Math.max(0, chuckle) * 0.14;
+      target.rShoulderShrug = 0.14 + Math.max(0, chuckle) * 0.14;
+      target.lArmDrop = -prof.ribArmDrop * 0.92;
+      target.rArmDrop = prof.ribArmDrop * 0.92;
+      target.lArmSwing = -0.86 + chuckle * 0.16;
+      target.rArmSwing = -0.86 + chuckle * 0.16;
+      target.lArmSpread = -0.38;
+      target.rArmSpread = 0.38;
+      target.lElbow = -1.24;
+      target.rElbow = 1.24;
+      target.lFistCurl = 0.4;
+      target.rFistCurl = 0.4;
+      target.lKnee = 0.22 + Math.max(0, -chuckle) * 0.18;
+      target.rKnee = 0.22 + Math.max(0, -chuckle) * 0.18;
+      target.spinePitch = -0.14 + chuckle * 0.1;
+      target.headPitch = -0.24 + chuckle * 0.12;
+      target.jawOpen = 0.4 + Math.max(0, chuckle) * 0.1;
+      target.tonguePitch = 0.28;
+      target.earFlop = -chuckle * 0.24 * Math.max(0.7, prof.earBounceScale);
+      target.tailWagY = Math.sin(time * 15) * 0.56 * prof.tailWagScale;
+      this.setCustomEyeExpression(rig, 'squint');
+    } else if (emote === 'flex') {
+      poseKey = 'podium_emote_flex';
+      transitionDur = 0.11;
+      const pump = Math.sin(time * 8.5);
+      target.lShoulderShrug = 0.24;
+      target.rShoulderShrug = 0.24;
+      target.lArmDrop = -0.12;
+      target.rArmDrop = 0.12;
+      target.lArmSwing = -1.52;
+      target.rArmSwing = -1.52;
+      target.lArmSpread = 0.08;
+      target.rArmSpread = -0.08;
+      target.lElbow = -1.36 - Math.max(0, pump) * 0.14;
+      target.rElbow = 1.36 + Math.max(0, pump) * 0.14;
+      target.lWristFlex = -0.24;
+      target.rWristFlex = 0.24;
+      target.lFistCurl = 1.0;
+      target.rFistCurl = 1.0;
+      target.lLegSpread = 0.15;
+      target.rLegSpread = -0.15;
+      target.lKnee = 0.22;
+      target.rKnee = 0.22;
+      target.spinePitch = -0.16;
+      target.spineYaw = Math.sin(time * 3.2) * 0.18;
+      target.headPitch = -0.1;
+      target.jawOpen = 0.18;
+      target.tailWagY = Math.sin(time * 11) * 0.44 * prof.tailWagScale;
+      this.setCustomEyeExpression(rig, 'squint');
+    } else if (emote === 'taunt') {
+      poseKey = 'podium_emote_taunt';
+      transitionDur = 0.1;
+      const sway = Math.sin(time * 7.5);
+      const beckon = Math.sin(time * 14);
+      target.pelvisRoll = sway * 0.2;
+      target.pelvisYaw = sway * 0.22;
+      target.spineRoll = -sway * 0.16;
+      target.spineYaw = -sway * 0.18;
+      target.rArmDrop = prof.ribArmDrop * 0.86;
+      target.rArmSwing = -1.26;
+      target.rArmSpread = 0.08;
+      target.rElbow = 0.78 + Math.max(0, beckon) * 0.42;
+      target.rWristFlex = beckon * 0.34;
+      target.rFistCurl = 0.25;
+      target.lArmDrop = -prof.ribArmDrop * 0.6;
+      target.lArmSwing = 0.2;
+      target.lArmSpread = -0.3;
+      target.lElbow = -1.16;
+      target.lKnee = Math.max(0, -sway) * 0.34;
+      target.rKnee = Math.max(0, sway) * 0.34;
+      target.headRoll = -sway * 0.16 * prof.curiousTiltGain;
+      target.jawOpen = 0.32;
+      target.tonguePitch = 0.34;
+      target.tongueWag = sway * 0.28;
+      target.tailWagY = -sway * 0.64 * prof.tailWagScale;
+      this.setCustomEyeExpression(rig, 'squint');
+    } else if (emote === 'jump' || rank === 0) {
+      // Rank 1st Champion (or Live Jump Emote): triumphant skyward V-cheer hop & proud chest puff!
+      poseKey = emote === 'jump' ? 'podium_emote_jump' : 'podium_1st';
+      transitionDur = 0.12;
+      const hop = evaluateJoyfulHop(phase * (emote === 'jump' ? 13.8 : 11.2));
+      const waveArm = Math.sin(phase * 13.5) * 0.16;
+      target.lShoulderShrug = 0.22 * (0.6 + 0.4 * hop.air);
+      target.rShoulderShrug = 0.22 * (0.6 + 0.4 * hop.air);
+      target.lArmDrop = -prof.ribArmDrop * 0.7;
+      target.rArmDrop = prof.ribArmDrop * 0.7;
+      target.lArmSwing = -2.36 - 0.18 * hop.air + hop.cushion * 0.22;
+      target.rArmSwing = -2.36 - 0.18 * hop.air + hop.cushion * 0.22;
+      target.lArmSpread = -0.24 - waveArm;
+      target.rArmSpread = 0.24 + waveArm;
+      target.lElbow = -0.34 - hop.cushion * 0.24;
+      target.rElbow = 0.34 + hop.cushion * 0.24;
+      target.lWristFlex = Math.cos(phase * 13.5) * 0.22;
+      target.rWristFlex = -Math.cos(phase * 13.5) * 0.22;
+      target.lFistCurl = 0.85;
+      target.rFistCurl = 0.85;
+      target.lLegSwing = (-0.22 * hop.air + hop.altSway * 0.26 * hop.air - 0.18 * hop.cushion) * prof.legSwingScale;
+      target.rLegSwing = (-0.22 * hop.air - hop.altSway * 0.26 * hop.air - 0.18 * hop.cushion) * prof.legSwingScale;
+      target.lKnee = (hop.cushion * 0.54 + hop.air * Math.max(0, -hop.altSway) * 0.34) * prof.legSwingScale;
+      target.rKnee = (hop.cushion * 0.54 + hop.air * Math.max(0, hop.altSway) * 0.34) * prof.legSwingScale;
+      target.lAnkle = -0.22 * hop.air + 0.12 * hop.cushion;
+      target.rAnkle = -0.22 * hop.air + 0.12 * hop.cushion;
+      target.pelvisRoll = -hop.altSway * 0.1;
+      target.pelvisPitch = hop.cushion * 0.12 - hop.air * 0.06;
+      target.spinePitch = -0.14 * hop.air + 0.1 * hop.cushion;
+      target.spineYaw = hop.yawGroove * 0.22;
+      target.headPitch = -0.14 * hop.air + 0.06 * hop.cushion;
+      target.headRoll = hop.altSway * 0.11 * prof.curiousTiltGain;
+      target.earFlop = (hop.cushion * 0.24 - hop.air * 0.26) * Math.max(0.7, prof.earBounceScale);
+      target.jawOpen = 0.3 + hop.air * 0.12;
+      target.tonguePitch = 0.26;
+      target.tongueWag = Math.sin(phase * 9.5) * 0.2;
+      target.collarSwingX = -hop.air * 0.3 + hop.cushion * 0.14;
+      target.tailWagY = Math.sin(phase * 14.5 + idPhase) * 0.62 * prof.tailWagScale;
+      target.tailWagX = prof.tailBasePitch + hop.air * 0.22;
+      this.setCustomEyeExpression(rig, 'squint');
+    } else if (rank === 1) {
+      // Rank 2nd Silver: sportsmanlike rhythmic applause + proud appreciative head-nod!
+      const clapWave = Math.sin(phase * 9.4);
+      const clapClose = Math.max(0, clapWave);
+      const sway = Math.sin(phase * 2.4);
+      target.pelvisRoll = sway * 0.08;
+      target.pelvisYaw = sway * 0.1;
+      target.spineYaw = -sway * 0.08;
+      target.spinePitch = -0.04;
+      target.lShoulderProtract = 0.18;
+      target.rShoulderProtract = 0.18;
+      target.lArmDrop = -prof.ribArmDrop * 0.94;
+      target.rArmDrop = prof.ribArmDrop * 0.94;
+      target.lArmSwing = -1.06 - clapClose * 0.06;
+      target.rArmSwing = -1.06 - clapClose * 0.06;
+      target.lArmSpread = THREE.MathUtils.lerp(-0.18, -0.44, clapClose);
+      target.rArmSpread = THREE.MathUtils.lerp(0.18, 0.44, clapClose);
+      target.lElbow = -0.88;
+      target.rElbow = 0.88;
+      target.lFistCurl = 0.05;
+      target.rFistCurl = 0.05;
+      target.lKnee = Math.max(0, -sway) * 0.16;
+      target.rKnee = Math.max(0, sway) * 0.16;
+      target.headPitch = -0.04 + Math.sin(phase * 4.7) * 0.09;
+      target.headRoll = sway * 0.08 * prof.curiousTiltGain;
+      target.jawOpen = 0.14 + clapClose * 0.08;
+      target.tailWagY = Math.sin(phase * 8.5 + idPhase) * 0.42 * prof.tailWagScale;
+      this.setCustomEyeExpression(
+        rig,
+        isOrganicBlinkActive(time, rig.blinkOffset) ? 'blink' : 'squint'
+      );
+    } else {
+      // Rank 3rd Bronze: playful sheepish head-scratch with right paw + determined left fist-pump!
+      const scratch = Math.sin(phase * 11.5);
+      const pump = Math.max(0, Math.sin(phase * 4.2));
+      const idle = evaluateOrganicIdle(time, idPhase, rig.animal, prof);
+      target.pelvisRoll = idle.pelvisRoll * 1.2;
+      target.pelvisYaw = idle.pelvisYaw;
+      target.lKnee = idle.lKnee + 0.06;
+      target.rKnee = idle.rKnee + 0.08;
+      target.rShoulderShrug = 0.22;
+      target.rArmDrop = prof.ribArmDrop * 0.64;
+      target.rArmSwing = -2.14 + scratch * 0.08;
+      target.rArmSpread = 0.3;
+      target.rElbow = 1.38 + scratch * 0.14;
+      target.rWristFlex = scratch * 0.24;
+      target.rFistCurl = 0.25;
+      target.lShoulderShrug = 0.08 + pump * 0.12;
+      target.lArmDrop = -prof.ribArmDrop * 0.88;
+      target.lArmSwing = -0.94 - pump * 0.28;
+      target.lArmSpread = -0.22;
+      target.lElbow = -1.18;
+      target.lFistCurl = 1.0;
+      target.spinePitch = idle.spinePitch;
+      target.spineRoll = -0.06;
+      target.headRoll = 0.16 * prof.curiousTiltGain;
+      target.headPitch = 0.05 + scratch * 0.03;
+      target.jawOpen = 0.16;
+      target.tonguePitch = 0.18;
+      target.tailWagY = Math.sin(phase * 7.2 + idPhase) * 0.36 * prof.tailWagScale;
+      this.setCustomEyeExpression(
+        rig,
+        isOrganicBlinkActive(time, rig.blinkOffset) ? 'blink' : 'neutral'
+      );
+    }
+
+    this.stepCustomSkeletonHybrid(rig, target, poseKey, transitionDur, dt);
+    this.applyCustomSkeletonPose(rig);
+    this.syncCustomBoneAttachments(rig);
+  }
+
   private updateCustomCombatSkeleton(
     rig: AnimalRig,
     snapshot: FighterSnapshot,
@@ -6723,10 +7109,13 @@ export class AnimalMeshFactory {
       transitionDur = 0.07;
       const flail = Math.sin(time * 18);
       const flailCos = Math.cos(time * 18);
-      target.lArmDrop = prof.raiseArmDrop * 0.72 + flail * 0.28;
-      target.rArmDrop = -prof.raiseArmDrop * 0.72 - flail * 0.28;
-      target.lArmSwing = 0.28;
-      target.rArmSwing = 0.28;
+      const byFoot = snapshot.grabPart === 'foot';
+      target.lArmDrop = -prof.ribArmDrop * (byFoot ? 0.68 : 0.42) + flail * 0.24;
+      target.rArmDrop = prof.ribArmDrop * (byFoot ? 0.68 : 0.42) - flail * 0.24;
+      target.lArmSwing = (byFoot ? -2.18 : -1.28) + flailCos * 0.34;
+      target.rArmSwing = (byFoot ? -2.18 : -1.28) - flailCos * 0.34;
+      target.lElbow = -0.46 - Math.max(0, flail) * 0.34;
+      target.rElbow = 0.46 + Math.max(0, -flail) * 0.34;
       target.lWristFlex = flailCos * 0.28;
       target.rWristFlex = -flailCos * 0.28;
       target.lFistCurl = 0.0;
@@ -6745,14 +7134,16 @@ export class AnimalMeshFactory {
       transitionDur = 0.06;
       const kick = Math.sin(time * 22);
       const kickCos = Math.cos(time * 22);
-      target.lShoulderShrug = 0.24;
-      target.rShoulderShrug = 0.24;
-      target.lArmDrop = prof.raiseArmDrop * 1.02;
-      target.rArmDrop = -prof.raiseArmDrop * 1.02;
-      target.lArmSwing = 0.42;
-      target.rArmSwing = 0.42;
-      target.lElbow = -0.25;
-      target.rElbow = 0.25;
+      target.lShoulderShrug = 0.32;
+      target.rShoulderShrug = 0.32;
+      target.lArmDrop = -prof.ribArmDrop * 0.82;
+      target.rArmDrop = prof.ribArmDrop * 0.82;
+      target.lArmSwing = -2.56;
+      target.rArmSwing = -2.56;
+      target.lArmSpread = -0.12;
+      target.rArmSpread = 0.12;
+      target.lElbow = -0.16;
+      target.rElbow = 0.16;
       target.lFistCurl = 1.0;
       target.rFistCurl = 1.0;
       target.lLegSwing = kick * 0.62 * prof.legSwingScale;
@@ -6765,12 +7156,18 @@ export class AnimalMeshFactory {
       poseKey = 'climb';
       transitionDur = 0.08;
       const cl = Math.sin(time * 15);
-      target.lArmDrop = prof.raiseArmDrop * (0.65 + cl * 0.32);
-      target.rArmDrop = -prof.raiseArmDrop * (0.65 - cl * 0.32);
-      target.lArmSwing = 0.38 + cl * 0.18;
-      target.rArmSwing = 0.38 - cl * 0.18;
-      target.lFistCurl = 0.9;
-      target.rFistCurl = 0.9;
+      target.lShoulderShrug = 0.22 + Math.max(0, cl) * 0.14;
+      target.rShoulderShrug = 0.22 + Math.max(0, -cl) * 0.14;
+      target.lArmDrop = -prof.ribArmDrop * 0.82;
+      target.rArmDrop = prof.ribArmDrop * 0.82;
+      target.lArmSwing = -2.12 - cl * 0.34;
+      target.rArmSwing = -2.12 + cl * 0.34;
+      target.lArmSpread = -0.12;
+      target.rArmSpread = 0.12;
+      target.lElbow = -0.26 + cl * 0.14;
+      target.rElbow = 0.26 - cl * 0.14;
+      target.lFistCurl = 0.92;
+      target.rFistCurl = 0.92;
       target.lLegSwing = -cl * 0.58 * prof.legSwingScale;
       target.rLegSwing = cl * 0.58 * prof.legSwingScale;
       target.lKnee = Math.max(0, cl) * 0.68;
@@ -6789,7 +7186,7 @@ export class AnimalMeshFactory {
           : pDodge < 0.78
           ? 1.0
           : 1 - smoothStep01((pDodge - 0.78) / 0.22);
-      blendProFighterGuardPose(target, time, idPhase, prof, hasWeapon, 1.0);
+      blendProFighterGuardPose(target, time, idPhase, prof, hasWeapon, 1.0, weapon);
       target.lArmDrop = THREE.MathUtils.lerp(target.lArmDrop, -prof.ribArmDrop * 0.94, tuck);
       target.rArmDrop = THREE.MathUtils.lerp(target.rArmDrop, prof.ribArmDrop * 0.94, tuck);
       target.lArmSwing = THREE.MathUtils.lerp(target.lArmSwing, -0.96, tuck);
@@ -6821,7 +7218,7 @@ export class AnimalMeshFactory {
           1
         );
       const gSnap = resetCustomSkeletalState(SCRATCH_GUARD_SKEL, rig.animal);
-      blendProFighterGuardPose(gSnap, time, idPhase, prof, hasWeapon, 1.0);
+      blendProFighterGuardPose(gSnap, time, idPhase, prof, hasWeapon, 1.0, weapon);
 
       if (kv === 0) {
         // Variant 0: 4-BEAT MARTIAL ARTS FRONT SNAP KICK (ĐÁ THẲNG!) -> Orthodox Pro-Fighter Guard finish!
@@ -7167,7 +7564,7 @@ export class AnimalMeshFactory {
       // Tense vibrating coiled crouch wind-up: weight loaded deep onto back leg, rear fist cocked, lead fist shielding chin!
       poseKey = 'charge';
       transitionDur = 0.07;
-      blendProFighterGuardPose(target, time, idPhase, prof, hasWeapon, 1.0);
+      blendProFighterGuardPose(target, time, idPhase, prof, hasWeapon, 1.0, weapon);
       const chargeVal = THREE.MathUtils.clamp(snapshot.chargeRatio ?? 0.4, 0, 1);
       const tremor = Math.sin(time * (32 + chargeVal * 26)) * 0.055 * chargeVal;
       target.lFistCurl = 1.0;
@@ -7202,7 +7599,7 @@ export class AnimalMeshFactory {
         THREE.MathUtils.clamp(snapshot.actionTimer / Math.max(0.18, rig.punchDuration), 0, 1);
       const arc = Math.sin(p * Math.PI);
       const mv = rig.activeMoveVariant;
-      blendProFighterGuardPose(target, time, idPhase, prof, hasWeapon, 1.0);
+      blendProFighterGuardPose(target, time, idPhase, prof, hasWeapon, 1.0, weapon);
       target.lFistCurl = 1.0;
       target.rFistCurl = 1.0;
 
@@ -7238,26 +7635,27 @@ export class AnimalMeshFactory {
         poseKey = getWeaponPoseKey(weapon, mv);
         transitionDur = 0.044;
         if (mv === 1) {
-          // Variant 1: Kinetic-chain horizontal chest-level sweeping bonk
+          // Variant 1: Kinetic-chain horizontal chest-level sweeping bonk through +Z
           const hipSweep = strikeCurve4Stage(p, 0.18, 0.42, 0.64, 0.55, 0.08);
           const armSweep = strikeCurve4Stage(p, 0.22, 0.46, 0.68, 0.62, 0.1);
           const pos = Math.max(0, armSweep);
           const coil = Math.max(0, -armSweep);
-          target.rArmDrop = prof.ribArmDrop * 0.72;
-          target.rArmSwing = -1.42;
-          target.rArmSpread = THREE.MathUtils.lerp(0.12, 0.48, pos) - 0.58 * coil;
-          target.rElbow = THREE.MathUtils.lerp(0.75, 0.18, pos);
-          target.rWristFlex = armSweep * 0.26;
+          target.rArmDrop = prof.ribArmDrop * 0.76;
+          target.rArmSwing = -1.36;
+          target.rArmSpread = THREE.MathUtils.lerp(0.04, 0.24, pos) - 0.46 * coil;
+          target.rElbow = THREE.MathUtils.lerp(0.72, 0.18, pos);
+          target.rWristFlex = armSweep * 0.24;
           target.lArmDrop = -prof.ribArmDrop * (weapon === 'mallet' ? 0.76 : 0.92);
-          target.lArmSwing = weapon === 'mallet' ? -1.36 : -0.88;
-          target.lArmSpread = weapon === 'mallet' ? THREE.MathUtils.lerp(-0.22, 0.22, pos) - 0.42 * coil : -0.28;
+          target.lArmSwing = weapon === 'mallet' ? -1.32 : -0.88;
+          target.lArmSpread = weapon === 'mallet' ? THREE.MathUtils.lerp(-0.2, 0.14, pos) - 0.34 * coil : -0.28;
           target.lElbow = weapon === 'mallet' ? -0.45 : -1.28;
-          target.pelvisYaw = hipSweep * 0.34;
-          target.spineYaw = hipSweep * 0.52;
-          target.headYaw = -hipSweep * 0.46;
+          target.pelvisYaw = pos * 0.18 - coil * 0.3;
+          target.spineYaw = pos * 0.24 - coil * 0.42;
+          target.headYaw = -(pos * 0.2 - coil * 0.34);
           target.lLegSwing = (-0.34 - 0.16 * Math.max(0, hipSweep)) * prof.legSwingScale;
           target.rLegSwing = (0.36 + 0.14 * Math.max(0, hipSweep)) * prof.legSwingScale;
-          target.weaponRotY = armSweep * 0.58;
+          target.weaponRotX = 0.86 * pos - 0.26 * coil;
+          target.weaponRotY = 0.16 * pos - 0.34 * coil;
         } else {
           // Variant 0 / Variant 2: C1-continuous high overhead coil -> ground-shattering bonk slam -> weapon guard!
           let armPitch = -0.88;
@@ -7265,61 +7663,61 @@ export class AnimalMeshFactory {
           let coilAmt = 0;
           if (p < 0.26) {
             coilAmt = smoothStep01(p / 0.26);
-            armPitch = THREE.MathUtils.lerp(-0.88, -2.08, coilAmt);
+            armPitch = THREE.MathUtils.lerp(-0.88, -2.06, coilAmt);
           } else if (p < 0.54) {
             const whip = whipOutS((p - 0.26) / 0.28);
             coilAmt = 1 - whip;
             slamAmt = whip;
-            armPitch = THREE.MathUtils.lerp(-2.08, -0.96, whip);
+            armPitch = THREE.MathUtils.lerp(-2.06, -1.04, whip);
           } else if (p < 0.72) {
             slamAmt = 1;
-            armPitch = -0.96;
+            armPitch = -1.04;
           } else {
             const rec = smoothStep01((p - 0.72) / 0.28);
             slamAmt = 1 - rec;
-            armPitch = THREE.MathUtils.lerp(-0.96, -0.86, rec);
+            armPitch = THREE.MathUtils.lerp(-1.04, -0.86, rec);
           }
           const twoHand = weapon === 'mallet' || mv === 2;
-          target.rArmDrop = prof.ribArmDrop * 0.76;
+          target.rArmDrop = prof.ribArmDrop * 0.78;
           target.rArmSwing = armPitch;
-          target.rArmSpread = twoHand ? 0.22 : 0.12;
-          target.rElbow = THREE.MathUtils.lerp(0.84, 0.18, slamAmt);
+          target.rArmSpread = twoHand ? 0.16 : 0.08;
+          target.rElbow = THREE.MathUtils.lerp(0.84, 0.2, slamAmt);
           target.rWristFlex = 0.28 * slamAmt - 0.2 * coilAmt;
-          target.lArmDrop = -prof.ribArmDrop * (twoHand ? 0.76 : 0.92);
+          target.lArmDrop = -prof.ribArmDrop * (twoHand ? 0.78 : 0.92);
           target.lArmSwing = twoHand ? armPitch : -0.88;
-          target.lArmSpread = twoHand ? -0.22 : -0.28;
+          target.lArmSpread = twoHand ? -0.16 : -0.28;
           target.lElbow = twoHand ? -target.rElbow : -1.28;
-          target.pelvisYaw = twoHand ? 0 : 0.22 * slamAmt - 0.22 * coilAmt;
-          target.spineYaw = twoHand ? 0 : 0.3 * slamAmt - 0.26 * coilAmt;
-          target.headYaw = twoHand ? 0 : -0.34 * slamAmt + 0.28 * coilAmt;
+          target.pelvisYaw = twoHand ? 0 : 0.12 * slamAmt - 0.2 * coilAmt;
+          target.spineYaw = twoHand ? 0 : 0.14 * slamAmt - 0.24 * coilAmt;
+          target.headYaw = twoHand ? 0 : -0.18 * slamAmt + 0.26 * coilAmt;
           target.lLegSwing = (-0.34 - 0.1 * slamAmt) * prof.legSwingScale;
           target.rLegSwing = (0.36 + 0.08 * slamAmt) * prof.legSwingScale;
           target.lKnee = 0.28 + 0.12 * slamAmt + 0.14 * coilAmt;
           target.spinePitch = 0.16 - 0.34 * coilAmt + 0.22 * slamAmt;
-          target.weaponRotX = -0.44 * coilAmt + 0.6 * slamAmt;
+          target.weaponRotX = -0.32 * coilAmt + 0.92 * slamAmt;
         }
       } else if (weapon === 'bat' || weapon === 'nunchucks') {
         poseKey = getWeaponPoseKey(weapon, mv);
         transitionDur = 0.044;
-        const hipSweep = strikeCurve4Stage(p, 0.18, 0.42, 0.64, 0.68, 0.09);
         const armSweep = strikeCurve4Stage(p, 0.22, 0.46, 0.68, 0.74, 0.11);
         const pos = Math.max(0, armSweep);
         const coil = Math.max(0, -armSweep);
         if (mv === 1) {
-          // Variant 1: Reverse backhand left-to-right whip!
-          target.rArmDrop = prof.ribArmDrop * 0.72;
-          target.rArmSwing = -1.38;
-          target.rArmSpread = THREE.MathUtils.lerp(0.18, -0.48, pos) + 0.38 * coil;
-          target.rElbow = THREE.MathUtils.lerp(0.72, 0.16, pos);
-          target.rWristFlex = -armSweep * 0.28;
+          // Variant 1: Reverse backhand left-to-right whip sweeping cleanly through +Z!
+          target.rArmDrop = prof.ribArmDrop * 0.76;
+          target.rArmSwing = -1.34;
+          target.rArmSpread = THREE.MathUtils.lerp(0.12, -0.24, pos) + 0.34 * coil;
+          target.rElbow = THREE.MathUtils.lerp(0.72, 0.2, pos);
+          target.rWristFlex = -armSweep * 0.24;
           target.lArmDrop = -prof.ribArmDrop * 0.92;
           target.lArmSwing = -0.86;
           target.lElbow = -1.28;
-          target.pelvisYaw = -hipSweep * 0.34;
-          target.spineYaw = -hipSweep * 0.54;
-          target.headYaw = hipSweep * 0.48;
-          target.weaponRotY = -armSweep * 0.6;
-          target.weaponRotZ = weapon === 'nunchucks' ? -Math.sin(p * Math.PI * 4) * 0.9 : 0.28 * arc;
+          target.pelvisYaw = -pos * 0.18 + coil * 0.28;
+          target.spineYaw = -pos * 0.24 + coil * 0.4;
+          target.headYaw = pos * 0.22 - coil * 0.34;
+          target.weaponRotX = 0.88 * pos - 0.24 * coil;
+          target.weaponRotY = -0.18 * pos + 0.32 * coil;
+          target.weaponRotZ = weapon === 'nunchucks' ? -Math.sin(p * Math.PI * 4) * 0.9 : 0.32 * pos;
         } else if (mv === 2) {
           // Variant 2: C1-continuous 2-hand overhead grand-slam finisher!
           let armPitch = -0.88;
@@ -7327,51 +7725,52 @@ export class AnimalMeshFactory {
           let coilAmt = 0;
           if (p < 0.26) {
             coilAmt = smoothStep01(p / 0.26);
-            armPitch = THREE.MathUtils.lerp(-0.88, -2.08, coilAmt);
+            armPitch = THREE.MathUtils.lerp(-0.88, -2.06, coilAmt);
           } else if (p < 0.54) {
             const whip = whipOutS((p - 0.26) / 0.28);
             coilAmt = 1 - whip;
             slamAmt = whip;
-            armPitch = THREE.MathUtils.lerp(-2.08, -0.98, whip);
+            armPitch = THREE.MathUtils.lerp(-2.06, -1.04, whip);
           } else if (p < 0.72) {
             slamAmt = 1;
-            armPitch = -0.98;
+            armPitch = -1.04;
           } else {
             const rec = smoothStep01((p - 0.72) / 0.28);
             slamAmt = 1 - rec;
-            armPitch = THREE.MathUtils.lerp(-0.98, -0.86, rec);
+            armPitch = THREE.MathUtils.lerp(-1.04, -0.86, rec);
           }
-          target.rArmDrop = prof.ribArmDrop * 0.74;
+          target.rArmDrop = prof.ribArmDrop * 0.78;
           target.rArmSwing = armPitch;
-          target.rArmSpread = 0.22;
-          target.rElbow = THREE.MathUtils.lerp(0.82, 0.18, slamAmt);
+          target.rArmSpread = 0.16;
+          target.rElbow = THREE.MathUtils.lerp(0.82, 0.2, slamAmt);
           target.rWristFlex = 0.28 * slamAmt - 0.18 * coilAmt;
-          target.lArmDrop = -prof.ribArmDrop * 0.74;
+          target.lArmDrop = -prof.ribArmDrop * 0.78;
           target.lArmSwing = armPitch;
-          target.lArmSpread = -0.22;
+          target.lArmSpread = -0.16;
           target.lElbow = -target.rElbow;
-          target.pelvisYaw = 0.22 * slamAmt - 0.2 * coilAmt;
-          target.spineYaw = 0.3 * slamAmt - 0.22 * coilAmt;
-          target.headYaw = -0.32 * slamAmt + 0.26 * coilAmt;
+          target.pelvisYaw = 0.1 * slamAmt - 0.18 * coilAmt;
+          target.spineYaw = 0.14 * slamAmt - 0.2 * coilAmt;
+          target.headYaw = -0.16 * slamAmt + 0.24 * coilAmt;
           target.spinePitch = 0.16 - 0.34 * coilAmt + 0.22 * slamAmt;
-          target.weaponRotX = -0.44 * coilAmt + 0.62 * slamAmt;
-          target.weaponRotZ = weapon === 'nunchucks' ? Math.sin(p * Math.PI * 5) * 0.95 : -0.18;
+          target.weaponRotX = -0.32 * coilAmt + 0.94 * slamAmt;
+          target.weaponRotZ = weapon === 'nunchucks' ? Math.sin(p * Math.PI * 5) * 0.95 : -0.14;
         } else {
-          // Variant 0: Classic forehand homerun sweep
-          target.rArmDrop = prof.ribArmDrop * 0.72;
-          target.rArmSwing = -1.42;
-          target.rArmSpread = THREE.MathUtils.lerp(0.14, 0.52, pos) - 0.58 * coil;
-          target.rElbow = THREE.MathUtils.lerp(0.74, 0.16, pos);
-          target.rWristFlex = armSweep * 0.28;
+          // Variant 0: Classic forehand homerun sweep driving barrel straight across +Z!
+          target.rArmDrop = prof.ribArmDrop * 0.76;
+          target.rArmSwing = -1.36;
+          target.rArmSpread = THREE.MathUtils.lerp(0.06, 0.24, pos) - 0.48 * coil;
+          target.rElbow = THREE.MathUtils.lerp(0.74, 0.2, pos);
+          target.rWristFlex = armSweep * 0.24;
           target.lArmDrop = -prof.ribArmDrop * (weapon === 'bat' ? 0.78 : 0.92);
-          target.lArmSwing = weapon === 'bat' ? -1.36 : -0.86;
-          target.lArmSpread = weapon === 'bat' ? THREE.MathUtils.lerp(-0.2, 0.24, pos) - 0.42 * coil : -0.28;
+          target.lArmSwing = weapon === 'bat' ? -1.32 : -0.86;
+          target.lArmSpread = weapon === 'bat' ? THREE.MathUtils.lerp(-0.18, 0.14, pos) - 0.36 * coil : -0.28;
           target.lElbow = weapon === 'bat' ? -0.46 : -1.28;
-          target.pelvisYaw = hipSweep * 0.34;
-          target.spineYaw = hipSweep * 0.54;
-          target.headYaw = -hipSweep * 0.48;
-          target.weaponRotY = armSweep * 0.62;
-          target.weaponRotZ = weapon === 'nunchucks' ? Math.sin(p * Math.PI * 4) * 0.9 : -0.24 * arc;
+          target.pelvisYaw = pos * 0.18 - coil * 0.32;
+          target.spineYaw = pos * 0.24 - coil * 0.44;
+          target.headYaw = -(pos * 0.22 - coil * 0.36);
+          target.weaponRotX = 0.88 * pos - 0.24 * coil;
+          target.weaponRotY = 0.18 * pos - 0.34 * coil;
+          target.weaponRotZ = weapon === 'nunchucks' ? Math.sin(p * Math.PI * 4) * 0.9 : -0.32 * pos;
         }
         target.lLegSwing = (-0.34 - 0.14 * arc) * prof.legSwingScale;
         target.rLegSwing = (0.36 + 0.1 * arc) * prof.legSwingScale;
@@ -7379,44 +7778,74 @@ export class AnimalMeshFactory {
       } else if (weapon === 'shovel') {
         poseKey = getWeaponPoseKey('shovel', mv);
         transitionDur = 0.045;
-        const scoop = strikeCurve4Stage(p, 0.26, 0.52, 0.72, 0.7, 0.1);
+        const scoop = strikeCurve4Stage(p, 0.24, 0.48, 0.72, 0.65, 0.1);
         const pos = Math.max(0, scoop);
         const coil = Math.max(0, -scoop);
-        target.rArmDrop = prof.ribArmDrop * 0.82;
-        target.lArmDrop = -prof.ribArmDrop * 0.82;
-        target.rArmSpread = 0.22;
-        target.lArmSpread = -0.22;
-        target.rArmSwing = THREE.MathUtils.lerp(-1.1, -1.94, pos) + 0.38 * coil;
+        const lateLift = THREE.MathUtils.smoothstep(p, 0.48, 0.74) * (1 - THREE.MathUtils.smoothstep(p, 0.78, 1.0));
+        target.rArmDrop = prof.ribArmDrop * 0.84;
+        target.lArmDrop = -prof.ribArmDrop * 0.84;
+        target.rArmSpread = 0.18;
+        target.lArmSpread = -0.18;
+        target.rArmSwing = THREE.MathUtils.lerp(-0.92, -1.36, pos) - 0.28 * lateLift + 0.3 * coil;
         target.lArmSwing = target.rArmSwing;
-        target.rElbow = THREE.MathUtils.lerp(0.68, 0.24, pos);
+        target.rElbow = THREE.MathUtils.lerp(0.64, 0.22, pos);
         target.lElbow = -target.rElbow;
         target.pelvisYaw = 0;
-        target.spineYaw = mv === 1 ? 0.38 * arc : 0;
-        target.headYaw = mv === 1 ? -0.3 * arc : 0;
+        target.spineYaw = mv === 1 ? 0.22 * arc : 0;
+        target.headYaw = mv === 1 ? -0.18 * arc : 0;
         target.lLegSwing = (-0.34 - 0.12 * arc) * prof.legSwingScale;
         target.rLegSwing = (0.36 + 0.08 * arc) * prof.legSwingScale;
-        target.spinePitch = 0.32 * coil - 0.24 * pos;
-        target.weaponRotX = 0.62 * coil - 0.52 * pos;
+        target.spinePitch = 0.28 * coil + 0.1 * pos - 0.18 * lateLift;
+        target.weaponRotX = 0.78 * coil + 0.44 * pos - 0.22 * lateLift;
+      } else if (weapon === 'taser') {
+        // Dedicated high-voltage Stun-Gun Lunge Thrust aimed dead-ahead along +Z with 48 Hz electric discharge!
+        poseKey = getWeaponPoseKey('taser', mv);
+        transitionDur = 0.036;
+        const thrust = strikeCurve4Stage(p, 0.12, 0.3, 0.64, 0.24, 0.06);
+        const pos = Math.max(0, thrust);
+        const coil = Math.max(0, -thrust);
+        const buzz = Math.sin(p * 48) * pos;
+        target.rShoulderProtract = 0.24 * pos - 0.1 * coil;
+        target.rArmDrop = prof.ribArmDrop * 0.92;
+        target.rArmSwing = THREE.MathUtils.lerp(-0.96, -1.24, pos) + 0.18 * coil;
+        target.rArmSpread = 0.02;
+        target.rElbow = THREE.MathUtils.lerp(0.66, 0.26, pos);
+        target.lArmDrop = -prof.ribArmDrop * 0.94;
+        target.lArmSwing = -0.88;
+        target.lArmSpread = -0.32;
+        target.lElbow = -1.32;
+        target.pelvisYaw = 0.05 * pos - 0.08 * coil;
+        target.spineYaw = -0.05 * pos - 0.08 * coil;
+        target.headYaw = 0;
+        target.lLegSwing = (-0.28 - 0.16 * pos) * prof.legSwingScale;
+        target.rLegSwing = (0.3 + 0.14 * pos) * prof.legSwingScale;
+        target.lKnee = 0.28 + 0.12 * pos;
+        target.rAnkle = 0.16 + 0.16 * pos;
+        target.spinePitch = 0.08 + 0.08 * pos - 0.06 * coil;
+        target.weaponRotX = -0.22 * pos + buzz * 0.03;
+        target.weaponRotZ = buzz * 0.09;
       } else if (weapon === 'freeze' || weapon === 'plunger' || weapon === 'leaf_blower') {
+        // Squared-up forward ranged firing stance matching horizontal +Z projectile spawns 1:1 with crisp recoil kickback!
         poseKey = getWeaponPoseKey(weapon, mv);
-        transitionDur = 0.04;
-        const recoil = strikeCurve4Stage(p, 0.06, 0.24, 0.5, 0.05, 0.12) * (mv === 2 ? 1.22 : 1.0);
+        transitionDur = 0.038;
+        const recoil = strikeCurve4Stage(p, 0.06, 0.22, 0.5, 0.05, 0.12) * (mv === 2 ? 1.22 : 1.0);
         const pos = Math.max(0, recoil);
-        target.rArmDrop = prof.ribArmDrop * 0.84;
-        target.lArmDrop = -prof.ribArmDrop * 0.86;
-        target.rArmSwing = -1.42 - 0.16 * pos;
-        target.lArmSwing = -1.32 - 0.14 * pos;
-        target.rArmSpread = 0.18;
-        target.lArmSpread = -0.28;
-        target.rElbow = 0.3 + 0.2 * pos;
-        target.lElbow = -0.52 - 0.16 * pos;
-        target.pelvisYaw = -0.14;
-        target.spineYaw = -0.12;
-        target.headYaw = 0.22;
-        target.lLegSwing = (-0.34 - 0.08 * pos) * prof.legSwingScale;
-        target.rLegSwing = (0.36 + 0.08 * pos) * prof.legSwingScale;
-        target.spinePitch = 0.12 - 0.18 * pos;
-        target.weaponRotX = 0.36 - pos * 0.32;
+        const twoHandRanged = weapon === 'plunger' || weapon === 'leaf_blower';
+        target.rArmDrop = prof.ribArmDrop * 0.92;
+        target.rArmSwing = -1.06 + 0.1 * pos;
+        target.rArmSpread = 0.02;
+        target.rElbow = 0.5 + 0.14 * pos;
+        target.lArmDrop = -prof.ribArmDrop * (twoHandRanged ? 0.86 : 0.92);
+        target.lArmSwing = twoHandRanged ? -1.18 + 0.08 * pos : -0.9;
+        target.lArmSpread = twoHandRanged ? -0.36 : -0.26;
+        target.lElbow = twoHandRanged ? -0.62 - 0.12 * pos : -1.26;
+        target.pelvisYaw = -0.04;
+        target.spineYaw = 0.04;
+        target.headYaw = 0;
+        target.lLegSwing = (-0.24 - 0.06 * pos) * prof.legSwingScale;
+        target.rLegSwing = (0.26 + 0.08 * pos) * prof.legSwingScale;
+        target.spinePitch = 0.1 - 0.12 * pos;
+        target.weaponRotX = -0.14 * pos;
       } else if (rig.punchVariant === 'uppercut') {
         // Barehand Combo Hit 3 (moveVariant: 2): DEEP SQUAT COIL -> EXPLOSIVE SKYWARD UPPERCUT -> PRO-FIGHTER GUARD!
         poseKey = 'punch_uppercut';
@@ -7821,34 +8250,49 @@ export class AnimalMeshFactory {
       poseKey = getPrefixedPoseKey('interact_', snapshot.action);
       transitionDur = 0.075;
       const overheadCarry = snapshot.action === 'carrying';
-      target.lFistCurl = isReviving ? 0.1 : 1.0;
-      target.rFistCurl = isReviving ? 0.1 : 1.0;
-      target.lShoulderShrug = overheadCarry ? 0.24 : 0.1;
-      target.rShoulderShrug = overheadCarry ? 0.24 : 0.1;
-      target.lArmDrop = overheadCarry ? prof.raiseArmDrop * 1.0 : -prof.ribArmDrop * 0.84;
-      target.rArmDrop = overheadCarry ? -prof.raiseArmDrop * 1.0 : prof.ribArmDrop * 0.84;
-      target.lArmSwing = overheadCarry ? 0.34 : -1.04;
-      target.rArmSwing = overheadCarry ? 0.34 : -1.04;
-      target.lArmSpread = overheadCarry ? 0 : -0.22;
-      target.rArmSpread = overheadCarry ? 0 : 0.22;
-      target.lElbow = overheadCarry ? -0.34 : -0.48;
-      target.rElbow = overheadCarry ? 0.34 : 0.48;
+      const struggle = THREE.MathUtils.clamp(snapshot.struggleProgress ?? 0, 0, 1);
+      const strainSway = overheadCarry
+        ? Math.sin(time * (8 + struggle * 9)) * (0.04 + struggle * 0.1)
+        : 0;
+      target.lFistCurl = isReviving ? 0.1 : overheadCarry ? 0.35 : 1.0;
+      target.rFistCurl = isReviving ? 0.1 : overheadCarry ? 0.35 : 1.0;
+      target.lShoulderShrug = overheadCarry ? 0.36 : 0.1;
+      target.rShoulderShrug = overheadCarry ? 0.36 : 0.1;
+      target.lArmDrop = overheadCarry ? -prof.ribArmDrop * 0.8 : -prof.ribArmDrop * 0.84;
+      target.rArmDrop = overheadCarry ? prof.ribArmDrop * 0.8 : prof.ribArmDrop * 0.84;
+      target.lArmSwing = overheadCarry ? -2.8 + strainSway * 0.45 : -1.04;
+      target.rArmSwing = overheadCarry ? -2.8 - strainSway * 0.45 : -1.04;
+      target.lArmSpread = overheadCarry ? -0.1 : -0.22;
+      target.rArmSpread = overheadCarry ? 0.1 : 0.22;
+      target.lElbow = overheadCarry ? -0.14 : -0.48;
+      target.rElbow = overheadCarry ? 0.14 : 0.48;
+      target.lWristDrop = overheadCarry ? -0.28 : 0;
+      target.rWristDrop = overheadCarry ? 0.28 : 0;
       target.spinePitch = isReviving
         ? 0.24
         : snapshot.action === 'dragging'
         ? -0.26
         : overheadCarry
-        ? -0.1
+        ? -0.12 + Math.abs(strainSway) * 0.3
         : 0.2;
+      target.spineRoll = strainSway;
+      target.pelvisRoll = -strainSway * 0.65;
       if (isMoving) {
         const gait = evaluateFourPhaseGait(rig.walkPhase, 0.72, false, prof, false);
         target.lLegSwing = gait.lLegSwing * 0.78;
         target.rLegSwing = gait.rLegSwing * 0.78;
-        target.lKnee = Math.min(prof.maxKneeBend, gait.lKnee * 0.9 + 0.12);
-        target.rKnee = Math.min(prof.maxKneeBend, gait.rKnee * 0.9 + 0.12);
-        target.lLegSpread = overheadCarry ? 0.16 : 0.09;
-        target.rLegSpread = overheadCarry ? -0.16 : -0.09;
-        target.pelvisRoll = gait.pelvisRoll * 1.25;
+        target.lKnee = Math.min(prof.maxKneeBend, gait.lKnee * 0.9 + (overheadCarry ? 0.2 : 0.12));
+        target.rKnee = Math.min(prof.maxKneeBend, gait.rKnee * 0.9 + (overheadCarry ? 0.2 : 0.12));
+        target.lLegSpread = overheadCarry ? 0.18 : 0.09;
+        target.rLegSpread = overheadCarry ? -0.18 : -0.09;
+        target.pelvisRoll += gait.pelvisRoll * 1.25;
+      } else if (overheadCarry) {
+        // Loaded knees & wide athletic base supporting overhead victim/crate weight!
+        target.lLegSpread = 0.18;
+        target.rLegSpread = -0.18;
+        target.lKnee = 0.24 + struggle * 0.1;
+        target.rKnee = 0.24 + struggle * 0.1;
+        target.pelvisPitch = 0.08;
       }
       target.tailWagY = Math.sin(time * 11) * 0.36 * prof.tailWagScale;
     } else if (isSwimming) {
@@ -8083,18 +8527,31 @@ export class AnimalMeshFactory {
       target.pelvisYaw = idle.pelvisYaw;
       target.lKnee = idle.lKnee;
       target.rKnee = idle.rKnee;
+      const isRangedIdle = isRangedWeaponType(weapon);
+      const twoHandRangedIdle = weapon === 'plunger' || weapon === 'leaf_blower';
       target.lShoulderShrug = Math.max(0, idle.breath) * 0.04;
       target.rShoulderShrug = Math.max(0, idle.breath) * 0.04;
-      target.lArmDrop = -prof.idleArmDrop + idle.breath * 0.025 - idle.weightShift * 0.028;
-      target.rArmDrop = hasWeapon
+      target.lArmDrop = twoHandRangedIdle
+        ? -prof.ribArmDrop * 0.86
+        : -prof.idleArmDrop + idle.breath * 0.025 - idle.weightShift * 0.028;
+      target.rArmDrop = isRangedIdle
+        ? prof.ribArmDrop * 0.92
+        : hasWeapon
         ? prof.ribArmDrop * 0.84
         : prof.idleArmDrop - idle.breath * 0.025 - idle.weightShift * 0.028;
-      target.lArmSwing = -0.14 + idle.spineYaw * 0.35;
-      target.rArmSwing = hasWeapon ? -0.78 : -0.14 - idle.spineYaw * 0.35;
-      target.lElbow = -prof.idleElbow;
-      target.rElbow = hasWeapon ? 0.9 : prof.idleElbow;
+      target.lArmSwing = twoHandRangedIdle ? -1.12 : -0.14 + idle.spineYaw * 0.35;
+      target.rArmSwing = isRangedIdle
+        ? -0.92
+        : hasWeapon
+        ? -0.78
+        : -0.14 - idle.spineYaw * 0.35;
+      target.lArmSpread = twoHandRangedIdle ? -0.36 : -0.06;
+      target.rArmSpread = isRangedIdle ? 0.1 : hasWeapon ? 0.1 : 0.06;
+      target.lElbow = twoHandRangedIdle ? -0.66 : -prof.idleElbow;
+      target.rElbow = isRangedIdle ? 0.68 : hasWeapon ? 0.9 : prof.idleElbow;
       target.spinePitch = idle.spinePitch;
-      target.spineYaw = idle.spineYaw;
+      target.spineYaw = isRangedIdle ? idle.spineYaw * 0.25 : idle.spineYaw;
+      target.pelvisYaw = isRangedIdle ? idle.pelvisYaw * 0.25 : idle.pelvisYaw;
       target.spineRoll = idle.spineRoll;
       target.headPitch = idle.headPitch;
       target.headYaw = idle.headYaw;
@@ -8112,10 +8569,10 @@ export class AnimalMeshFactory {
       target.tailWagY = idle.tailWagY;
       target.tailWagX = idle.tailWagX;
 
-      // Blend smoothly into Orthodox Pro-Fighter Ready Guard whenever engaged in combat!
+      // Blend smoothly into Orthodox Pro-Fighter / Squared Marksman Ready Guard whenever engaged in combat!
       if (!isExhausted && rig.combatReadyTimer > 0) {
         const guardW = THREE.MathUtils.smoothstep(rig.combatReadyTimer, 0, 0.45);
-        blendProFighterGuardPose(target, time, idPhase, prof, hasWeapon, guardW);
+        blendProFighterGuardPose(target, time, idPhase, prof, hasWeapon, guardW, weapon);
       }
 
       // Braking settle crouch right after coming to a sudden stop
@@ -8188,14 +8645,19 @@ export class AnimalMeshFactory {
       snapshot.action !== 'dodge'
     ) {
       const panic = Math.sin(time * 22);
-      target.lShoulderShrug = 0.22;
-      target.rShoulderShrug = 0.22;
-      target.lArmDrop = prof.raiseArmDrop * 0.94 + panic * 0.08;
-      target.rArmDrop = -prof.raiseArmDrop * 0.94 - panic * 0.08;
-      target.lArmSwing = 0.32;
-      target.rArmSwing = 0.32;
-      target.lElbow = -0.25;
-      target.rElbow = 0.25;
+      target.lShoulderShrug = 0.3;
+      target.rShoulderShrug = 0.3;
+      target.lArmDrop = -prof.ribArmDrop * 0.82;
+      target.rArmDrop = prof.ribArmDrop * 0.82;
+      target.lArmSwing = -2.56 + panic * 0.08;
+      target.rArmSwing = -2.56 - panic * 0.08;
+      target.lArmSpread = -0.18;
+      target.rArmSpread = 0.18;
+      target.lElbow = -0.28;
+      target.rElbow = 0.28;
+      target.lFistCurl = 0.45;
+      target.rFistCurl = 0.45;
+      target.weaponRotX = 1.04;
     }
 
     // Subtle 2nd-order ragdoll follow-through on head & spine across all 6 rigs
@@ -8767,7 +9229,8 @@ export class AnimalMeshFactory {
     const scarfVis = scarfNode.visible;
     const capeVis = capeNode.visible;
     const wingsVis = wingsNode.visible;
-    const needThorax = (scarfVis || capeVis || wingsVis) && Boolean(cb.thorax);
+    const xrayTorsoVis = rig.universalXrayTorso.visible;
+    const needThorax = (scarfVis || capeVis || wingsVis || xrayTorsoVis) && Boolean(cb.thorax);
     const needGrip = rig.activeWeapon !== null || rig.chargeGlow.visible;
 
     if (!needCranium && !needThorax && !needGrip) return;
@@ -8845,40 +9308,82 @@ export class AnimalMeshFactory {
         ).applyQuaternion(SCRATCH_BONE_DELTA_QUAT);
         wingsNode.position.copy(SCRATCH_BONE_WORLD).add(SCRATCH_ATTACH_OFFSET);
       }
+      if (xrayTorsoVis) {
+        rig.universalXrayTorso.quaternion.copy(SCRATCH_BONE_DELTA_QUAT);
+        rig.universalXrayTorso.position.copy(SCRATCH_BONE_WORLD);
+      }
     }
 
-    // 3. Weapon mount & bare-handed chargeGlow follow animated paw bone (extract position directly without Matrix4.decompose!)
+    // 3. True Hand-Bone Weapon IK & bare-handed chargeGlow: exact physical forearm->grip orthonormal basis!
     if (needGrip) {
       let ok = false;
-      if (hasThoraxMat && gripSubChain) {
-        SCRATCH_CHAIN_MAT.copy(SCRATCH_THORAX_MAT);
-        this.multiplyTopDownChain(SCRATCH_CHAIN_MAT, gripSubChain);
-        ok = true;
-      } else if (gripFullChain) {
-        SCRATCH_CHAIN_MAT.identity();
-        this.multiplyTopDownChain(SCRATCH_CHAIN_MAT, gripFullChain);
+      const radiusBone = trackLeft ? cb.radiusL?.bone : cb.radiusR?.bone;
+      const gripBinding = trackLeft ? cb.gripL : cb.gripR;
+      let hasElbowPos = false;
+      const chain = hasThoraxMat && gripSubChain ? gripSubChain : gripFullChain;
+      if (chain) {
+        if (hasThoraxMat && gripSubChain) {
+          SCRATCH_CHAIN_MAT.copy(SCRATCH_THORAX_MAT);
+        } else {
+          SCRATCH_CHAIN_MAT.identity();
+        }
+        for (let i = 0, l = chain.length; i < l; i++) {
+          const n = chain[i];
+          n.updateMatrix();
+          SCRATCH_CHAIN_MAT.multiply(n.matrix);
+          if (n === radiusBone) {
+            SCRATCH_ELBOW_POS.setFromMatrixPosition(SCRATCH_CHAIN_MAT);
+            hasElbowPos = true;
+          }
+        }
         ok = true;
       }
       if (ok) {
         const s = rig.customSkelState;
-        const prof = SPECIES_SKEL_PROFILE[rig.animal] ?? SPECIES_SKEL_PROFILE.corgi;
-        rig.weaponMount.position.setFromMatrixPosition(SCRATCH_CHAIN_MAT);
-        if (trackLeft) {
-          SCRATCH_CHAR_EULER.set(
-            (s.pelvisPitch + s.spinePitch) * 0.6 + (s.lArmSwing + 0.14) * 0.46 + s.weaponRotX,
-            s.pelvisYaw + s.spineYaw + (s.lArmSpread + 0.06) * 0.72 + s.weaponRotY,
-            (s.pelvisRoll + s.spineRoll) * 0.5 + (s.lArmDrop + prof.idleArmDrop) * 0.35 + s.weaponRotZ,
-            'YXZ'
+        SCRATCH_GRIP_POS.setFromMatrixPosition(SCRATCH_CHAIN_MAT);
+        rig.weaponMount.position.copy(SCRATCH_GRIP_POS);
+
+        if (gripBinding) {
+          SCRATCH_QUAT_TMP.setFromRotationMatrix(SCRATCH_CHAIN_MAT);
+          SCRATCH_BONE_DELTA_QUAT.copy(SCRATCH_QUAT_TMP).multiply(
+            getBindingInvRestWorldQuat(gripBinding)
           );
         } else {
-          SCRATCH_CHAR_EULER.set(
-            (s.pelvisPitch + s.spinePitch) * 0.6 + (s.rArmSwing + 0.14) * 0.46 + s.weaponRotX,
-            s.pelvisYaw + s.spineYaw + (s.rArmSpread - 0.06) * 0.72 + s.weaponRotY,
-            (s.pelvisRoll + s.spineRoll) * 0.5 + (s.rArmDrop - prof.idleArmDrop) * 0.35 + s.weaponRotZ,
-            'YXZ'
-          );
+          SCRATCH_BONE_DELTA_QUAT.identity();
         }
-        rig.weaponMount.quaternion.setFromEuler(SCRATCH_CHAR_EULER);
+
+        if (hasElbowPos) {
+          SCRATCH_FOREARM_DIR.subVectors(SCRATCH_GRIP_POS, SCRATCH_ELBOW_POS);
+          if (SCRATCH_FOREARM_DIR.lengthSq() > 1e-6) {
+            SCRATCH_FOREARM_DIR.normalize();
+          } else {
+            SCRATCH_FOREARM_DIR.set(0, 0, 1).applyQuaternion(SCRATCH_BONE_DELTA_QUAT).normalize();
+          }
+        } else {
+          SCRATCH_FOREARM_DIR.set(0, 0, 1).applyQuaternion(SCRATCH_BONE_DELTA_QUAT).normalize();
+        }
+
+        // Anatomical thumb-up plane vector (always orthogonal to forearm across 360° sagittal 'XZY' shoulder motion)
+        SCRATCH_FIST_UP_HINT.set(0, 0, 1).applyQuaternion(SCRATCH_BONE_DELTA_QUAT);
+        SCRATCH_WEP_RIGHT.crossVectors(SCRATCH_FIST_UP_HINT, SCRATCH_FOREARM_DIR);
+        if (SCRATCH_WEP_RIGHT.lengthSq() < 1e-6) {
+          SCRATCH_FIST_UP_HINT.set(0, 1, 0).applyQuaternion(SCRATCH_BONE_DELTA_QUAT);
+          SCRATCH_WEP_RIGHT.crossVectors(SCRATCH_FIST_UP_HINT, SCRATCH_FOREARM_DIR);
+        }
+        SCRATCH_WEP_RIGHT.normalize();
+        SCRATCH_WEP_UP.crossVectors(SCRATCH_FOREARM_DIR, SCRATCH_WEP_RIGHT).normalize();
+        SCRATCH_WEP_BASIS.makeBasis(SCRATCH_WEP_RIGHT, SCRATCH_WEP_UP, SCRATCH_FOREARM_DIR);
+        rig.weaponMount.quaternion.setFromRotationMatrix(SCRATCH_WEP_BASIS);
+
+        const baseGripPitch = getWeaponBaseGripPitch(rig.activeWeapon);
+        const rx = baseGripPitch + s.weaponRotX;
+        const ry = s.weaponRotY;
+        const rz = s.weaponRotZ;
+        if (Math.abs(rx) > 1e-5 || Math.abs(ry) > 1e-5 || Math.abs(rz) > 1e-5) {
+          SCRATCH_CHAR_EULER.set(rx, ry, rz, 'YXZ');
+          SCRATCH_WEP_OFFSET_QUAT.setFromEuler(SCRATCH_CHAR_EULER);
+          rig.weaponMount.quaternion.multiply(SCRATCH_WEP_OFFSET_QUAT);
+        }
       }
     }
   }
@@ -8945,9 +9450,24 @@ export class AnimalMeshFactory {
     const showXray = active && flashOn;
     const hasNativeXray = extras.xrayMeshes.length > 0;
 
-    for (let i = 0; i < extras.xrayMeshes.length; i++) {
-      extras.xrayMeshes[i].visible = showXray;
+    // 1. Native Corgi X-ray skeleton OR Universal 3D Cartoon X-Ray Skeleton Core (0 shader recompiles!)
+    if (hasNativeXray) {
+      for (let i = 0; i < extras.xrayMeshes.length; i++) {
+        const xm = extras.xrayMeshes[i];
+        xm.visible = showXray;
+        if (showXray && xm.renderOrder !== 12) {
+          xm.renderOrder = 12;
+        }
+      }
+      rig.universalXraySkull.visible = false;
+      rig.universalXrayTorso.visible = false;
+    } else {
+      rig.universalXraySkull.visible = showXray;
+      rig.universalXrayTorso.visible = showXray;
     }
+
+    // 2. Hide fur shells during X-ray flash; render opaque electric-navy silhouette with depthWrite=false
+    // so internal 3D bones self-depth-test cleanly inside the body with ZERO m.transparent shader recompilation!
     for (let i = 0; i < extras.furShellMeshes.length; i++) {
       extras.furShellMeshes[i].visible = !showXray;
     }
@@ -8956,31 +9476,16 @@ export class AnimalMeshFactory {
       const mats = Array.isArray(rawMat) ? rawMat : [rawMat];
       for (const m of mats) {
         if (!m) continue;
-        if (active) {
-          if (!m.transparent) {
-            m.transparent = true;
-            m.needsUpdate = true;
-          }
-          m.depthWrite = !showXray;
-          m.opacity = showXray ? (hasNativeXray ? 0.24 : 0.42) : 1.0;
-          if (!hasNativeXray && m instanceof THREE.MeshPhysicalMaterial) {
-            if (showXray) {
-              m.emissive.setHex(0x38e8ff);
-              m.emissiveIntensity = 0.95;
-            }
-          }
-        } else {
-          if (m.transparent) {
-            m.transparent = false;
-            m.needsUpdate = true;
-          }
-          m.depthWrite = true;
-          m.opacity = 1.0;
+        m.depthWrite = !showXray;
+        if (showXray && m instanceof THREE.MeshPhysicalMaterial) {
+          m.color.setHex(0x050c1a);
+          m.emissive.setHex(0x0b3b66);
+          m.emissiveIntensity = 0.56;
         }
       }
     }
     rig.customXrayDimmed = active;
-    if (!hasNativeXray && (!active || !showXray)) {
+    if (!showXray) {
       this.applySkinAndChill(rig);
     }
   }
@@ -9034,6 +9539,8 @@ export class AnimalMeshFactory {
       rig.streakFlameGroup,
       rig.frozenCube,
       rig.shockRing,
+      rig.universalXraySkull,
+      rig.universalXrayTorso,
       rig.guardBubbleMesh,
       rig.chargeGlow,
       rig.exhaustSweatGroup,
@@ -9169,10 +9676,27 @@ export class AnimalMeshFactory {
       if (handle.fuseSpark) {
         handle.fuseSpark.name = '__fuseSpark';
       }
-      freezeStaticSubtreeMatrices(group, new Set(['__fuseSpark']));
+      if (handle.bombDangerAura) {
+        handle.bombDangerAura.name = '__bombAura';
+      }
+      if (handle.bombDangerRing) {
+        handle.bombDangerRing.name = '__bombRing';
+      }
+      if (handle.candyOrbiters) {
+        handle.candyOrbiters.name = '__candyOrbiters';
+        for (let i = 0; i < handle.candyOrbiters.children.length; i++) {
+          handle.candyOrbiters.children[i].name = '__candyStar';
+        }
+      }
+      const enrichedHandle: WeaponModelHandle = {
+        ...handle,
+        turbineFanL: group.getObjectByName('turbineFanL') ?? null,
+        turbineFanR: group.getObjectByName('turbineFanR') ?? null,
+      };
+      freezeStaticSubtreeMatrices(group, HELD_WEAPON_DYNAMIC_NAMES);
       cached = group;
       rig.weaponCache.set(weaponType, cached);
-      rig.weaponHandles.set(weaponType, handle);
+      rig.weaponHandles.set(weaponType, enrichedHandle);
     }
     if (cached.parent !== rig.weaponMount) {
       rig.weaponMount.add(cached);
@@ -10941,6 +11465,124 @@ export class AnimalMeshFactory {
     freezeStaticSubtreeMatrices(group);
   }
 
+  private populateUniversalXraySkull(group: THREE.Group): void {
+    let proto = AnimalMeshFactory.sharedStaticAuraProtos.get('xraySkull');
+    if (!proto) {
+      proto = new THREE.Group();
+      const boneMat = new THREE.MeshBasicMaterial({ color: 0xe8fdff });
+      const socketMat = new THREE.MeshBasicMaterial({ color: 0x041224 });
+      const glowMat = new THREE.MeshBasicMaterial({
+        color: 0x22e6ff,
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+      });
+
+      const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 10), boneMat);
+      cranium.scale.set(1.04, 0.96, 1.08);
+      cranium.position.set(0, 0.08, 0.02);
+      cranium.renderOrder = 12;
+      proto.add(cranium);
+
+      const craniumHalo = new THREE.Mesh(new THREE.SphereGeometry(0.185, 10, 8), glowMat);
+      craniumHalo.scale.set(1.05, 0.98, 1.08);
+      craniumHalo.position.set(0, 0.08, 0.02);
+      craniumHalo.renderOrder = 12;
+      proto.add(craniumHalo);
+
+      const jawBlock = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.075, 0.14), boneMat);
+      jawBlock.position.set(0, -0.055, 0.07);
+      jawBlock.renderOrder = 12;
+      proto.add(jawBlock);
+
+      const socketGeo = new THREE.SphereGeometry(0.046, 8, 6);
+      for (const side of [-1, 1]) {
+        const sock = new THREE.Mesh(socketGeo, socketMat);
+        sock.scale.set(1, 1.05, 0.65);
+        sock.position.set(side * 0.068, 0.075, 0.145);
+        sock.renderOrder = 13;
+        proto.add(sock);
+      }
+      const toothGeo = new THREE.BoxGeometry(0.026, 0.032, 0.026);
+      for (let t = -1; t <= 1; t++) {
+        const tooth = new THREE.Mesh(toothGeo, socketMat);
+        tooth.position.set(t * 0.042, -0.05, 0.135);
+        tooth.renderOrder = 13;
+        proto.add(tooth);
+      }
+
+      markSubtreeSharedRigCache(proto);
+      AnimalMeshFactory.sharedStaticAuraProtos.set('xraySkull', proto);
+    }
+    const cloned = proto.clone(true);
+    while (cloned.children.length > 0) group.add(cloned.children[0]);
+    freezeStaticSubtreeMatrices(group);
+  }
+
+  private populateUniversalXrayTorso(group: THREE.Group): void {
+    let proto = AnimalMeshFactory.sharedStaticAuraProtos.get('xrayTorso');
+    if (!proto) {
+      proto = new THREE.Group();
+      const boneMat = new THREE.MeshBasicMaterial({ color: 0xe8fdff });
+      const arcMat = new THREE.MeshBasicMaterial({ color: 0x38f2ff });
+
+      // Spine vertebrae stack
+      const vertGeo = new THREE.CylinderGeometry(0.032, 0.034, 0.042, 8);
+      for (let v = 0; v < 6; v++) {
+        const vert = new THREE.Mesh(vertGeo, boneMat);
+        vert.position.set(0, 0.16 - v * 0.062, -0.035);
+        vert.renderOrder = 12;
+        proto.add(vert);
+      }
+
+      // 3 curved cartoon rib pairs + clavicles + pelvis bone + humerus/femur bone rods
+      const ribGeo = new THREE.TorusGeometry(0.115, 0.019, 6, 14, Math.PI * 1.42);
+      for (let r = 0; r < 3; r++) {
+        const rib = new THREE.Mesh(ribGeo, boneMat);
+        const s = 1 - r * 0.11;
+        rib.scale.set(s, s * 0.86, 1);
+        rib.position.set(0, 0.11 - r * 0.068, 0.01);
+        rib.rotation.set(Math.PI * 0.52, 0, Math.PI * 0.79);
+        rib.renderOrder = 12;
+        proto.add(rib);
+      }
+
+      const clavGeo = new THREE.CapsuleGeometry(0.018, 0.09, 4, 6);
+      const limbGeo = new THREE.CapsuleGeometry(0.02, 0.12, 4, 6);
+      for (const side of [-1, 1]) {
+        const clav = new THREE.Mesh(clavGeo, boneMat);
+        clav.position.set(side * 0.085, 0.165, 0.0);
+        clav.rotation.z = side * (Math.PI * 0.44);
+        clav.renderOrder = 12;
+        proto.add(clav);
+
+        const armBone = new THREE.Mesh(limbGeo, arcMat);
+        armBone.position.set(side * 0.185, 0.075, 0.02);
+        armBone.rotation.z = side * 0.34;
+        armBone.renderOrder = 12;
+        proto.add(armBone);
+
+        const legBone = new THREE.Mesh(limbGeo, boneMat);
+        legBone.position.set(side * 0.095, -0.25, 0.0);
+        legBone.renderOrder = 12;
+        proto.add(legBone);
+      }
+
+      const pelvis = new THREE.Mesh(new THREE.TorusGeometry(0.088, 0.022, 6, 12), boneMat);
+      pelvis.scale.set(1.25, 0.72, 0.8);
+      pelvis.position.set(0, -0.165, -0.005);
+      pelvis.rotation.x = Math.PI * 0.38;
+      pelvis.renderOrder = 12;
+      proto.add(pelvis);
+
+      markSubtreeSharedRigCache(proto);
+      AnimalMeshFactory.sharedStaticAuraProtos.set('xrayTorso', proto);
+    }
+    const cloned = proto.clone(true);
+    while (cloned.children.length > 0) group.add(cloned.children[0]);
+    freezeStaticSubtreeMatrices(group);
+  }
+
   private populatePowerAuraGroup(group: THREE.Group): void {
     let a = AnimalMeshFactory.sharedPowerAssets;
     if (!a) {
@@ -11592,6 +12234,11 @@ export class AnimalMeshFactory {
       curRArmZ: 0,
       curLLegX: 0,
       curRLegX: 0,
+      lastHp: -1,
+      hitSquash: 0,
+      hitSquashVel: 0,
+      hitFlashTimer: 0,
+      hitRecoilSide: 1,
     };
 
     return {
@@ -11661,6 +12308,11 @@ export class AnimalMeshFactory {
       curRArmZ: number;
       curLLegX: number;
       curRLegX: number;
+      lastHp: number;
+      hitSquash: number;
+      hitSquashVel: number;
+      hitFlashTimer: number;
+      hitRecoilSide: number;
     };
 
     // Smooth transform & shortest-angle facing interpolation
@@ -11695,13 +12347,26 @@ export class AnimalMeshFactory {
     rig.auraMesh.position.y = floorLocalY;
     rig.ringGroup.position.y = floorLocalY + 0.005;
 
-    // Phase escalation detection (1 -> 2 -> 3)
+    // Phase escalation detection (1 -> 2 -> 3) & punchy hit-flinch squash/flash on damage!
     if (boss.phase !== rig.curPhase) {
       rig.curPhase = boss.phase;
       meta.phaseFlashTimer = 0.65;
     }
     if (meta.phaseFlashTimer > 0) {
       meta.phaseFlashTimer = Math.max(0, meta.phaseFlashTimer - safeDt);
+    }
+    if (meta.lastHp < 0 || boss.hp > meta.lastHp) {
+      meta.lastHp = boss.hp;
+    } else if (boss.hp < meta.lastHp) {
+      const dmg = meta.lastHp - boss.hp;
+      meta.lastHp = boss.hp;
+      meta.hitFlashTimer = 0.14;
+      meta.hitRecoilSide = -meta.hitRecoilSide;
+      meta.hitSquash = Math.max(-0.22, meta.hitSquash - Math.min(0.16, 0.055 + dmg * 0.0022));
+      meta.hitSquashVel = -1.45;
+    }
+    if (meta.hitFlashTimer > 0) {
+      meta.hitFlashTimer = Math.max(0, meta.hitFlashTimer - safeDt);
     }
 
     const phase = rig.curPhase;
@@ -11712,9 +12377,11 @@ export class AnimalMeshFactory {
     const isLaser = boss.action === 'laser';
     const isRoar = boss.action === 'roar';
 
-    // Update phase-reactive emissives (bloom-safe intensities 0.15..0.92)
+    // Update phase-reactive emissives (bloom-safe intensities 0.15..0.95 + crisp hit-flinch spike)
     const phaseBoost = phase === 3 ? 1.38 : phase === 2 ? 1.18 : 1.0;
-    const flashBoost = meta.phaseFlashTimer > 0 ? (meta.phaseFlashTimer / 0.65) * 0.35 : 0;
+    const flashBoost =
+      (meta.phaseFlashTimer > 0 ? (meta.phaseFlashTimer / 0.65) * 0.35 : 0) +
+      (meta.hitFlashTimer > 0 ? (meta.hitFlashTimer / 0.14) * 0.32 : 0);
     const actionGlow = isDefeated
       ? 0.16
       : isStunned
@@ -11913,7 +12580,30 @@ export class AnimalMeshFactory {
       rLegX = -Math.sin(t * 2.4) * 0.06;
     }
 
-    const poseSpeed = isSlam || isLaser ? 22 : isTelegraph || isRoar ? 15 : 10;
+    // Hit-flinch stagger & action squash/stretch (telegraph coil stretch -> slam pancake squash -> roar chest puff!)
+    const hitFlinchW = meta.hitFlashTimer > 0 ? meta.hitFlashTimer / 0.14 : 0;
+    if (hitFlinchW > 0 && !isDefeated) {
+      bodyRotX -= hitFlinchW * 0.11;
+      bodyRotZ += meta.hitRecoilSide * hitFlinchW * 0.09;
+      headRotX -= hitFlinchW * 0.16;
+      headRotY += meta.hitRecoilSide * hitFlinchW * 0.18;
+    }
+    const targetBossSquash = isDefeated
+      ? -0.14
+      : isSlam
+      ? -0.18
+      : isTelegraph
+      ? 0.11
+      : isRoar
+      ? 0.13 + Math.sin(t * 24) * 0.03
+      : 0;
+    stepSpring1D(meta.hitSquash, meta.hitSquashVel, targetBossSquash, 32, 0.56, safeDt);
+    meta.hitSquash = THREE.MathUtils.clamp(SCRATCH_SPRING_VAL, -0.26, 0.24);
+    meta.hitSquashVel = SCRATCH_SPRING_VEL;
+    const bsy = 1 + meta.hitSquash;
+    const bsxz = 1 / Math.sqrt(Math.max(0.68, bsy));
+
+    const poseSpeed = isSlam || isLaser ? 24 : isTelegraph || isRoar ? 16 : 10;
     meta.curBodyY = dampVal(meta.curBodyY, bodyY, poseSpeed, safeDt);
     meta.curBodyRotX = dampVal(meta.curBodyRotX, bodyRotX, poseSpeed, safeDt);
     meta.curBodyRotY = dampVal(meta.curBodyRotY, bodyRotY, poseSpeed, safeDt);
@@ -11930,6 +12620,7 @@ export class AnimalMeshFactory {
     meta.curRLegX = dampVal(meta.curRLegX, rLegX, poseSpeed, safeDt);
 
     rig.bodyPivot.position.y = meta.curBodyY;
+    rig.bodyPivot.scale.set(bsxz, bsy, bsxz);
     rig.bodyPivot.rotation.set(meta.curBodyRotX, meta.curBodyRotY, meta.curBodyRotZ);
     rig.headPivot.rotation.set(meta.curHeadRotX, meta.curHeadRotY, meta.curHeadRotZ);
     rig.leftArm.rotation.set(meta.curLArmX, 0, meta.curLArmZ);

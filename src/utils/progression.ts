@@ -33,6 +33,7 @@ export interface KeybindConfig {
   dodge: string;
   guard: string;
   sprint: string;
+  ult: string;
 }
 
 export const OFFICE_KEYBINDS: KeybindConfig = {
@@ -48,6 +49,7 @@ export const OFFICE_KEYBINDS: KeybindConfig = {
   dodge: 'KeyC',
   guard: 'KeyR',
   sprint: 'ShiftLeft',
+  ult: 'KeyX',
 };
 
 export const BRAWLER_KEYBINDS: KeybindConfig = {
@@ -63,6 +65,7 @@ export const BRAWLER_KEYBINDS: KeybindConfig = {
   dodge: 'KeyC',
   guard: 'KeyR',
   sprint: 'ShiftLeft',
+  ult: 'KeyX',
 };
 
 export const DEFAULT_KEYBINDS: KeybindConfig = { ...BRAWLER_KEYBINDS };

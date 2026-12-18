@@ -48,6 +48,11 @@ export interface BallVisual {
   ballMesh: THREE.Mesh;
   shadowMesh: THREE.Mesh;
   renderPos: THREE.Vector3;
+  hasInitPos?: boolean;
+  groundY?: number;
+  lastRayX?: number;
+  lastRayZ?: number;
+  overVoid?: boolean;
 }
 
 export interface CandyVisual {
@@ -59,6 +64,11 @@ export interface CandyVisual {
   topper: THREE.Object3D | null;
   shadowMesh: THREE.Mesh;
   renderPos: THREE.Vector3;
+  hasInitPos?: boolean;
+  groundY?: number;
+  lastRayX?: number;
+  lastRayZ?: number;
+  overVoid?: boolean;
 }
 
 export interface CrateVisual {
@@ -72,6 +82,7 @@ export interface CrateVisual {
   auraMesh?: THREE.LineSegments | null;
   baseColor: THREE.Color;
   renderPos: THREE.Vector3;
+  hasInitPos?: boolean;
 }
 
 interface WeaponTextureCache {
@@ -123,7 +134,122 @@ function makeTexture(
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
+  tex.anisotropy = 4;
   return tagSharedPbr(tex);
+}
+
+function markSharedWeaponProto<T extends THREE.Object3D>(root: T): T {
+  root.traverse((obj) => {
+    if (
+      obj instanceof THREE.Mesh ||
+      obj instanceof THREE.Line ||
+      obj instanceof THREE.LineSegments ||
+      obj instanceof THREE.Points
+    ) {
+      if (obj.geometry) {
+        obj.geometry.userData = obj.geometry.userData ?? {};
+        obj.geometry.userData.sharedWeaponCache = true;
+      }
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        if (m) {
+          m.userData = m.userData ?? {};
+          m.userData.sharedWeaponCache = true;
+        }
+      }
+    }
+  });
+  return root;
+}
+
+function cloneUniqueMaterial<T extends THREE.Material>(mat: T): T {
+  const cloned = mat.clone() as T;
+  cloned.userData = { ...(mat.userData ?? {}), sharedWeaponCache: false };
+  return cloned;
+}
+
+const SCRATCH_DECK_RAY = new THREE.Raycaster();
+const SCRATCH_RAY_ORIGIN = new THREE.Vector3();
+const SCRATCH_RAY_DOWN = new THREE.Vector3(0, -1, 0);
+const SCRATCH_RAY_HITS: THREE.Intersection[] = [];
+const arenaDeckMeshCache = new WeakMap<
+  THREE.Object3D,
+  { topChildCount: number; meshes: THREE.Mesh[] }
+>();
+
+function getArenaDeckMeshes(matchParent: THREE.Object3D): THREE.Mesh[] {
+  const arenaRoot = matchParent.children[0];
+  if (!arenaRoot) return [];
+  const topCount = arenaRoot.children.length;
+  const cached = arenaDeckMeshCache.get(arenaRoot);
+  if (cached && cached.topChildCount === topCount) {
+    return cached.meshes;
+  }
+  const meshes: THREE.Mesh[] = [];
+  arenaRoot.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh) || !obj.visible || !obj.receiveShadow) return;
+    const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+    if (!mat || mat.transparent) return;
+    meshes.push(obj);
+  });
+  arenaDeckMeshCache.set(arenaRoot, { topChildCount: topCount, meshes });
+  return meshes;
+}
+
+function resolveSurfaceShadowState(
+  root: THREE.Object3D,
+  x: number,
+  bottomY: number,
+  z: number,
+  vy: number,
+  isSettledOnSurface: boolean,
+  state: {
+    groundY?: number;
+    lastRayX?: number;
+    lastRayZ?: number;
+    overVoid?: boolean;
+  }
+): { surfaceY: number; overVoid: boolean } {
+  const hasPrev = state.groundY !== undefined;
+  const movedFar =
+    state.lastRayX === undefined ||
+    state.lastRayZ === undefined ||
+    Math.abs(x - state.lastRayX) + Math.abs(z - state.lastRayZ) > 0.18;
+
+  const parent = root.parent;
+  const deckMeshes = parent ? getArenaDeckMeshes(parent) : [];
+
+  if (deckMeshes.length > 0 && (!hasPrev || movedFar || Math.abs(vy) > 0.15)) {
+    state.lastRayX = x;
+    state.lastRayZ = z;
+    SCRATCH_RAY_ORIGIN.set(x, bottomY + 1.15, z);
+    SCRATCH_DECK_RAY.set(SCRATCH_RAY_ORIGIN, SCRATCH_RAY_DOWN);
+    SCRATCH_DECK_RAY.near = 0;
+    SCRATCH_DECK_RAY.far = 20;
+    SCRATCH_RAY_HITS.length = 0;
+    SCRATCH_DECK_RAY.intersectObjects(deckMeshes, false, SCRATCH_RAY_HITS);
+    if (SCRATCH_RAY_HITS.length > 0) {
+      state.groundY = SCRATCH_RAY_HITS[0].point.y;
+      state.overVoid = false;
+    } else if (isSettledOnSurface) {
+      state.groundY = bottomY;
+      state.overVoid = false;
+    } else {
+      state.overVoid = true;
+    }
+  } else if (deckMeshes.length === 0) {
+    if (isSettledOnSurface || !hasPrev) {
+      state.groundY = isSettledOnSurface ? bottomY : state.groundY ?? 0;
+    }
+    state.overVoid = false;
+  } else if (isSettledOnSurface && !state.overVoid && Math.abs(bottomY - (state.groundY ?? 0)) < 0.35) {
+    state.groundY = bottomY;
+  }
+
+  return {
+    surfaceY: state.groundY ?? 0,
+    overVoid: Boolean(state.overVoid),
+  };
 }
 
 function pseudoNoise(seed: number): number {
@@ -907,6 +1033,8 @@ function addPressureGaugeAssembly(
  * Builds a tactile, toy-box 3D weapon model centered near its grip/center.
  * Shared by both ground weapon pickups and fighter hand-mounted weapons.
  */
+const cachedWeaponModelProtos = new Map<WeaponType, THREE.Group>();
+
 export function createWeaponModel(type: WeaponType): {
   group: THREE.Group;
   fuseSpark: THREE.Mesh | null;
@@ -916,6 +1044,60 @@ export function createWeaponModel(type: WeaponType): {
   bombDangerRing: THREE.Mesh | null;
   candyOrbiters: THREE.Group | null;
 } {
+  let proto = cachedWeaponModelProtos.get(type);
+  if (!proto) {
+    proto = buildWeaponModelPrototype(type);
+    markSharedWeaponProto(proto);
+    cachedWeaponModelProtos.set(type, proto);
+  }
+
+  const group = proto.clone(true);
+  const fuseSpark = (group.getObjectByName('__protoFuseSpark') as THREE.Mesh | undefined) ?? null;
+  const bombBodyMesh =
+    (group.getObjectByName('__protoBombBody') as THREE.Mesh | undefined) ?? null;
+  const candyCoreMesh =
+    (group.getObjectByName('__protoCandyCore') as THREE.Mesh | undefined) ?? null;
+  const bombDangerAura =
+    (group.getObjectByName('__protoBombDangerAura') as THREE.Mesh | undefined) ?? null;
+  const bombDangerRing =
+    (group.getObjectByName('__protoBombDangerRing') as THREE.Mesh | undefined) ?? null;
+  const candyOrbiters =
+    (group.getObjectByName('__protoCandyOrbiters') as THREE.Group | undefined) ?? null;
+
+  let bombBodyMat: THREE.MeshStandardMaterial | null = null;
+  if (bombBodyMesh) {
+    bombBodyMat = cloneUniqueMaterial(bombBodyMesh.material as THREE.MeshStandardMaterial);
+    bombBodyMesh.material = bombBodyMat;
+  }
+  if (type === 'sticky_bomb' && fuseSpark) {
+    fuseSpark.material = cloneUniqueMaterial(fuseSpark.material as THREE.MeshStandardMaterial);
+  }
+  if (bombDangerAura) {
+    bombDangerAura.material = cloneUniqueMaterial(bombDangerAura.material as THREE.MeshBasicMaterial);
+    bombDangerAura.visible = false;
+  }
+  if (bombDangerRing) {
+    bombDangerRing.material = cloneUniqueMaterial(bombDangerRing.material as THREE.MeshBasicMaterial);
+    bombDangerRing.visible = false;
+  }
+  let candyGlowMat: THREE.MeshStandardMaterial | null = null;
+  if (candyCoreMesh) {
+    candyGlowMat = cloneUniqueMaterial(candyCoreMesh.material as THREE.MeshStandardMaterial);
+    candyCoreMesh.material = candyGlowMat;
+  }
+
+  return {
+    group,
+    fuseSpark,
+    bombBodyMat,
+    candyGlowMat,
+    bombDangerAura,
+    bombDangerRing,
+    candyOrbiters,
+  };
+}
+
+function buildWeaponModelPrototype(type: WeaponType): THREE.Group {
   const tex = getWeaponTextureCache();
   const group = new THREE.Group();
   let fuseSpark: THREE.Mesh | null = null;
@@ -928,14 +1110,14 @@ export function createWeaponModel(type: WeaponType): {
   switch (type) {
     case 'pan': {
       const ironMat = makePbrMaterial('rivetedNavalSteel', {
-        color: 0x2a303b,
-        roughness: 0.44,
+        color: 0x313846,
+        roughness: 0.34,
         roughnessMap: tex.panRoughnessMap,
         bumpMap: tex.panBumpMap,
         bumpScale: 0.024,
-        metalness: 0.76,
-        clearcoat: 0.34,
-        clearcoatRoughness: 0.28,
+        metalness: 0.84,
+        clearcoat: 0.48,
+        clearcoatRoughness: 0.2,
         repeatX: 2,
         repeatY: 2,
         normalStrength: 0.75,
@@ -1068,12 +1250,12 @@ export function createWeaponModel(type: WeaponType): {
       const woodMat = makePbrMaterial('agedOakPlanks', {
         map: tex.ashWoodMap,
         bumpMap: tex.ashWoodBumpMap,
-        bumpScale: 0.016,
-        color: 0xf4dec0,
-        roughness: 0.28,
-        metalness: 0.04,
-        clearcoat: 0.78,
-        clearcoatRoughness: 0.1,
+        bumpScale: 0.018,
+        color: 0xf7e2c4,
+        roughness: 0.22,
+        metalness: 0.05,
+        clearcoat: 0.88,
+        clearcoatRoughness: 0.08,
         repeatX: 1,
         repeatY: 2,
         normalStrength: 0.58,
@@ -1216,6 +1398,7 @@ export function createWeaponModel(type: WeaponType): {
       });
 
       const sphere = new THREE.Mesh(new THREE.SphereGeometry(0.295, 28, 22), bombBodyMat);
+      sphere.name = '__protoBombBody';
       sphere.position.set(0, 0.05, 0.14);
       sphere.castShadow = true;
       sphere.receiveShadow = true;
@@ -1535,6 +1718,7 @@ export function createWeaponModel(type: WeaponType): {
 
       // Plump giant twisted power lollipop/candy medallion core
       const core = new THREE.Mesh(new THREE.SphereGeometry(0.24, 28, 22), candyGlowMat);
+      core.name = '__protoCandyCore';
       core.scale.set(1.06, 1.06, 0.72);
       core.position.set(0, 0.2, 0);
       core.castShadow = true;
@@ -2390,15 +2574,13 @@ export function createWeaponModel(type: WeaponType): {
     }
   }
 
-  return {
-    group,
-    fuseSpark,
-    bombBodyMat,
-    candyGlowMat,
-    bombDangerAura,
-    bombDangerRing,
-    candyOrbiters,
-  };
+  if (fuseSpark) fuseSpark.name = '__protoFuseSpark';
+  if (bombDangerAura) bombDangerAura.name = '__protoBombDangerAura';
+  if (bombDangerRing) bombDangerRing.name = '__protoBombDangerRing';
+  if (candyOrbiters) candyOrbiters.name = '__protoCandyOrbiters';
+  void bombBodyMat;
+  void candyGlowMat;
+  return group;
 }
 
 /**
@@ -2562,14 +2744,16 @@ export class WeaponMeshFactory {
     parachuteGroup.visible = snapshot.dropping;
     bodyGroup.add(parachuteGroup);
 
-    const ringGeo = new THREE.RingGeometry(0.45, 0.64, 24);
-    ringGeo.rotateX(-Math.PI / 2);
+    const ringGeo = WeaponMeshFactory.getSharedDropTargetRingGeo();
     const ringMat = new THREE.MeshBasicMaterial({
       color: 0xffd13b,
       transparent: true,
       opacity: 0.72,
       side: THREE.DoubleSide,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     });
     const targetRing = new THREE.Mesh(ringGeo, ringMat);
     targetRing.visible = snapshot.dropping;
@@ -2720,61 +2904,152 @@ export class WeaponMeshFactory {
     disposeHierarchy(visual.root);
   }
 
+  private static sharedParachuteProto: THREE.Group | null = null;
+  private static sharedDropTargetRingGeo: THREE.RingGeometry | null = null;
+
+  private static getSharedDropTargetRingGeo(): THREE.RingGeometry {
+    if (!WeaponMeshFactory.sharedDropTargetRingGeo) {
+      const geo = new THREE.RingGeometry(0.45, 0.64, 24);
+      geo.rotateX(-Math.PI / 2);
+      geo.userData.sharedWeaponCache = true;
+      WeaponMeshFactory.sharedDropTargetRingGeo = geo;
+    }
+    return WeaponMeshFactory.sharedDropTargetRingGeo;
+  }
+
   private buildParachute(): THREE.Group {
-    const group = new THREE.Group();
-    group.position.set(0, 0.35, 0);
+    if (!WeaponMeshFactory.sharedParachuteProto) {
+      const group = new THREE.Group();
+      group.position.set(0, 0.35, 0);
 
-    const colors = [0xff595e, 0xffca3a, 0x1982c4, 0xffffff];
-    const canopyRadius = 0.68;
+      const colors = [0xff595e, 0xffca3a, 0x1982c4, 0xffffff];
+      const canopyRadius = 0.68;
 
-    for (let i = 0; i < 4; i++) {
-      const wedgeGeo = new THREE.SphereGeometry(
-        canopyRadius,
-        8,
-        6,
-        (i * Math.PI) / 2,
-        Math.PI / 2,
-        0,
-        Math.PI * 0.48
-      );
-      const wedgeMat = new THREE.MeshStandardMaterial({
-        color: colors[i],
-        roughness: 0.7,
-        side: THREE.DoubleSide,
-      });
-      const wedge = new THREE.Mesh(wedgeGeo, wedgeMat);
-      wedge.position.y = 0.95;
-      wedge.castShadow = true;
-      group.add(wedge);
-    }
+      for (let i = 0; i < 4; i++) {
+        const wedgeGeo = new THREE.SphereGeometry(
+          canopyRadius,
+          8,
+          6,
+          (i * Math.PI) / 2,
+          Math.PI / 2,
+          0,
+          Math.PI * 0.48
+        );
+        const wedgeMat = new THREE.MeshStandardMaterial({
+          color: colors[i],
+          roughness: 0.7,
+          side: THREE.DoubleSide,
+        });
+        const wedge = new THREE.Mesh(wedgeGeo, wedgeMat);
+        wedge.position.y = 0.95;
+        wedge.castShadow = true;
+        group.add(wedge);
+      }
 
-    const cordMat = new THREE.MeshBasicMaterial({ color: 0xf4f4f6 });
-    const angles = [0.4, Math.PI / 2 + 0.4, Math.PI + 0.4, (3 * Math.PI) / 2 + 0.4];
-    for (const angle of angles) {
+      const cordMat = new THREE.MeshBasicMaterial({ color: 0xf4f4f6 });
       const cordGeo = new THREE.CylinderGeometry(0.01, 0.01, 0.98, 4);
-      const cord = new THREE.Mesh(cordGeo, cordMat);
-      const rx = Math.cos(angle) * 0.32;
-      const rz = Math.sin(angle) * 0.32;
-      cord.position.set(rx, 0.5, rz);
-      cord.lookAt(0, 0, 0);
-      cord.rotateX(Math.PI / 2);
-      group.add(cord);
-    }
+      const angles = [0.4, Math.PI / 2 + 0.4, Math.PI + 0.4, (3 * Math.PI) / 2 + 0.4];
+      for (const angle of angles) {
+        const cord = new THREE.Mesh(cordGeo, cordMat);
+        const rx = Math.cos(angle) * 0.32;
+        const rz = Math.sin(angle) * 0.32;
+        cord.position.set(rx, 0.5, rz);
+        cord.lookAt(0, 0, 0);
+        cord.rotateX(Math.PI / 2);
+        group.add(cord);
+      }
 
-    return group;
+      markSharedWeaponProto(group);
+      WeaponMeshFactory.sharedParachuteProto = group;
+    }
+    return WeaponMeshFactory.sharedParachuteProto.clone(true);
   }
 }
 
+const cachedProjectileProtos = new Map<
+  ProjectileSnapshot['kind'],
+  { bodyProto: THREE.Group; ringGeo: THREE.RingGeometry | null; ringHex: number }
+>();
+
 export function createProjectileVisual(p: ProjectileSnapshot): ProjectileVisual {
-  const tex = getWeaponTextureCache();
+  let entry = cachedProjectileProtos.get(p.kind);
+  if (!entry) {
+    entry = buildProjectilePrototype(p.kind);
+    markSharedWeaponProto(entry.bodyProto);
+    if (entry.ringGeo) {
+      entry.ringGeo.userData.sharedWeaponCache = true;
+    }
+    cachedProjectileProtos.set(p.kind, entry);
+  }
+
   const root = new THREE.Group();
-  const bodyGroup = new THREE.Group();
+  const bodyGroup = entry.bodyProto.clone(true);
   root.add(bodyGroup);
+
   let dangerRing: THREE.Mesh | null = null;
+  if (entry.ringGeo) {
+    dangerRing = new THREE.Mesh(
+      entry.ringGeo,
+      new THREE.MeshBasicMaterial({
+        color: entry.ringHex,
+        transparent: true,
+        opacity: p.kind === 'banana_trap' ? 0.55 : 0.38,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      })
+    );
+    if (p.kind === 'banana_trap') {
+      dangerRing.position.y = 0.03;
+      dangerRing.visible = Boolean(p.armed);
+    } else {
+      dangerRing.visible = false;
+    }
+    root.add(dangerRing);
+  }
+
+  let ledMat: THREE.MeshStandardMaterial | null = null;
+  const beaconMesh =
+    (bodyGroup.getObjectByName('__protoStickyBeacon') as THREE.Mesh | undefined) ?? null;
+  if (beaconMesh) {
+    ledMat = cloneUniqueMaterial(beaconMesh.material as THREE.MeshStandardMaterial);
+    beaconMesh.material = ledMat;
+  }
+  const fuseSpark =
+    (bodyGroup.getObjectByName('__protoProjFuseSpark') as THREE.Mesh | undefined) ?? null;
+
+  const visual: ProjectileVisual = {
+    id: p.id,
+    kind: p.kind,
+    root,
+    bodyGroup,
+    dangerRing,
+    ledMat,
+    fuseSpark,
+    emberTail: p.kind === 'cannonball' ? bodyGroup.getObjectByName('emberTail') ?? null : null,
+    orbRingA: p.kind === 'boss_orb' ? bodyGroup.getObjectByName('orbRingA') ?? null : null,
+    orbRingB: p.kind === 'boss_orb' ? bodyGroup.getObjectByName('orbRingB') ?? null : null,
+    renderPos: new THREE.Vector3(p.x, p.y, p.z),
+  };
+  updateProjectileVisual(visual, p, 0, 1 / 60, 0);
+  return visual;
+}
+
+function buildProjectilePrototype(kind: ProjectileSnapshot['kind']): {
+  bodyProto: THREE.Group;
+  ringGeo: THREE.RingGeometry | null;
+  ringHex: number;
+} {
+  const tex = getWeaponTextureCache();
+  const bodyGroup = new THREE.Group();
+  let ringGeoOut: THREE.RingGeometry | null = null;
+  let ringHex = 0xffd13b;
   let ledMat: THREE.MeshStandardMaterial | null = null;
   let fuseSpark: THREE.Mesh | null = null;
 
-  switch (p.kind) {
+  switch (kind) {
     case 'freeze_bolt': {
       const iceMat = makePbrMaterial('glacialIceCrystal', {
         color: 0x72efdd,
@@ -2921,19 +3196,8 @@ export function createProjectileVisual(p: ProjectileSnapshot): ProjectileVisual 
 
       const ringGeo = new THREE.RingGeometry(0.55, 0.72, 24);
       ringGeo.rotateX(-Math.PI / 2);
-      dangerRing = new THREE.Mesh(
-        ringGeo,
-        new THREE.MeshBasicMaterial({
-          color: 0xffd13b,
-          transparent: true,
-          opacity: 0.55,
-          side: THREE.DoubleSide,
-          depthWrite: false,
-        })
-      );
-      dangerRing.position.y = 0.03;
-      dangerRing.visible = Boolean(p.armed);
-      root.add(dangerRing);
+      ringGeoOut = ringGeo;
+      ringHex = 0xffd13b;
       break;
     }
 
@@ -3064,23 +3328,14 @@ export function createProjectileVisual(p: ProjectileSnapshot): ProjectileVisual 
       bodyGroup.add(bezel);
 
       const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.068, 14, 12), ledMat);
+      beacon.name = '__protoStickyBeacon';
       beacon.position.set(0, 0.23, 0);
       bodyGroup.add(beacon);
 
       const ringGeo = new THREE.RingGeometry(0.95, 1.15, 24);
       ringGeo.rotateX(-Math.PI / 2);
-      dangerRing = new THREE.Mesh(
-        ringGeo,
-        new THREE.MeshBasicMaterial({
-          color: 0xff3b47,
-          transparent: true,
-          opacity: 0.38,
-          side: THREE.DoubleSide,
-          depthWrite: false,
-        })
-      );
-      dangerRing.visible = false;
-      root.add(dangerRing);
+      ringGeoOut = ringGeo;
+      ringHex = 0xff3b47;
       break;
     }
 
@@ -3291,21 +3546,15 @@ export function createProjectileVisual(p: ProjectileSnapshot): ProjectileVisual 
     }
   }
 
-  const visual: ProjectileVisual = {
-    id: p.id,
-    kind: p.kind,
-    root,
-    bodyGroup,
-    dangerRing,
-    ledMat,
-    fuseSpark,
-    emberTail: p.kind === 'cannonball' ? bodyGroup.getObjectByName('emberTail') ?? null : null,
-    orbRingA: p.kind === 'boss_orb' ? bodyGroup.getObjectByName('orbRingA') ?? null : null,
-    orbRingB: p.kind === 'boss_orb' ? bodyGroup.getObjectByName('orbRingB') ?? null : null,
-    renderPos: new THREE.Vector3(p.x, p.y, p.z),
+  if (fuseSpark) {
+    fuseSpark.name = '__protoProjFuseSpark';
+  }
+  void ledMat;
+  return {
+    bodyProto: bodyGroup,
+    ringGeo: ringGeoOut,
+    ringHex,
   };
-  updateProjectileVisual(visual, p, 0, 1 / 60, 0);
-  return visual;
 }
 
 export function updateProjectileVisual(
@@ -3504,6 +3753,9 @@ export function createSoccerBallVisual(
     transparent: true,
     opacity: 0.72,
     depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   });
   const shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
   shadowMesh.position.set(0, 0.025, 0);
@@ -3516,6 +3768,7 @@ export function createSoccerBallVisual(
     ballMesh,
     shadowMesh,
     renderPos: new THREE.Vector3(0, kind === 'puck' ? Math.max(0.21, radius * 0.26) : radius, 0),
+    groundY: 0,
   };
 }
 
@@ -3533,7 +3786,8 @@ export function updateSoccerBallVisual(
   const dz = targetZ - v.renderPos.z;
   const distSq = dx * dx + dy * dy + dz * dz;
 
-  if (distSq > 25) {
+  if (!v.hasInitPos || distSq > 25) {
+    v.hasInitPos = true;
     v.renderPos.set(targetX, targetY, targetZ);
   } else {
     const alpha = 1 - Math.exp(-24 * dt);
@@ -3555,24 +3809,124 @@ export function updateSoccerBallVisual(
   }
 
   const baseHeight = v.kind === 'puck' ? Math.max(0.2, ball.radius * 0.26) : ball.radius;
-  const heightAboveGround = Math.max(0, v.renderPos.y - baseHeight);
-  const shadowScale = Math.max(0.45, 1 - heightAboveGround * 0.14);
-  v.shadowMesh.position.set(v.renderPos.x, 0.025, v.renderPos.z);
-  v.shadowMesh.scale.setScalar(shadowScale);
-  (v.shadowMesh.material as THREE.MeshBasicMaterial).opacity =
-    Math.max(0.18, 0.72 - heightAboveGround * 0.12);
+  const bottomY = v.renderPos.y - baseHeight;
+  const settled = Math.abs(ball.vy) < 0.28;
+  const surf = resolveSurfaceShadowState(
+    v.root,
+    v.renderPos.x,
+    bottomY,
+    v.renderPos.z,
+    ball.vy,
+    settled,
+    v
+  );
+  v.shadowMesh.visible = !surf.overVoid;
+  if (!surf.overVoid) {
+    const heightAboveGround = Math.max(0, bottomY - surf.surfaceY);
+    const shadowScale = Math.max(0.45, 1 - heightAboveGround * 0.14);
+    v.shadowMesh.position.set(v.renderPos.x, surf.surfaceY + 0.024, v.renderPos.z);
+    v.shadowMesh.scale.setScalar(shadowScale);
+    (v.shadowMesh.material as THREE.MeshBasicMaterial).opacity = Math.max(
+      0.18,
+      0.72 - heightAboveGround * 0.12
+    );
+  }
 }
+
+const cachedCandyBodyProtos = new Map<string, THREE.Group>();
+let sharedCandyShadowGeo: THREE.PlaneGeometry | null = null;
+let sharedCakeAuraRingGeo: THREE.RingGeometry | null = null;
 
 export function createCandyVisual(candy: CandySnapshot): CandyVisual {
   const tex = getWeaponTextureCache();
   const root = new THREE.Group();
-  const bodyGroup = new THREE.Group();
+
+  let idHash = 0;
+  for (let i = 0; i < candy.id.length; i++) {
+    idHash = (idHash * 31 + candy.id.charCodeAt(i)) | 0;
+  }
+  const isLime = (Math.abs(idHash) % 2) === 1;
+  const protoKey =
+    candy.kind === 'golden_cake' ? 'golden_cake' : isLime ? 'gummy_lime' : 'gummy_ruby';
+
+  let proto = cachedCandyBodyProtos.get(protoKey);
+  if (!proto) {
+    proto = buildCandyBodyPrototype(candy.kind, isLime);
+    markSharedWeaponProto(proto);
+    cachedCandyBodyProtos.set(protoKey, proto);
+  }
+
+  const bodyGroup = proto.clone(true);
   root.add(bodyGroup);
+  const topper = bodyGroup.getObjectByName('__protoCakeTopper') ?? null;
 
   let auraRing: THREE.Mesh | null = null;
-  let topper: THREE.Object3D | null = null;
-
   if (candy.kind === 'golden_cake') {
+    if (!sharedCakeAuraRingGeo) {
+      sharedCakeAuraRingGeo = new THREE.RingGeometry(0.76, 0.92, 28);
+      sharedCakeAuraRingGeo.rotateX(-Math.PI / 2);
+      sharedCakeAuraRingGeo.userData.sharedWeaponCache = true;
+    }
+    auraRing = new THREE.Mesh(
+      sharedCakeAuraRingGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0xffd15c,
+        transparent: true,
+        opacity: 0.42,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      })
+    );
+    auraRing.position.y = 0.03;
+    root.add(auraRing);
+  }
+
+  if (!sharedCandyShadowGeo) {
+    sharedCandyShadowGeo = new THREE.PlaneGeometry(1.3, 1.3);
+    sharedCandyShadowGeo.rotateX(-Math.PI / 2);
+    sharedCandyShadowGeo.userData.sharedWeaponCache = true;
+  }
+  const shadowMesh = new THREE.Mesh(
+    sharedCandyShadowGeo,
+    new THREE.MeshBasicMaterial({
+      map: tex.softShadowMap,
+      transparent: true,
+      opacity: 0.58,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    })
+  );
+  shadowMesh.position.y = candy.y + 0.024;
+  root.add(shadowMesh);
+
+  const visual: CandyVisual = {
+    id: candy.id,
+    kind: candy.kind,
+    root,
+    bodyGroup,
+    auraRing,
+    topper,
+    shadowMesh,
+    renderPos: new THREE.Vector3(candy.x, candy.y, candy.z),
+    groundY: candy.carrierIds.length === 0 ? candy.y : 0,
+  };
+  updateCandyVisual(visual, candy, 0, 1 / 60, 0);
+  return visual;
+}
+
+function buildCandyBodyPrototype(
+  kind: CandySnapshot['kind'],
+  isLime: boolean
+): THREE.Group {
+  const tex = getWeaponTextureCache();
+  const bodyGroup = new THREE.Group();
+
+  if (kind === 'golden_cake') {
     const frostingPbr = getPbrTextures('frostedCandyTile', 2, 1);
     const cakeMat = new THREE.MeshPhysicalMaterial({
       map: tex.cakeFrostingMap,
@@ -3678,33 +4032,13 @@ export function createCandyVisual(candy: CandySnapshot): CandyVisual {
     }
 
     const starGroup = new THREE.Group();
+    starGroup.name = '__protoCakeTopper';
     starGroup.position.set(0, 0.94, 0);
     const starMesh = new THREE.Mesh(createStarShapeGeometry(0.19, 0.085, 5, 0.045), starMat);
     starGroup.add(starMesh);
     bodyGroup.add(starGroup);
-    topper = starGroup;
-
-    const ringGeo = new THREE.RingGeometry(0.76, 0.92, 28);
-    ringGeo.rotateX(-Math.PI / 2);
-    auraRing = new THREE.Mesh(
-      ringGeo,
-      new THREE.MeshBasicMaterial({
-        color: 0xffd15c,
-        transparent: true,
-        opacity: 0.42,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      })
-    );
-    auraRing.position.y = 0.03;
-    root.add(auraRing);
   } else {
     // Giant chewy translucent ruby / lime gummy treat
-    let idHash = 0;
-    for (let i = 0; i < candy.id.length; i++) {
-      idHash = (idHash * 31 + candy.id.charCodeAt(i)) | 0;
-    }
-    const isLime = (Math.abs(idHash) % 2) === 1;
     const baseHex = isLime ? 0x65e83a : 0xff3b7f;
     const emissiveHex = isLime ? 0x22c55e : 0xe11d48;
 
@@ -3753,32 +4087,7 @@ export function createCandyVisual(candy: CandySnapshot): CandyVisual {
     }
   }
 
-  const shadowGeo = new THREE.PlaneGeometry(1.3, 1.3);
-  shadowGeo.rotateX(-Math.PI / 2);
-  const shadowMesh = new THREE.Mesh(
-    shadowGeo,
-    new THREE.MeshBasicMaterial({
-      map: tex.softShadowMap,
-      transparent: true,
-      opacity: 0.58,
-      depthWrite: false,
-    })
-  );
-  shadowMesh.position.y = 0.025;
-  root.add(shadowMesh);
-
-  const visual: CandyVisual = {
-    id: candy.id,
-    kind: candy.kind,
-    root,
-    bodyGroup,
-    auraRing,
-    topper,
-    shadowMesh,
-    renderPos: new THREE.Vector3(candy.x, candy.y, candy.z),
-  };
-  updateCandyVisual(visual, candy, 0, 1 / 60, 0);
-  return visual;
+  return bodyGroup;
 }
 
 export function updateCandyVisual(
@@ -3796,7 +4105,8 @@ export function updateCandyVisual(
   const dz = targetZ - v.renderPos.z;
   const distSq = dx * dx + dy * dy + dz * dz;
 
-  if (distSq > 25) {
+  if (!v.hasInitPos || distSq > 25) {
+    v.hasInitPos = true;
     v.renderPos.set(targetX, targetY, targetZ);
   } else {
     const alpha = 1 - Math.exp(-22 * dt);
@@ -3823,10 +4133,21 @@ export function updateCandyVisual(
     v.topper.position.y = 0.94 + Math.sin(time * 4.2) * 0.04;
   }
 
+  const settled = !carried && Math.abs(candy.vy) < 0.25;
+  const surf = resolveSurfaceShadowState(
+    v.root,
+    v.renderPos.x,
+    v.renderPos.y,
+    v.renderPos.z,
+    candy.vy,
+    settled,
+    v
+  );
+
   if (v.auraRing) {
-    v.auraRing.visible = !carried;
-    if (!carried) {
-      v.auraRing.position.set(v.renderPos.x, Math.max(0.03, v.renderPos.y + 0.03), v.renderPos.z);
+    v.auraRing.visible = !carried && !surf.overVoid;
+    if (v.auraRing.visible) {
+      v.auraRing.position.set(v.renderPos.x, surf.surfaceY + 0.03, v.renderPos.z);
       const pulse = 0.94 + Math.sin(time * 4.5) * 0.08;
       v.auraRing.scale.setScalar(pulse);
       (v.auraRing.material as THREE.MeshBasicMaterial).opacity =
@@ -3834,11 +4155,16 @@ export function updateCandyVisual(
     }
   }
 
-  const heightAbove = Math.max(0, v.renderPos.y);
-  v.shadowMesh.position.set(v.renderPos.x, 0.025, v.renderPos.z);
-  v.shadowMesh.scale.setScalar(Math.max(0.45, 1 - heightAbove * 0.12));
-  (v.shadowMesh.material as THREE.MeshBasicMaterial).opacity =
-    Math.max(0.18, 0.58 - heightAbove * 0.1);
+  v.shadowMesh.visible = !surf.overVoid;
+  if (!surf.overVoid) {
+    const heightAbove = Math.max(0, v.renderPos.y - surf.surfaceY);
+    v.shadowMesh.position.set(v.renderPos.x, surf.surfaceY + 0.024, v.renderPos.z);
+    v.shadowMesh.scale.setScalar(Math.max(0.45, 1 - heightAbove * 0.12));
+    (v.shadowMesh.material as THREE.MeshBasicMaterial).opacity = Math.max(
+      0.18,
+      0.58 - heightAbove * 0.1
+    );
+  }
 }
 
 export function disposeCandyVisual(v: CandyVisual): void {
@@ -3849,14 +4175,52 @@ export function disposeBallVisual(v: BallVisual): void {
   disposeHierarchy(v.root);
 }
 
+const cachedCrateBodyProtos = new Map<CrateSnapshot['kind'], THREE.Group>();
+
 export function createCrateVisual(crate: CrateSnapshot): CrateVisual {
-  const tex = getWeaponTextureCache();
+  const isMystery = crate.kind === 'mystery';
+  let proto = cachedCrateBodyProtos.get(crate.kind);
+  if (!proto) {
+    proto = buildCrateBodyPrototype(crate.kind);
+    markSharedWeaponProto(proto);
+    cachedCrateBodyProtos.set(crate.kind, proto);
+  }
+
   const root = new THREE.Group();
-  const bodyGroup = new THREE.Group();
+  const bodyGroup = proto.clone(true);
   root.add(bodyGroup);
 
-  const isMystery = crate.kind === 'mystery';
-  const baseColor = new THREE.Color(0xffffff);
+  const coreBox = bodyGroup.getObjectByName('__protoCrateCore') as THREE.Mesh;
+  const bodyMat = cloneUniqueMaterial(coreBox.material as THREE.MeshStandardMaterial);
+  coreBox.material = bodyMat;
+  const glowMat = isMystery ? bodyMat : null;
+  const topperGroup = bodyGroup.getObjectByName('__protoCrateTopper') ?? null;
+  const auraMesh =
+    (bodyGroup.getObjectByName('__protoCrateAura') as THREE.LineSegments | undefined) ?? null;
+  if (auraMesh) {
+    auraMesh.material = cloneUniqueMaterial(auraMesh.material as THREE.LineBasicMaterial);
+  }
+
+  const visual: CrateVisual = {
+    id: crate.id,
+    kind: crate.kind,
+    root,
+    bodyGroup,
+    bodyMat,
+    glowMat,
+    topperGroup,
+    auraMesh,
+    baseColor: new THREE.Color(0xffffff),
+    renderPos: new THREE.Vector3(crate.x, crate.y, crate.z),
+  };
+  updateCrateVisual(visual, crate, 0, 1 / 60, 0);
+  return visual;
+}
+
+function buildCrateBodyPrototype(kind: CrateSnapshot['kind']): THREE.Group {
+  const tex = getWeaponTextureCache();
+  const bodyGroup = new THREE.Group();
+  const isMystery = kind === 'mystery';
   const crateOakPbr = getPbrTextures('agedOakPlanks');
   const crateCarbonPbr = getPbrTextures('brushedSciFiCarbon');
   const bodyMat = new THREE.MeshPhysicalMaterial({
@@ -3874,12 +4238,11 @@ export function createCrateVisual(crate: CrateSnapshot): CrateVisual {
   });
 
   const coreBox = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.9, 0.9), bodyMat);
+  coreBox.name = '__protoCrateCore';
   coreBox.castShadow = true;
   coreBox.receiveShadow = true;
   bodyGroup.add(coreBox);
 
-  let glowMat: THREE.MeshStandardMaterial | null = null;
-  let topperGroup: THREE.Object3D | null = null;
   let auraMesh: THREE.LineSegments | null = null;
 
   if (isMystery) {
@@ -3906,7 +4269,6 @@ export function createCrateVisual(crate: CrateSnapshot): CrateVisual {
       clearcoatRoughness: 0.1,
       sheen: 0.65,
     });
-    glowMat = bodyMat;
 
     // Shimmering royal-emerald & gold wireframe aura cage
     const auraBoxGeo = new THREE.BoxGeometry(1.08, 1.08, 1.08);
@@ -3920,6 +4282,7 @@ export function createCrateVisual(crate: CrateSnapshot): CrateVisual {
         opacity: 0.72,
       })
     );
+    auraMesh.name = '__protoCrateAura';
     bodyGroup.add(auraMesh);
 
     // Overhanging luxury present lid collar
@@ -3983,6 +4346,7 @@ export function createCrateVisual(crate: CrateSnapshot): CrateVisual {
 
     // 3D Star-Bow Topper perched on lid center
     const topper = new THREE.Group();
+    topper.name = '__protoCrateTopper';
     topper.position.set(0, 0.51, 0);
     const goldBow = buildGiftBowGroup(0xf4c44e, 1.55, true);
     topper.add(goldBow);
@@ -3997,7 +4361,6 @@ export function createCrateVisual(crate: CrateSnapshot): CrateVisual {
     topperStar.position.y = 0.16;
     topper.add(topperStar);
     bodyGroup.add(topper);
-    topperGroup = topper;
   } else {
     const slatMat = makePbrMaterial('agedOakPlanks', {
       color: 0xb06c35,
@@ -4102,20 +4465,7 @@ export function createCrateVisual(crate: CrateSnapshot): CrateVisual {
     bodyGroup.add(tagGroup);
   }
 
-  const visual: CrateVisual = {
-    id: crate.id,
-    kind: crate.kind,
-    root,
-    bodyGroup,
-    bodyMat,
-    glowMat,
-    topperGroup,
-    auraMesh,
-    baseColor,
-    renderPos: new THREE.Vector3(crate.x, crate.y, crate.z),
-  };
-  updateCrateVisual(visual, crate, 0, 1 / 60, 0);
-  return visual;
+  return bodyGroup;
 }
 
 export function updateCrateVisual(
@@ -4133,7 +4483,8 @@ export function updateCrateVisual(
   const dz = targetZ - v.renderPos.z;
   const distSq = dx * dx + dy * dy + dz * dz;
 
-  if (distSq > 25) {
+  if (!v.hasInitPos || distSq > 25) {
+    v.hasInitPos = true;
     v.renderPos.set(targetX, targetY, targetZ);
   } else {
     const alpha = 1 - Math.exp(-22 * dt);
@@ -4201,13 +4552,22 @@ export function disposeHierarchy(root: THREE.Object3D): void {
       if (
         obj.geometry &&
         obj.geometry.userData?.sharedCustomGlb !== true &&
-        obj.geometry.userData?.sharedPbr !== true
+        obj.geometry.userData?.sharedPbr !== true &&
+        obj.geometry.userData?.sharedWeaponCache !== true &&
+        obj.geometry.userData?.sharedRigCache !== true
       ) {
         obj.geometry.dispose();
       }
       const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
       for (const mat of materials) {
-        if (!mat) continue;
+        if (
+          !mat ||
+          mat.userData?.sharedWeaponCache === true ||
+          mat.userData?.sharedRigCache === true ||
+          mat.userData?.sharedPbr === true
+        ) {
+          continue;
+        }
         if (
           mat instanceof THREE.SpriteMaterial &&
           mat.map &&

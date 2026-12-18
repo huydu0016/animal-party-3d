@@ -180,6 +180,8 @@ interface FighterState {
   swimming: boolean;
   chillProgress: number;
   grabPart: 'head' | 'body' | 'foot' | null;
+  grabHoldTime: number;
+  throwSpinTimer: number;
   climbing: boolean;
   anchoredPropId: string | null;
   carriedCandyId: string | null;
@@ -192,6 +194,7 @@ interface FighterState {
   ultCharge: number;
   ultActiveTimer: number;
   ultTickCd: number;
+  ultSlamArmed: boolean;
   ultHitIds: Set<string>;
   downedTimer: number;
   reviveProgress: number;
@@ -219,6 +222,7 @@ interface WeaponState {
   vz: number;
   rotY: number;
   holderId: string | null;
+  throwerId?: string | null;
   fuseTimer: number;
   maxFuse: number;
   dropping: boolean;
@@ -705,11 +709,11 @@ export class GameSimulation {
     this.prevBlackholePhase = 'calm';
     this.botAI.reset();
     this.world.gravity.set(0, this.getBaseGravityY(), 0);
+    this.winnerId = null;
+    this.winnerName = null;
 
     if (isNewMatch) {
       this.round = 1;
-      this.winnerId = null;
-      this.winnerName = null;
       this.pendingEvents = [];
       this.tickSeq = 0;
       this.slowMoTimer = 0;
@@ -1144,6 +1148,8 @@ export class GameSimulation {
         swimming: false,
         chillProgress: 0,
         grabPart: null,
+        grabHoldTime: 0,
+        throwSpinTimer: 0,
         climbing: false,
         anchoredPropId: null,
         carriedCandyId: null,
@@ -1156,6 +1162,7 @@ export class GameSimulation {
         ultCharge: 0,
         ultActiveTimer: 0,
         ultTickCd: 0,
+        ultSlamArmed: false,
         ultHitIds: new Set<string>(),
         downedTimer: 0,
         reviveProgress: 0,
@@ -1262,8 +1269,8 @@ export class GameSimulation {
     const stepCap = Math.max(1, maxSteps);
     let steps = 0;
     while (this.accumulator >= PHYSICS.FIXED_DT && steps < stepCap) {
-      this.fixedStep(PHYSICS.FIXED_DT);
       this.accumulator -= PHYSICS.FIXED_DT;
+      this.fixedStep(PHYSICS.FIXED_DT);
       steps += 1;
     }
     // Prevent stale backlog accumulation when stepCap throttles server catch-up
@@ -1325,8 +1332,11 @@ export class GameSimulation {
     this.updateMapProps(dt);
     this.updatePoisonFog(dt, suddenDeath);
 
-    // Update arena hazard & apply discrete hazard forces/events (train tunnel, volcano geysers, hotpot steam)
-    this.arena.updateHazard(dt, this.roundTimer, suddenDeath);
+    // Update arena hazard & apply discrete hazard forces/events (disabled in Dojo so practice fighters/weapons aren't blasted off-ring)
+    const isDojoRound = this.activeRoundRules === 'dojo';
+    if (!isDojoRound) {
+      this.arena.updateHazard(dt, this.roundTimer, suddenDeath);
+    }
     const bhPhase = this.arena.getBlackholeState?.()?.phase ?? 'calm';
     if (this.prevBlackholePhase === 'sucking' && bhPhase !== 'sucking') {
       for (const f of this.fighters) {
@@ -1336,9 +1346,8 @@ export class GameSimulation {
       }
     }
     this.prevBlackholePhase = bhPhase;
-    const needsHazardInputs = Boolean(
-      this.arena.getFighterHazardForces || this.arena.stepDestructibleFloor,
-    );
+    const needsHazardInputs =
+      !isDojoRound && Boolean(this.arena.getFighterHazardForces || this.arena.stepDestructibleFloor);
     if (needsHazardInputs) {
       const n = this.fighters.length;
       while (this.hazardFighterInputs.length < n) {
@@ -1364,9 +1373,10 @@ export class GameSimulation {
       }
     }
 
-    const hazardForces = this.arena.getFighterHazardForces
-      ? this.arena.getFighterHazardForces(this.hazardFighterInputs)
-      : undefined;
+    const hazardForces =
+      !isDojoRound && this.arena.getFighterHazardForces
+        ? this.arena.getFighterHazardForces(this.hazardFighterInputs)
+        : undefined;
     if (hazardForces && hazardForces.length > 0) {
       for (const hf of hazardForces) {
         const target = this.fighterMap.get(hf.id);
@@ -1386,7 +1396,7 @@ export class GameSimulation {
         }
       }
     }
-    const hazardEvents = this.arena.consumeHazardEvents?.();
+    const hazardEvents = !isDojoRound ? this.arena.consumeHazardEvents?.() : undefined;
     if (hazardEvents && hazardEvents.length > 0) {
       for (const he of hazardEvents) {
         this.emitEvent(he.type, he.x, he.y, he.z, {
@@ -1397,9 +1407,11 @@ export class GameSimulation {
       }
     }
 
-    this.updateNorthPoleMechanics(dt);
+    if (!isDojoRound) {
+      this.updateNorthPoleMechanics(dt);
+    }
 
-    if (this.arena.stepDestructibleFloor && needsHazardInputs) {
+    if (!isDojoRound && this.arena.stepDestructibleFloor && needsHazardInputs) {
       for (let i = 0; i < this.fighters.length; i++) {
         const f = this.fighters[i];
         const slot = this.hazardFighterInputs[i];
@@ -1410,9 +1422,10 @@ export class GameSimulation {
         slot.knockedOut = f.action === 'ko';
       }
     }
-    const tileBreakEvents = this.arena.stepDestructibleFloor
-      ? this.arena.stepDestructibleFloor(this.hazardFighterInputs, dt)
-      : undefined;
+    const tileBreakEvents =
+      !isDojoRound && this.arena.stepDestructibleFloor
+        ? this.arena.stepDestructibleFloor(this.hazardFighterInputs, dt)
+        : undefined;
     if (tileBreakEvents && tileBreakEvents.length > 0) {
       for (const te of tileBreakEvents) {
         this.emitEvent(te.type, te.x, te.y, te.z, { text: te.text, intensity: 1.05 });
@@ -1592,11 +1605,16 @@ export class GameSimulation {
 
     this.releaseGrab(victim);
     if (carrier) {
-      victim.body.position.set(
-        carrier.body.position.x + pushX * 0.65,
-        carrier.body.position.y + 1.1,
-        carrier.body.position.z + pushZ * 0.65,
+      const safePos = this.computeSafeReleasePos(
+        carrier.body.position.x,
+        carrier.body.position.y,
+        carrier.body.position.z,
+        pushX,
+        pushZ,
+        0.65,
+        1.1,
       );
+      victim.body.position.set(safePos.x, safePos.y, safePos.z);
     }
     victim.body.velocity.set(pushX * 5.8, 6.4, pushZ * 5.8);
     victim.knockbackTimer = 0.3;
@@ -2316,6 +2334,8 @@ export class GameSimulation {
       f.stamina = Math.max(0, f.stamina - 22 * dt);
     } else if (isGrabbing) {
       f.stamina = Math.max(0, f.stamina - 16 * dt);
+    } else if (isCarrying) {
+      f.stamina = Math.max(0, f.stamina - 8 * dt);
     } else {
       const regen = f.exhausted ? (hasMove ? 14 : 20) : hasMove ? 22 : 30;
       f.stamina = Math.min(PHYSICS.MAX_STAMINA, f.stamina + regen * dt);
@@ -2325,7 +2345,7 @@ export class GameSimulation {
       f.exhausted = false;
     }
 
-    // Dodge roll trigger (supports 120ms input buffer)
+    // Dodge roll trigger (supports 120ms input buffer + Perfect Dodge skill reward)
     if (
       ((input.dodge && !prev.dodge) || f.dodgeBufferTimer > 0) &&
       !f.guarding &&
@@ -2373,10 +2393,17 @@ export class GameSimulation {
             Math.hypot(w.x - f.body.position.x, w.z - f.body.position.z) < 3.6,
         );
 
+      if (nearThreat) {
+        f.stamina = Math.min(PHYSICS.MAX_STAMINA, f.stamina + 20);
+        this.addUltCharge(f, 14);
+        f.dodgeCooldown = Math.max(0.45, f.dodgeCooldown - 0.45);
+      }
+
       this.emitEvent('dodge', f.body.position.x, f.body.position.y + 0.5, f.body.position.z, {
         actorId: f.id,
         animal: f.animal,
         text: nearThreat ? '⚡ NÉ ĐỈNH!' : undefined,
+        intensity: nearThreat ? 1.2 : 1.0,
       });
       return;
     }
@@ -3156,7 +3183,41 @@ export class GameSimulation {
       }
     }
 
-    // Action timer decay & pose tilt/spin
+    if (f.ultSlamArmed) {
+      if (f.grounded && !wasGrounded && f.ultActiveTimer > 0) {
+        f.ultSlamArmed = false;
+        this.radialUltHit(f, 5.2, 20, 12.5, 7.5, '💥 GIÁNG ĐỊA!', false, false, true);
+        const slamTiles = this.arena.damageTileAt?.(
+          f.body.position.x,
+          f.body.position.y - 0.55,
+          f.body.position.z,
+          2.8,
+          55,
+        );
+        if (slamTiles) {
+          for (const te of slamTiles) {
+            this.emitEvent(te.type, te.x, te.y, te.z, { actorId: f.id, text: te.text, intensity: 1.15 });
+          }
+        }
+        this.emitEvent('explosion', f.body.position.x, f.body.position.y + 0.2, f.body.position.z, {
+          actorId: f.id,
+          animal: f.animal,
+          intensity: 1.25,
+        });
+      } else if (f.ultActiveTimer <= 0) {
+        f.ultSlamArmed = false;
+      }
+    }
+
+    if (f.throwSpinTimer > 0) {
+      f.throwSpinTimer = Math.max(0, f.throwSpinTimer - dt);
+      if (f.grounded && !wasGrounded) {
+        f.throwSpinTimer = 0;
+      }
+    }
+
+    // Action timer decay & pose tilt/spin (allow in-play 'celebrate' like Candy Heist score to expire cleanly)
+    const lockCelebrate = f.action === 'celebrate' && this.phase !== 'playing';
     if (
       f.action !== 'ko' &&
       f.action !== 'carrying' &&
@@ -3165,7 +3226,7 @@ export class GameSimulation {
       f.action !== 'anchored' &&
       f.action !== 'swim' &&
       f.action !== 'climb' &&
-      f.action !== 'celebrate' &&
+      !lockCelebrate &&
       f.action !== 'charge' &&
       f.action !== 'guard'
     ) {
@@ -3214,6 +3275,10 @@ export class GameSimulation {
         f.tiltX = 0.08;
         f.tiltZ = Math.sin(this.tickSeq * 1.9) * 0.28;
         f.spinY = 0;
+      } else if (f.throwSpinTimer > 0) {
+        f.tiltX = 0.24;
+        f.tiltZ = Math.sin(this.tickSeq * 0.8) * 0.3;
+        f.spinY += dt * 15;
       } else if (f.stumbleTimer > 0) {
         f.tiltX = Math.sin(this.tickSeq * 0.7) * 0.45;
         f.tiltZ = Math.cos(this.tickSeq * 0.85) * 0.4;
@@ -3305,6 +3370,38 @@ export class GameSimulation {
     return false;
   }
 
+  private computeSafeReleasePos(
+    originX: number,
+    originY: number,
+    originZ: number,
+    dirX: number,
+    dirZ: number,
+    dist: number,
+    liftY: number,
+  ): { x: number; y: number; z: number } {
+    const startY = originY + Math.min(0.6, liftY * 0.5);
+    const probeDist = dist + PHYSICS.FIGHTER_RADIUS;
+    this.rayFrom.set(originX, startY, originZ);
+    this.rayTo.set(originX + dirX * probeDist, startY, originZ + dirZ * probeDist);
+    this.rayResult.reset();
+    const hit = this.world.raycastClosest(
+      this.rayFrom,
+      this.rayTo,
+      this.groundRayOptions,
+      this.rayResult,
+    );
+    let safeDist = dist;
+    if (hit) {
+      const hitDist = this.rayResult.distance;
+      safeDist = Math.max(0, Math.min(dist, hitDist - PHYSICS.FIGHTER_RADIUS - 0.08));
+    }
+    return {
+      x: originX + dirX * safeDist,
+      y: originY + liftY,
+      z: originZ + dirZ * safeDist,
+    };
+  }
+
   private tryGrabOrPickup(f: FighterState, isRisingEdge: boolean): boolean {
     const pos = f.body.position;
 
@@ -3330,12 +3427,12 @@ export class GameSimulation {
       }
     }
 
-    // 1. Pick up nearby unheld weapon on rising edge (or if empty-handed)
-    if (isRisingEdge && !f.weaponId) {
+    // 1. Pick up or 1-touch swap nearby unheld weapon on rising edge (or drop held weapon cleanly if none nearby)
+    if (isRisingEdge && f.grabCooldown <= 0) {
       let bestWeapon: WeaponState | null = null;
-      let bestDist = 1.85;
+      let bestDist = f.weaponId ? 2.0 : 1.85;
       for (const w of this.weapons) {
-        if (w.holderId) continue;
+        if (w.holderId || w.id === f.weaponId) continue;
         if (w.dropping && w.y > w.dropTargetY + 0.85) continue;
         const dist = Math.hypot(w.x - pos.x, w.y - pos.y, w.z - pos.z);
         if (dist < bestDist) {
@@ -3345,7 +3442,18 @@ export class GameSimulation {
       }
 
       if (bestWeapon) {
+        if (f.weaponId) {
+          // 1-touch swap: toss previous weapon gently behind/aside before equipping the new one
+          this.throwHeldWeapon(f, -2.0, 3.0);
+        }
         this.equipWeapon(f, bestWeapon);
+        return true;
+      }
+
+      if (f.weaponId) {
+        // Clean 1-touch drop when pressing Grab with a weapon and no ground weapon/prop nearby
+        this.dropHeldWeapon(f);
+        f.grabCooldown = 0.28;
         return true;
       }
     }
@@ -3377,6 +3485,7 @@ export class GameSimulation {
           koTarget = other;
         } else if (
           other.action !== 'ko' &&
+          !other.guarding &&
           other.invulnTimer <= 0 &&
           other.dodgeTimer <= 0 &&
           d < awakeDist
@@ -3483,6 +3592,7 @@ export class GameSimulation {
           awakeTarget.action === 'dragging';
         f.grabTargetId = awakeTarget.id;
         f.grabPart = part;
+        f.grabHoldTime = 0;
         f.action = 'grabbing';
         if (!isChain) {
           awakeTarget.grabbedById = f.id;
@@ -3564,11 +3674,16 @@ export class GameSimulation {
         if (!crate.body.world) {
           this.world.addBody(crate.body);
         }
-        crate.body.position.set(
-          f.body.position.x + fx * 0.95,
-          f.body.position.y + 1.25,
-          f.body.position.z + fz * 0.95,
+        const safeCratePos = this.computeSafeReleasePos(
+          f.body.position.x,
+          f.body.position.y,
+          f.body.position.z,
+          fx,
+          fz,
+          0.95,
+          1.25,
         );
+        crate.body.position.set(safeCratePos.x, safeCratePos.y, safeCratePos.z);
         crate.body.velocity.set(fx * 12.5, 6.2, fz * 12.5);
         crate.body.wakeUp();
         this.emitEvent('throw', crate.body.position.x, crate.body.position.y, crate.body.position.z, {
@@ -3598,7 +3713,11 @@ export class GameSimulation {
       const mult = (f.powerTimer > 0 ? 1.45 : 1.0) * this.customRules.knockbackMult;
 
       f.grabTargetId = null;
+      f.grabPart = null;
+      f.grabHoldTime = 0;
       target.grabbedById = null;
+      target.grabPart = null;
+      target.struggleProgress = 0;
       f.action = 'punch';
       f.moveVariant = 0;
       f.actionTimer = 0.22;
@@ -3613,12 +3732,18 @@ export class GameSimulation {
       if (!target.body.world) {
         this.world.addBody(target.body);
       }
-      target.body.position.set(
-        f.body.position.x + fx * 0.9,
-        f.body.position.y + 1.25,
-        f.body.position.z + fz * 0.9,
+      const safeThrowPos = this.computeSafeReleasePos(
+        f.body.position.x,
+        f.body.position.y,
+        f.body.position.z,
+        fx,
+        fz,
+        0.9,
+        1.25,
       );
+      target.body.position.set(safeThrowPos.x, safeThrowPos.y, safeThrowPos.z);
       target.body.velocity.set(fx * 12.2 * mult, 7.2 * mult, fz * 12.2 * mult);
+      target.throwSpinTimer = 0.55;
       target.knockbackTimer = 0.6;
       target.lastHitById = f.id;
       target.lastHitWeapon = null;
@@ -3653,68 +3778,81 @@ export class GameSimulation {
     const fx = Math.sin(f.facing);
     const fz = Math.cos(f.facing);
     const isChainAnchor = target.anchoredPropId !== null || target.action === 'anchored';
+    f.grabHoldTime += PHYSICS.FIXED_DT;
 
-    if (!input.grab) {
+    const kickLobTrigger =
+      !isChainAnchor &&
+      !this.isFriendly(f, target) &&
+      input.dropkick &&
+      !prev.dropkick;
+
+    if (!input.grab || kickLobTrigger) {
       if (isChainAnchor || this.isFriendly(f, target)) {
         this.releaseGrab(f);
         return;
       }
+      const heldLongEnough = f.grabHoldTime >= 0.25 || kickLobTrigger;
       const mult = (f.powerTimer > 0 ? 1.5 : 1.0) * this.customRules.knockbackMult;
       this.releaseGrab(f);
       f.grabCooldown = 0.42;
-      // High spinning Lob Throw on grab release
-      target.body.velocity.x = fx * 10.2 * mult;
-      target.body.velocity.y = Math.max(target.body.velocity.y, 8.2 * mult);
-      target.body.velocity.z = fz * 10.2 * mult;
-      target.knockbackTimer = 0.42;
-      target.stumbleTimer = Math.max(target.stumbleTimer, 0.9);
-      target.spinY += 4.2;
-      target.lastHitById = f.id;
-      target.lastHitWeapon = null;
-      target.lastHitTimer = 5.5;
-      this.emitEvent('throw', target.body.position.x, target.body.position.y, target.body.position.z, {
-        actorId: f.id,
-        targetId: target.id,
-        text: '🌀 NÉM XOAY!',
-      });
+      f.kickBufferTimer = 0;
+      if (heldLongEnough) {
+        // High spinning Lob Throw (requires >= 0.25s grapple hold or kick-throw; kills 1-tick tap lob exploit)
+        f.stamina = Math.max(0, f.stamina - 10);
+        target.body.velocity.x = fx * 10.2 * mult;
+        target.body.velocity.y = Math.max(target.body.velocity.y, 8.2 * mult);
+        target.body.velocity.z = fz * 10.2 * mult;
+        target.knockbackTimer = 0.42;
+        target.stumbleTimer = Math.max(target.stumbleTimer, 0.9);
+        target.throwSpinTimer = 0.65;
+        target.lastHitById = f.id;
+        target.lastHitWeapon = null;
+        target.lastHitTimer = 5.5;
+        this.emitEvent('throw', target.body.position.x, target.body.position.y, target.body.position.z, {
+          actorId: f.id,
+          targetId: target.id,
+          text: '🌀 NÉM XOAY!',
+        });
+      } else {
+        // Quick tap release -> clean short shove (no instant high lob)
+        target.body.velocity.x += fx * 3.2;
+        target.body.velocity.y = Math.max(target.body.velocity.y, 1.2);
+        target.body.velocity.z += fz * 3.2;
+        target.knockbackTimer = 0.16;
+      }
       return;
     }
 
-    // Grab-Punch or Grab-Headbutt while holding an opponent
+    // Grab-Punch or Grab-Headbutt while holding an opponent (routed through applyHitToTarget for ultCharge/combo/i-frames)
     if (
       !isChainAnchor &&
       !this.isFriendly(f, target) &&
       f.attackCooldown <= 0 &&
+      target.invulnTimer <= 0 &&
+      target.dodgeTimer <= 0 &&
       ((input.punch && !prev.punch) || (input.headbutt && !prev.headbutt))
     ) {
       const isHeadbutt = Boolean(input.headbutt && !prev.headbutt);
       const mult = f.powerTimer > 0 ? 1.45 : 1.0;
-      const oneHit = this.customRules.oneHitKo;
-      const kbMult = this.customRules.knockbackMult * (oneHit ? 1.6 : 1);
-      const dmg = oneHit ? PHYSICS.MAX_HP : (isHeadbutt ? 18 : 14) * mult;
+      const dmg = (isHeadbutt ? 18 : 14) * mult;
       f.attackCooldown = 0.46;
-      target.hp = Math.max(0, target.hp - dmg);
-      target.lastHitById = f.id;
-      target.lastHitWeapon = null;
-      target.lastHitTimer = 5.5;
-      target.body.velocity.x += fx * 3.5 * kbMult;
-      target.body.velocity.y = Math.max(target.body.velocity.y, 2.0 * kbMult);
-      target.body.velocity.z += fz * 3.5 * kbMult;
-      target.body.wakeUp();
-      this.emitEvent(
-        isHeadbutt ? 'headbutt' : 'hit',
-        target.body.position.x,
-        target.body.position.y + 0.55,
-        target.body.position.z,
-        {
-          actorId: f.id,
-          targetId: target.id,
-          text: isHeadbutt ? '🤕 HÚC KÈO!' : '👊 ĐẤM KÈO!',
-          intensity: 1.05,
-        },
+      this.applyHitToTarget(
+        f,
+        target,
+        dmg,
+        fx * 3.5,
+        2.0,
+        fz * 3.5,
+        isHeadbutt ? '🤕 HÚC KÈO!' : '👊 ĐẤM KÈO!',
+        undefined,
+        1.05,
+        false,
+        undefined,
+        true,
       );
-      if (target.hp <= 0) {
-        this.enterKO(target, f.id);
+      const postHitAction = target.action as FighterAction;
+      if (postHitAction === 'ko' || postHitAction === 'downed') {
+        this.releaseGrab(f);
         return;
       }
     }
@@ -3737,21 +3875,20 @@ export class GameSimulation {
     const moving = Math.hypot(input.moveX, input.moveZ) > 0.15;
     f.action = moving ? 'dragging' : 'grabbing';
 
-    // Drag / tug-of-war tether spring
+    // Drag / tug-of-war tether spring (zero-alloc scratchForce)
     const desiredX = f.body.position.x + fx * 1.05;
     const desiredZ = f.body.position.z + fz * 1.05;
-    target.body.applyForce(
-      new CANNON.Vec3(
-        (desiredX - target.body.position.x) * 52,
-        0,
-        (desiredZ - target.body.position.z) * 52,
-      ),
-      target.body.position,
+    this.scratchForce.set(
+      (desiredX - target.body.position.x) * 52,
+      0,
+      (desiredZ - target.body.position.z) * 52,
     );
+    target.body.applyForce(this.scratchForce, target.body.position);
   }
 
   private releaseGrab(f: FighterState): void {
     f.anchoredPropId = null;
+    f.grabHoldTime = 0;
     if (f.carriedCandyId) {
       const candy = this.candies.find((c) => c.id === f.carriedCandyId);
       if (candy) {
@@ -3934,9 +4071,10 @@ export class GameSimulation {
         if (distXZ > range || Math.abs(dy) > 1.9) continue;
         const dot = distXZ > 0.05 ? (dx * fx + dz * fz) / distXZ : 1;
         if (distXZ > 0.8 && dot < 0.32) continue;
-        const pushScale = (1 - 0.4 * (distXZ / range)) * 6.8 * mult;
+        const guardWindMult = target.guarding ? 0.35 : 1.0;
+        const pushScale = (1 - 0.4 * (distXZ / range)) * 6.8 * mult * guardWindMult;
         target.body.velocity.x += fx * pushScale;
-        target.body.velocity.y = Math.max(target.body.velocity.y, 1.4);
+        target.body.velocity.y = Math.max(target.body.velocity.y, 1.4 * guardWindMult);
         target.body.velocity.z += fz * pushScale;
         target.knockbackTimer = Math.max(target.knockbackTimer, 0.16);
         target.lastHitById = f.id;
@@ -3972,6 +4110,10 @@ export class GameSimulation {
           this.ballBody.velocity.x += fx * 7.5;
           this.ballBody.velocity.z += fz * 7.5;
           this.ballBody.wakeUp();
+          this.ballLastTouchId = f.id;
+          if (f.team) {
+            this.ballLastTeamTouchId[f.team] = f.id;
+          }
         }
       }
       if (this.leafBlowerGustCd <= 0) {
@@ -4063,6 +4205,7 @@ export class GameSimulation {
           !target.alive ||
           target.action === 'downed' ||
           target.invulnTimer > 0 ||
+          target.dodgeTimer > 0 ||
           this.isFriendly(f, target)
         ) {
           continue;
@@ -4087,6 +4230,11 @@ export class GameSimulation {
         const dirX = distXZ > 0.01 ? dx / distXZ : fx;
         const dirZ = distXZ > 0.01 ? dz / distXZ : fz;
 
+        if (this.tryResolveGuardOrParry(f, nearest, WEAPONS.taser.damage * mult, dirX, dirZ)) {
+          this.consumeHeldWeaponUse(f);
+          return;
+        }
+
         this.applyHitToTarget(
           f,
           nearest,
@@ -4094,14 +4242,16 @@ export class GameSimulation {
           dirX * 3.8 * mult,
           2.8,
           dirZ * 3.8 * mult,
-          'GIẬT ĐIỆN!',
+          '',
           'taser',
           1.25,
         );
-        nearest.shockedTimer = 1.5;
-        nearest.ledgeGrabbing = false;
-        if (nearest.weaponId) {
-          this.dropHeldWeapon(nearest);
+        if (nearest.alive && nearest.action !== 'ko' && nearest.action !== 'downed') {
+          nearest.shockedTimer = 1.5;
+          nearest.ledgeGrabbing = false;
+          if (nearest.weaponId) {
+            this.dropHeldWeapon(nearest);
+          }
         }
         this.emitEvent(
           'shock',
@@ -4234,6 +4384,7 @@ export class GameSimulation {
     damage: number,
     dirX: number,
     dirZ: number,
+    guardBreakMult = 1.0,
   ): boolean {
     if (!target.guarding) return false;
 
@@ -4274,9 +4425,11 @@ export class GameSimulation {
       return true;
     }
 
-    target.guardHp = Math.max(0, target.guardHp - damage * 1.1);
-    target.body.velocity.x += dirX * 2.4;
-    target.body.velocity.z += dirZ * 2.4;
+    const shieldDmg =
+      guardBreakMult >= 2.5 ? Math.max(damage * 1.1 * guardBreakMult, 100) : damage * 1.1 * guardBreakMult;
+    target.guardHp = Math.max(0, target.guardHp - shieldDmg);
+    target.body.velocity.x += dirX * (guardBreakMult > 1.5 ? 5.2 : 2.4);
+    target.body.velocity.z += dirZ * (guardBreakMult > 1.5 ? 5.2 : 2.4);
     target.body.wakeUp();
 
     if (target.guardHp <= 0) {
@@ -4293,7 +4446,7 @@ export class GameSimulation {
           actorId: attacker?.id,
           targetId: target.id,
           text: '💔 VỠ KHIÊN!',
-          intensity: 1.2,
+          intensity: 1.45,
         },
       );
     } else {
@@ -4392,7 +4545,7 @@ export class GameSimulation {
       f.attackHitIds.add(target.id);
       hitAny = true;
 
-      if (this.tryResolveGuardOrParry(f, target, baseDmg * mult, dirX, dirZ)) {
+      if (this.tryResolveGuardOrParry(f, target, baseDmg * mult, dirX, dirZ, isCharged ? 2.6 : 1.0)) {
         continue;
       }
 
@@ -4410,7 +4563,7 @@ export class GameSimulation {
         dirX * kbVel,
         upLift,
         dirZ * kbVel,
-        comicText,
+        isCharged ? '' : comicText,
         f.weaponType ?? undefined,
         hitIntensity,
         false,
@@ -4741,8 +4894,11 @@ export class GameSimulation {
     intensity = 1.0,
     isUltDamage = false,
     moveVariant?: CombatMoveVariant,
+    preserveGrab = false,
   ): void {
-    this.releaseGrab(target);
+    if (!preserveGrab) {
+      this.releaseGrab(target);
+    }
     target.ledgeGrabbing = false;
     target.chargeTime = 0;
     target.chargeRatio = 0;
@@ -4800,7 +4956,7 @@ export class GameSimulation {
         targetId: target.id,
         weaponType,
         moveVariant,
-        text,
+        text: text || undefined,
         intensity,
       },
     );
@@ -4862,14 +5018,22 @@ export class GameSimulation {
         const fx = Math.sin(carrier.facing);
         const fz = Math.cos(carrier.facing);
         carrier.grabTargetId = null;
+        carrier.grabPart = null;
+        carrier.grabHoldTime = 0;
         if (carrier.action === 'carrying') carrier.action = 'idle';
         f.grabbedById = null;
+        f.grabPart = null;
         if (!f.body.world) this.world.addBody(f.body);
-        f.body.position.set(
-          carrier.body.position.x + fx * 0.75,
-          carrier.body.position.y + 0.95,
-          carrier.body.position.z + fz * 0.75,
+        const safeWakePos = this.computeSafeReleasePos(
+          carrier.body.position.x,
+          carrier.body.position.y,
+          carrier.body.position.z,
+          fx,
+          fz,
+          0.75,
+          0.95,
         );
+        f.body.position.set(safeWakePos.x, safeWakePos.y, safeWakePos.z);
         f.body.velocity.set(fx * 4.5, 4.5, fz * 4.5);
       }
     }
@@ -4880,6 +5044,9 @@ export class GameSimulation {
     f.frozenTimer = 0;
     f.shockedTimer = 0;
     f.struggleProgress = 0;
+    f.grabHoldTime = 0;
+    f.throwSpinTimer = 0;
+    f.ultSlamArmed = false;
     f.ledgeGrabbing = false;
     f.invulnTimer = 0.8;
     f.action = 'idle';
@@ -4930,6 +5097,7 @@ export class GameSimulation {
     }
 
     weapon.holderId = f.id;
+    weapon.throwerId = f.id;
     weapon.dropping = false;
     if (weapon.body.world) {
       this.world.removeBody(weapon.body);
@@ -4942,6 +5110,7 @@ export class GameSimulation {
 
     f.weaponId = weapon.id;
     f.weaponType = weapon.type;
+    f.grabCooldown = Math.max(f.grabCooldown, 0.24);
 
     this.emitEvent('pickup', f.body.position.x, f.body.position.y + 0.5, f.body.position.z, {
       actorId: f.id,
@@ -4959,6 +5128,7 @@ export class GameSimulation {
     const fx = Math.sin(f.facing);
     const fz = Math.cos(f.facing);
     weapon.holderId = null;
+    weapon.throwerId = f.id;
     weapon.x = f.body.position.x + fx * 0.85;
     weapon.y = f.body.position.y + 0.9;
     weapon.z = f.body.position.z + fz * 0.85;
@@ -5124,8 +5294,9 @@ export class GameSimulation {
       intensity: 1.6,
     });
 
+    const bombThrower = bomb.throwerId ? (this.fighterMap.get(bomb.throwerId) ?? null) : null;
     for (const f of this.fighters) {
-      if (!f.alive || f.action === 'downed') continue;
+      if (!f.alive || f.action === 'downed' || f.invulnTimer > 0 || f.dodgeTimer > 0) continue;
       const dx = f.body.position.x - bx;
       const dy = f.body.position.y - by;
       const dz = f.body.position.z - bz;
@@ -5137,12 +5308,21 @@ export class GameSimulation {
       const dirX = distXZ > 0.05 ? dx / distXZ : Math.cos(f.facing);
       const dirZ = distXZ > 0.05 ? dz / distXZ : Math.sin(f.facing);
 
+      if (this.tryResolveGuardOrParry(null, f, WEAPONS.bomb.damage * falloff, dirX, dirZ)) {
+        continue;
+      }
+
       this.getOrCreateStats(f.id).bombsEaten += 1;
       this.disarmFighter(f, dirX, dirZ);
       f.stumbleTimer = Math.max(f.stumbleTimer, 0.85);
 
+      const creditAttacker =
+        bombThrower && bombThrower.id !== f.id && !this.isFriendly(bombThrower, f)
+          ? bombThrower
+          : null;
+
       this.applyHitToTarget(
-        null,
+        creditAttacker,
         f,
         WEAPONS.bomb.damage * falloff,
         dirX * 19.0 * falloff,
@@ -5686,19 +5866,15 @@ export class GameSimulation {
             const slipX = vMag > 0.5 ? f.body.velocity.x / vMag : Math.sin(f.facing);
             const slipZ = vMag > 0.5 ? f.body.velocity.z / vMag : Math.cos(f.facing);
 
-            this.releaseGrab(f);
-            f.ledgeGrabbing = false;
-            if (!f.body.world) this.world.addBody(f.body);
             const oneHitBanana = this.customRules.oneHitKo;
             const kbBanana = this.customRules.knockbackMult * (oneHitBanana ? 1.6 : 1);
-            const prevActionBanana = f.action;
-            f.hp = oneHitBanana ? 0 : Math.max(0, f.hp - WEAPONS.banana.damage);
+            const nextHpBanana = oneHitBanana ? 0 : Math.max(0, f.hp - WEAPONS.banana.damage);
+            this.enterKO(f, owner?.id);
+            f.hp = nextHpBanana;
+            f.koTimer = f.isDummy || this.activeRoundRules === 'dojo' ? 1.1 : 1.6;
             f.body.velocity.set(slipX * 7.5 * kbBanana, 7.5 * kbBanana, slipZ * 7.5 * kbBanana);
             f.knockbackTimer = 0.45;
             f.stumbleTimer = Math.max(f.stumbleTimer, 1.5);
-            f.action = 'ko';
-            f.koTimer = f.isDummy || this.activeRoundRules === 'dojo' ? 1.1 : 1.6;
-            f.body.angularDamping = 0.2;
             f.body.wakeUp();
 
             if (owner) {
@@ -5706,9 +5882,6 @@ export class GameSimulation {
               f.lastHitWeapon = 'banana';
               f.lastHitTimer = 5.5;
               this.getOrCreateStats(owner.id).slips += 1;
-              if (oneHitBanana && prevActionBanana !== 'ko' && owner.id !== f.id) {
-                this.getOrCreateStats(owner.id).kos += 1;
-              }
             }
 
             this.emitEvent('slip', f.body.position.x, f.body.position.y + 0.5, f.body.position.z, {
@@ -5797,6 +5970,18 @@ export class GameSimulation {
             target.body.position.z - p.z,
           );
           if (dist <= 1.05) {
+            if (target.guarding) {
+              if (target.guardElapsed <= 0.18) {
+                this.reflectProjectileOnParry(p, target, owner);
+                break;
+              }
+              const sp = Math.hypot(p.vx, p.vz) || 1;
+              this.tryResolveGuardOrParry(null, target, 18, p.vx / sp, p.vz / sp);
+              p.vx *= -0.35;
+              p.vy = Math.max(p.vy, 2.5);
+              p.vz *= -0.35;
+              break;
+            }
             p.attachedToId = target.id;
             p.vx = 0;
             p.vy = 0;
@@ -5962,18 +6147,29 @@ export class GameSimulation {
           break;
         }
 
-        if (
-          p.kind !== 'tomato' &&
-          this.tryResolveGuardOrParry(
-            owner,
-            target,
-            p.kind === 'cannonball' ? 35 : 12,
-            dirX,
-            dirZ,
-          )
-        ) {
-          toRemove.add(p);
-          break;
+        if (p.kind !== 'tomato' && target.guarding) {
+          if (
+            target.guardElapsed <= 0.18 &&
+            (p.kind === 'freeze_bolt' ||
+              p.kind === 'plunger_dart' ||
+              p.kind === 'cannonball' ||
+              p.kind === 'mini_bomb')
+          ) {
+            this.reflectProjectileOnParry(p, target, owner);
+            break;
+          }
+          if (
+            this.tryResolveGuardOrParry(
+              null,
+              target,
+              p.kind === 'cannonball' ? 35 : 12,
+              dirX,
+              dirZ,
+            )
+          ) {
+            toRemove.add(p);
+            break;
+          }
         }
 
         if (p.kind === 'cannonball') {
@@ -5991,7 +6187,6 @@ export class GameSimulation {
           this.emitEvent('explosion', p.x, p.y, p.z, {
             actorId: owner?.id,
             targetId: target.id,
-            text: '💥 ĐOÀNG!',
             intensity: 1.35,
           });
         } else if (p.kind === 'freeze_bolt') {
@@ -6002,7 +6197,7 @@ export class GameSimulation {
             dirX * 2.4,
             2.2,
             dirZ * 2.4,
-            'ĐÓNG BĂNG!',
+            '',
             'freeze',
             1.15,
           );
@@ -6038,7 +6233,7 @@ export class GameSimulation {
             pullX * pullVel,
             4.2,
             pullZ * pullVel,
-            'KÉO LẠI!',
+            '',
             'plunger',
             1.1,
           );
@@ -6051,23 +6246,16 @@ export class GameSimulation {
           });
         } else if (p.kind === 'slippery_fish') {
           this.disarmFighter(target, dirX, dirZ);
-          this.releaseGrab(target);
-          target.ledgeGrabbing = false;
-          if (!target.body.world) this.world.addBody(target.body);
           const oneHitFish = this.customRules.oneHitKo;
           const kbFish = this.customRules.knockbackMult * (oneHitFish ? 1.6 : 1);
-          const prevActionFish = target.action;
-          target.hp = oneHitFish ? 0 : Math.max(0, target.hp - 12);
+          const nextHpFish = oneHitFish ? 0 : Math.max(0, target.hp - 12);
+          this.enterKO(target, owner?.id);
+          target.hp = nextHpFish;
+          target.koTimer = target.isDummy || this.activeRoundRules === 'dojo' ? 1.1 : 1.4;
           target.body.velocity.set(dirX * 8.2 * kbFish, 6.2 * kbFish, dirZ * 8.2 * kbFish);
           target.knockbackTimer = 0.45;
           target.stumbleTimer = Math.max(target.stumbleTimer, 1.4);
-          target.action = 'ko';
-          target.koTimer = target.isDummy || this.activeRoundRules === 'dojo' ? 1.1 : 1.4;
-          target.body.angularDamping = 0.2;
           target.body.wakeUp();
-          if (oneHitFish && prevActionFish !== 'ko' && owner && owner.id !== target.id) {
-            this.getOrCreateStats(owner.id).kos += 1;
-          }
           this.emitEvent(
             'spectatorThrow',
             target.body.position.x,
@@ -6091,10 +6279,7 @@ export class GameSimulation {
           target.body.velocity.y = Math.max(target.body.velocity.y, 3.2 * kbTom);
           target.body.velocity.z += dirZ * 7.0 * kbTom;
           target.knockbackTimer = 0.28;
-          if (target.action !== 'ko' && target.action !== 'carrying' && target.action !== 'grabbing') {
-            target.action = 'punch';
-            target.actionTimer = 0.22;
-          }
+          target.stumbleTimer = Math.max(target.stumbleTimer, 0.35);
           target.body.wakeUp();
           this.emitEvent(
             'spectatorThrow',
@@ -6118,6 +6303,53 @@ export class GameSimulation {
     if (toRemove.size > 0) {
       this.projectiles = this.projectiles.filter((p) => !toRemove.has(p));
     }
+  }
+
+  private reflectProjectileOnParry(
+    p: ProjectileState,
+    defender: FighterState,
+    originalOwner: FighterState | null,
+  ): void {
+    defender.guarding = false;
+    defender.action = 'parry';
+    defender.actionTimer = 0.28;
+    defender.invulnTimer = Math.max(defender.invulnTimer, 0.4);
+    this.getOrCreateStats(defender.id).parries += 1;
+    this.addUltCharge(defender, 24);
+
+    const prevSpeed = Math.max(12, Math.hypot(p.vx, p.vz));
+    const reflectSpeed = prevSpeed * 1.35;
+    let rdx = -p.vx;
+    let rdz = -p.vz;
+    if (originalOwner && originalOwner.alive && originalOwner.id !== defender.id) {
+      rdx = originalOwner.body.position.x - p.x;
+      rdz = originalOwner.body.position.z - p.z;
+    }
+    const rd = Math.hypot(rdx, rdz) || 1;
+    p.vx = (rdx / rd) * reflectSpeed;
+    p.vz = (rdz / rd) * reflectSpeed;
+    p.vy = p.kind === 'cannonball' || p.kind === 'sticky_bomb' || p.kind === 'mini_bomb' ? 3.2 : 0;
+    p.rotY = Math.atan2(p.vx, p.vz);
+    p.ownerId = defender.id;
+    p.reflected = true;
+    p.attachedToId = undefined;
+    p.life = Math.max(p.life, 1.8);
+    if (p.fuseTimer !== undefined) {
+      p.fuseTimer = Math.max(p.fuseTimer, 1.5);
+    }
+
+    this.emitEvent(
+      'parry',
+      defender.body.position.x,
+      defender.body.position.y + 0.65,
+      defender.body.position.z,
+      {
+        actorId: defender.id,
+        targetId: originalOwner?.id,
+        text: '🛡️ PHẢN ĐẠN!',
+        intensity: 1.4,
+      },
+    );
   }
 
   private updateKothZone(dt: number, suddenDeath: boolean): void {
@@ -6236,6 +6468,8 @@ export class GameSimulation {
     } else {
       this.phase = 'round_end';
       this.phaseTimer = 2.6;
+      this.winnerId = scoringTeam === 'red' ? 'team_red' : 'team_blue';
+      this.winnerName = scoringTeam === 'red' ? 'Đội Đỏ' : 'Đội Xanh';
       this.emitEvent('roundEnd', bp.x, bp.y + 1, bp.z, {
         actorId: scorer?.id,
         text: scoringTeam === 'red' ? 'Đội Đỏ +1' : 'Đội Xanh +1',
@@ -6292,8 +6526,8 @@ export class GameSimulation {
         fighterId: star.id,
         name: star.name,
         emoji: '🏆',
-        title: 'Ngôi Sao Giáng Sinh',
-        detail: 'Tỏa sáng rực rỡ nhất đêm tiệc!',
+        title: 'Ngôi Sao Sàn Đấu',
+        detail: 'Tỏa sáng rực rỡ nhất sàn đấu!',
       });
     }
 
@@ -6352,6 +6586,8 @@ export class GameSimulation {
 
     this.phase = 'round_end';
     this.phaseTimer = PHYSICS.ROUND_END_DURATION;
+    this.winnerId = survivor.id;
+    this.winnerName = survivor.name;
     this.emitEvent(
       'roundEnd',
       survivor.body.position.x,
@@ -6468,6 +6704,8 @@ export class GameSimulation {
       f.action = 'eliminated';
       if (this.activeRoundRules === 'candy_heist') {
         f.respawnTimer = 2.6;
+      } else if (this.activeRoundRules === 'soccer' || this.activeRoundRules === 'hockey') {
+        f.respawnTimer = 2.5;
       } else if (this.activeRoundRules === 'dojo' || this.activeRoundRules === 'obstacle_race') {
         f.respawnTimer = 1.0;
       } else if (this.activeRoundRules === 'plaza' || this.currentMap === 'plaza') {
@@ -6534,7 +6772,14 @@ export class GameSimulation {
     }
 
     if (rules === 'soccer' || rules === 'hockey') {
+      if (this.roundTimer <= 0 && this.teamScores.red !== this.teamScores.blue) {
+        const winTeam: TeamId = this.teamScores.red > this.teamScores.blue ? 'red' : 'blue';
+        this.finishTeamMatch(winTeam, 0, 1.5, 0);
+        return;
+      }
       if (this.fighters.length > 0 && alive.length === 0) {
+        this.winnerId = null;
+        this.winnerName = null;
         this.phase = 'round_end';
         this.phaseTimer = 2.4;
         this.slowMoTimer = 0.85;
@@ -6554,13 +6799,26 @@ export class GameSimulation {
     if (rules === 'teams') {
       const redAlive = alive.filter((f) => f.team === 'red');
       const blueAlive = alive.filter((f) => f.team === 'blue');
-      if (redAlive.length > 0 && blueAlive.length > 0) return;
+      const noFogTimeout = this.roundTimer <= 0 && !this.customRules.enablePoisonFog;
+      if (redAlive.length > 0 && blueAlive.length > 0 && !noFogTimeout) return;
 
       this.boostFinishingEventIntensity();
       this.slowMoTimer = 0.85;
 
-      const winningTeam: TeamId | null =
-        redAlive.length > 0 ? 'red' : blueAlive.length > 0 ? 'blue' : null;
+      let winningTeam: TeamId | null = null;
+      if (redAlive.length > 0 && blueAlive.length === 0) {
+        winningTeam = 'red';
+      } else if (blueAlive.length > 0 && redAlive.length === 0) {
+        winningTeam = 'blue';
+      } else if (noFogTimeout) {
+        const redHp = redAlive.reduce((sum, f) => sum + f.hp, 0);
+        const blueHp = blueAlive.reduce((sum, f) => sum + f.hp, 0);
+        if (redAlive.length !== blueAlive.length) {
+          winningTeam = redAlive.length > blueAlive.length ? 'red' : 'blue';
+        } else if (redHp !== blueHp) {
+          winningTeam = redHp > blueHp ? 'red' : 'blue';
+        }
+      }
       if (winningTeam) {
         this.teamScores[winningTeam] += 1;
         const winners = winningTeam === 'red' ? redAlive : blueAlive;
@@ -6590,6 +6848,8 @@ export class GameSimulation {
         }
         this.phase = 'round_end';
         this.phaseTimer = PHYSICS.ROUND_END_DURATION;
+        this.winnerId = winningTeam === 'red' ? 'team_red' : 'team_blue';
+        this.winnerName = winningTeam === 'red' ? 'Đội Đỏ' : 'Đội Xanh';
         this.emitEvent('roundEnd', lead.body.position.x, lead.body.position.y + 1, lead.body.position.z, {
           actorId: lead.id,
           animal: lead.animal,
@@ -6597,6 +6857,8 @@ export class GameSimulation {
           intensity: 1.55,
         });
       } else {
+        this.winnerId = null;
+        this.winnerName = null;
         this.phase = 'round_end';
         this.phaseTimer = PHYSICS.ROUND_END_DURATION;
         this.emitEvent('roundEnd', 0, 1, 0, { text: 'Hòa!', intensity: 1.55 });
@@ -6611,12 +6873,28 @@ export class GameSimulation {
       } else {
         this.boostFinishingEventIntensity();
         this.slowMoTimer = 0.85;
+        this.winnerId = null;
+        this.winnerName = null;
         this.phase = 'round_end';
         this.phaseTimer = PHYSICS.ROUND_END_DURATION;
         this.emitEvent('roundEnd', 0, 1, 0, {
           text: 'Hòa!',
           intensity: 1.55,
         });
+      }
+    } else if (this.roundTimer <= 0 && !this.customRules.enablePoisonFog && alive.length > 1) {
+      // Sudden-death tiebreaker when poison fog is disabled so rounds never stall forever at 0:00
+      const sorted = [...alive].sort((a, b) => b.hp - a.hp || b.score - a.score);
+      if (sorted[0].hp > sorted[1].hp) {
+        this.awardFighterRoundWin(sorted[0]);
+      } else {
+        this.boostFinishingEventIntensity();
+        this.slowMoTimer = 0.85;
+        this.winnerId = null;
+        this.winnerName = null;
+        this.phase = 'round_end';
+        this.phaseTimer = PHYSICS.ROUND_END_DURATION;
+        this.emitEvent('roundEnd', 0, 1, 0, { text: 'Hòa!', intensity: 1.55 });
       }
     }
   }
@@ -7257,7 +7535,10 @@ export class GameSimulation {
           const cf = this.fighterMap.get(cid);
           if (cf) {
             cf.carriedCandyId = null;
-            if (cf.action === 'dragging') cf.action = 'celebrate';
+            if (cf.action === 'dragging') {
+              cf.action = 'celebrate';
+              cf.actionTimer = 0.85;
+            }
           }
         }
         cd.carrierIds = [];
@@ -7296,6 +7577,8 @@ export class GameSimulation {
     const rules = this.activeRoundRules;
     const respawnAllowed =
       rules === 'candy_heist' ||
+      rules === 'soccer' ||
+      rules === 'hockey' ||
       rules === 'dojo' ||
       rules === 'obstacle_race' ||
       rules === 'plaza' ||
@@ -7316,7 +7599,7 @@ export class GameSimulation {
           sp = f.spawnPos;
         }
       }
-      if (rules === 'candy_heist') {
+      if (rules === 'candy_heist' || rules === 'soccer' || rules === 'hockey') {
         const slot =
           f.team === 'red'
             ? spawnPoints[(i * 2) % spawnPoints.length]
@@ -7340,6 +7623,18 @@ export class GameSimulation {
       f.dodgeBufferTimer = 0;
       f.attackHitDelay = 0;
       f.action = 'idle';
+      f.actionTimer = 0;
+      f.koTimer = 0;
+      f.stumbleTimer = 0;
+      f.tiltX = 0;
+      f.tiltZ = 0;
+      f.spinY = 0;
+      f.throwSpinTimer = 0;
+      f.grabHoldTime = 0;
+      f.guarding = false;
+      f.chargeTime = 0;
+      f.chargeRatio = 0;
+      f.ultSlamArmed = false;
       f.body.linearDamping = 0.35;
       f.body.angularDamping = 0.95;
       f.body.position.set(sp[0], sp[1] + 0.4, sp[2]);
@@ -7950,6 +8245,8 @@ export class GameSimulation {
         swimming: false,
         chillProgress: 0,
         grabPart: null,
+        grabHoldTime: 0,
+        throwSpinTimer: 0,
         climbing: false,
         anchoredPropId: null,
         carriedCandyId: null,
@@ -7962,6 +8259,7 @@ export class GameSimulation {
         ultCharge: 0,
         ultActiveTimer: 0,
         ultTickCd: 0,
+        ultSlamArmed: false,
         ultHitIds: new Set<string>(),
         downedTimer: 0,
         reviveProgress: 0,
@@ -8014,29 +8312,44 @@ export class GameSimulation {
     if (f.animal === 'dino') {
       this.radialUltHit(f, 7.5, 24, 11.5, 5.5, '🦖 GẦM KỶ JURA!', true);
       if (this.bossState && this.bossState.hp > 0 && Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 9.0) {
+        f.ultHitIds.add('__boss__');
         this.damageBoss(100, f.id, undefined, true, 1.4);
       }
     } else if (f.animal === 'otter') {
       this.radialUltHit(f, 6.5, 22, 13.0, 5.8, '🌊 ĐẠI THỦY TRIỀU!', false, true);
       if (this.bossState && this.bossState.hp > 0 && Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 8.0) {
+        f.ultHitIds.add('__boss__');
         this.damageBoss(95, f.id, undefined, true);
       }
     } else if (f.animal === 'corgi') {
       f.body.velocity.set(fx * 12, 6.5, fz * 12);
+      f.grounded = false;
+      f.ultSlamArmed = true;
       this.radialUltHit(f, 5.5, 30, 13.5, 9.5, '🍑 HÚC HOÀNG GIA!');
       if (this.bossState && this.bossState.hp > 0 && Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 6.8) {
+        f.ultHitIds.add('__boss__');
         this.damageBoss(95, f.id, undefined, true);
       }
     } else if (f.animal === 'croc') {
       f.body.velocity.set(fx * 15, 3.2, fz * 15);
       for (const t of this.fighters) {
-        if (t.id === f.id || !t.alive || t.action === 'downed' || this.isFriendly(f, t)) continue;
-        if (Math.hypot(t.body.position.x - pos.x, t.body.position.z - pos.z) <= 2.8) {
+        if (
+          t.id === f.id ||
+          !t.alive ||
+          t.action === 'downed' ||
+          t.invulnTimer > 0 ||
+          t.dodgeTimer > 0 ||
+          this.isFriendly(f, t)
+        ) {
+          continue;
+        }
+        if (Math.hypot(t.body.position.x - pos.x, t.body.position.z - pos.z) <= 2.6) {
+          f.ultHitIds.add(t.id);
           this.applyHitToTarget(f, t, 28, fx * 14, 11.5, fz * 14, '🐊 CẮN QUĂNG!', undefined, 1.45, true);
-          break;
         }
       }
       if (this.bossState && this.bossState.hp > 0 && Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 5.2) {
+        f.ultHitIds.add('__boss__');
         this.damageBoss(110, f.id, undefined, true);
       }
     } else if (f.animal === 'golden') {
@@ -8052,7 +8365,7 @@ export class GameSimulation {
             this.emitEvent('powerup', ally.body.position.x, ally.body.position.y + 0.8, ally.body.position.z, {
               actorId: ally.id,
               animal: ally.animal,
-              text: '🌟 TĂNG TỐC!',
+              text: ally.id === f.id ? undefined : '🌟 TĂNG TỐC!',
               intensity: 1.15,
             });
           }
@@ -8060,11 +8373,21 @@ export class GameSimulation {
       }
       this.radialUltHit(f, 5.8, 30, 14.5, 8.2, '🌟 HÚC HOÀNG KIM!');
       if (this.bossState && this.bossState.hp > 0 && Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 6.8) {
+        f.ultHitIds.add('__boss__');
         this.damageBoss(100, f.id, undefined, true, 0.9);
       }
     } else if (f.animal === 'husky') {
       for (const t of this.fighters) {
-        if (t.id === f.id || !t.alive || t.action === 'downed' || this.isFriendly(f, t)) continue;
+        if (
+          t.id === f.id ||
+          !t.alive ||
+          t.action === 'downed' ||
+          t.invulnTimer > 0 ||
+          t.dodgeTimer > 0 ||
+          this.isFriendly(f, t)
+        ) {
+          continue;
+        }
         const dx = t.body.position.x - pos.x;
         const dy = t.body.position.y - pos.y;
         const dz = t.body.position.z - pos.z;
@@ -8080,11 +8403,11 @@ export class GameSimulation {
         this.emitEvent('freeze', t.body.position.x, t.body.position.y + 0.65, t.body.position.z, {
           actorId: f.id,
           targetId: t.id,
-          text: '❄️ ĐÓNG BĂNG!',
           intensity: 1.25,
         });
       }
       if (this.bossState && this.bossState.hp > 0 && Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 8.0) {
+        f.ultHitIds.add('__boss__');
         this.damageBoss(95, f.id, undefined, true, 1.2);
       }
     }
@@ -8099,15 +8422,27 @@ export class GameSimulation {
     text: string,
     stun = false,
     disarm = false,
+    ignorePreviousHitIds = false,
   ): void {
     const pos = f.body.position;
     for (const t of this.fighters) {
-      if (t.id === f.id || !t.alive || t.action === 'downed' || this.isFriendly(f, t)) continue;
+      if (
+        t.id === f.id ||
+        !t.alive ||
+        t.action === 'downed' ||
+        t.invulnTimer > 0 ||
+        t.dodgeTimer > 0 ||
+        this.isFriendly(f, t) ||
+        (!ignorePreviousHitIds && f.ultHitIds.has(t.id))
+      ) {
+        continue;
+      }
       const dx = t.body.position.x - pos.x;
       const dy = t.body.position.y - pos.y;
       const dz = t.body.position.z - pos.z;
       const distXZ = Math.hypot(dx, dz);
       if (distXZ > radius || Math.abs(dy) > 3.2) continue;
+      f.ultHitIds.add(t.id);
       const dirX = distXZ > 0.05 ? dx / distXZ : Math.sin(f.facing);
       const dirZ = distXZ > 0.05 ? dz / distXZ : Math.cos(f.facing);
       if (disarm) this.disarmFighter(t, dirX, dirZ);
@@ -8120,12 +8455,61 @@ export class GameSimulation {
     const pos = f.body.position;
     f.ultTickCd = Math.max(0, f.ultTickCd - dt);
 
+    if (f.animal === 'croc') {
+      // Active dash bite-and-suplex hitbox across the entire 0.55s lunge window
+      const elapsed = ULTIMATES.croc.duration - f.ultActiveTimer;
+      if (elapsed <= 0.55) {
+        const fx = Math.sin(f.facing);
+        const fz = Math.cos(f.facing);
+        for (const t of this.fighters) {
+          if (
+            t.id === f.id ||
+            !t.alive ||
+            t.action === 'downed' ||
+            t.invulnTimer > 0 ||
+            t.dodgeTimer > 0 ||
+            this.isFriendly(f, t) ||
+            f.ultHitIds.has(t.id)
+          ) {
+            continue;
+          }
+          if (
+            Math.hypot(t.body.position.x - pos.x, t.body.position.z - pos.z) <= 2.35 &&
+            Math.abs(t.body.position.y - pos.y) <= 2.2
+          ) {
+            f.ultHitIds.add(t.id);
+            this.applyHitToTarget(f, t, 28, fx * 14, 11.5, fz * 14, '🐊 CẮN QUĂNG!', undefined, 1.45, true);
+          }
+        }
+        if (
+          this.bossState &&
+          this.bossState.hp > 0 &&
+          !f.ultHitIds.has('__boss__') &&
+          Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 4.8
+        ) {
+          f.ultHitIds.add('__boss__');
+          this.damageBoss(110, f.id, undefined, true);
+        }
+      }
+      return;
+    }
+
     if (f.animal === 'golden' && f.ultTickCd <= 0) {
       f.ultTickCd = 0.25;
       f.stamina = PHYSICS.MAX_STAMINA;
       f.exhausted = false;
       for (const t of this.fighters) {
-        if (t.id === f.id || !t.alive || t.action === 'downed' || this.isFriendly(f, t) || f.ultHitIds.has(t.id)) continue;
+        if (
+          t.id === f.id ||
+          !t.alive ||
+          t.action === 'downed' ||
+          t.invulnTimer > 0 ||
+          t.dodgeTimer > 0 ||
+          this.isFriendly(f, t) ||
+          f.ultHitIds.has(t.id)
+        ) {
+          continue;
+        }
         if (Math.hypot(t.body.position.x - pos.x, t.body.position.z - pos.z) <= 2.4) {
           f.ultHitIds.add(t.id);
           const dx = t.body.position.x - pos.x;
@@ -8141,7 +8525,17 @@ export class GameSimulation {
     } else if (f.animal === 'husky' && f.ultTickCd <= 0) {
       f.ultTickCd = 0.35;
       for (const t of this.fighters) {
-        if (t.id === f.id || !t.alive || t.action === 'downed' || this.isFriendly(f, t) || f.ultHitIds.has(t.id)) continue;
+        if (
+          t.id === f.id ||
+          !t.alive ||
+          t.action === 'downed' ||
+          t.invulnTimer > 0 ||
+          t.dodgeTimer > 0 ||
+          this.isFriendly(f, t) ||
+          f.ultHitIds.has(t.id)
+        ) {
+          continue;
+        }
         if (Math.hypot(t.body.position.x - pos.x, t.body.position.z - pos.z) <= 3.0) {
           f.ultHitIds.add(t.id);
           t.frozenTimer = Math.max(t.frozenTimer, 2.0);
@@ -8154,7 +8548,6 @@ export class GameSimulation {
           this.emitEvent('freeze', t.body.position.x, t.body.position.y + 0.65, t.body.position.z, {
             actorId: f.id,
             targetId: t.id,
-            text: '❄️ ĐÓNG BĂNG!',
             intensity: 1.2,
           });
         }
@@ -8385,10 +8778,15 @@ export class GameSimulation {
   }
 
   private resolveBossTelegraphHits(b: BossInternalState): void {
-    for (const tl of b.telegraphs) {
-      this.emitEvent('explosion', tl.x, tl.y + 0.4, tl.z, { text: '💥 BOSS!', intensity: 1.4 });
+    const hitFighters = new Set<string>();
+    for (let idx = 0; idx < b.telegraphs.length; idx++) {
+      const tl = b.telegraphs[idx];
+      this.emitEvent('explosion', tl.x, tl.y + 0.4, tl.z, {
+        text: idx === 0 ? '💥 BOSS!' : undefined,
+        intensity: 1.4,
+      });
       for (const f of this.fighters) {
-        if (!f.alive || f.action === 'downed' || f.dodgeTimer > 0 || f.invulnTimer > 0) continue;
+        if (!f.alive || f.action === 'downed' || f.dodgeTimer > 0 || f.invulnTimer > 0 || hitFighters.has(f.id)) continue;
         let hit = false;
         if (tl.kind === 'line') {
           hit = Math.abs(f.body.position.x - tl.x) <= tl.radius && Math.abs(f.body.position.z - tl.z) <= (tl.length ?? 12) * 0.5;
@@ -8396,6 +8794,7 @@ export class GameSimulation {
           hit = Math.hypot(f.body.position.x - tl.x, f.body.position.z - tl.z) <= tl.radius;
         }
         if (hit) {
+          hitFighters.add(f.id);
           const dx = f.body.position.x - tl.x;
           const dz = f.body.position.z - tl.z;
           const d = Math.hypot(dx, dz) || 1;

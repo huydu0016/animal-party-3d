@@ -107,6 +107,9 @@ const BGM_PATTERNS: Record<BgmTheme, BgmPatternSpec> = {
 
 type AudioContextCtor = typeof AudioContext;
 
+const AUDIO_MUTED_STORAGE_KEY = 'fb_audio_muted';
+const AUDIO_BGM_STORAGE_KEY = 'fb_audio_bgm';
+
 /**
  * Pure Web Audio API procedural sound effects & party BGM synthesizer.
  * Zero external audio assets required.
@@ -117,12 +120,17 @@ export class SoundManager {
   private slowMoFilter: BiquadFilterNode | null = null;
   private slowMoActive = false;
   private sfxGain: GainNode | null = null;
+  private sfxDestOverride: AudioNode | null = null;
+  private menuPreviewGain: GainNode | null = null;
+  private menuPreviewSources: AudioScheduledSourceNode[] = [];
   private bgmGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
 
   private muted = false;
   private bgmEnabled = true;
   private disposed = false;
+  private hiddenPaused = false;
+  private lastGestureUnlockMs = -Infinity;
 
   private bgmTimerId: number | null = null;
   private nextStepTime = 0;
@@ -152,8 +160,49 @@ export class SoundManager {
 
   private static activeInstance: SoundManager | null = null;
 
+  private readonly handleVisibilityChange = (): void => {
+    if (this.disposed || typeof document === 'undefined') return;
+    if (document.hidden) {
+      this.hiddenPaused = true;
+      this.stopBgmLoop();
+      this.stopMenuPreviewAudio();
+      if (this.ctx && this.ctx.state === 'running') {
+        void this.ctx.suspend().catch(() => {});
+      }
+    } else if (this.hiddenPaused) {
+      this.hiddenPaused = false;
+      if (this.ctx && !this.muted && this.ctx.state === 'suspended') {
+        void this.ctx
+          .resume()
+          .then(() => {
+            if (!this.disposed && !this.hiddenPaused) {
+              this.syncVolumes();
+              this.syncBgmLoop();
+              this.syncAmbient();
+            }
+          })
+          .catch(() => {});
+      } else {
+        this.syncVolumes();
+        this.syncBgmLoop();
+        this.syncAmbient();
+      }
+    }
+  };
+
   constructor() {
     SoundManager.activeInstance = this;
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        this.muted = window.localStorage.getItem(AUDIO_MUTED_STORAGE_KEY) === '1';
+        this.bgmEnabled = window.localStorage.getItem(AUDIO_BGM_STORAGE_KEY) !== '0';
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    }
   }
 
   public static playFestiveChimeActive(): void {
@@ -163,12 +212,13 @@ export class SoundManager {
   public unlock(): void {
     if (this.disposed) return;
     SoundManager.activeInstance = this;
+    this.lastGestureUnlockMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const ctx = this.ensureContext();
     if (!ctx) return;
 
-    if (ctx.state === 'suspended') {
+    if (ctx.state === 'suspended' && !this.hiddenPaused) {
       void ctx.resume().then(() => {
-        if (!this.disposed) {
+        if (!this.disposed && !this.hiddenPaused) {
           this.syncVolumes();
           this.syncBgmLoop();
           this.syncAmbient();
@@ -184,6 +234,14 @@ export class SoundManager {
 
   public setMuted(muted: boolean): void {
     this.muted = muted;
+    try {
+      window.localStorage?.setItem(AUDIO_MUTED_STORAGE_KEY, muted ? '1' : '0');
+    } catch {
+      // Ignore storage errors
+    }
+    if (muted) {
+      this.stopMenuPreviewAudio();
+    }
     this.syncVolumes();
     this.syncBgmLoop();
     this.syncAmbient();
@@ -195,6 +253,11 @@ export class SoundManager {
 
   public setBgmEnabled(enabled: boolean): void {
     this.bgmEnabled = enabled;
+    try {
+      window.localStorage?.setItem(AUDIO_BGM_STORAGE_KEY, enabled ? '1' : '0');
+    } catch {
+      // Ignore storage errors
+    }
     this.syncVolumes();
     this.syncBgmLoop();
   }
@@ -216,54 +279,89 @@ export class SoundManager {
     this.bgmTheme = theme;
   }
 
+  public stopMenuPreviewAudio(): void {
+    for (const src of this.menuPreviewSources) {
+      try {
+        src.stop();
+      } catch {
+        // Ignore already stopped source
+      }
+      try {
+        src.disconnect();
+      } catch {
+        // Ignore disconnect error
+      }
+    }
+    this.menuPreviewSources.length = 0;
+    if (this.menuPreviewGain) {
+      try {
+        this.menuPreviewGain.disconnect();
+      } catch {
+        // Ignore disconnect error
+      }
+      this.menuPreviewGain = null;
+    }
+  }
+
   public playMenuPreviewMove(
     move: 'idle' | 'celebrate' | 'punch_combo' | 'dropkick' | 'roundhouse' | 'sprint',
     animal: AnimalId
   ): void {
+    this.stopMenuPreviewAudio();
     if (this.disposed || move === 'idle') return;
     const ctx = this.readySfxContext();
-    if (!ctx) return;
+    if (!ctx || !this.sfxGain) return;
+
+    const previewBus = ctx.createGain();
+    previewBus.gain.setValueAtTime(1, ctx.currentTime);
+    previewBus.connect(this.sfxGain);
+    this.menuPreviewGain = previewBus;
+    this.sfxDestOverride = previewBus;
 
     const t = ctx.currentTime;
-    switch (move) {
-      case 'celebrate': {
-        this.playAnimalVoice(animal);
-        this.tone(ctx, t + 0.04, 'triangle', 659.25, 659.25, 0.1, 0.12);
-        this.tone(ctx, t + 0.12, 'triangle', 880, 880, 0.12, 0.13);
-        this.tone(ctx, t + 0.21, 'sine', 1174.66, 1318.5, 0.18, 0.12);
-        break;
-      }
-      case 'punch_combo': {
-        this.playJabHit(ctx, 0.85, t + 0.14);
-        this.playCrossPunchHit(ctx, 0.96, t + 0.48);
-        this.playUppercutHit(ctx, 1.08, t + 0.86);
-        break;
-      }
-      case 'dropkick': {
-        this.playAnimalVoice(animal);
-        this.playSongPhiLaunch(ctx, 1.12, t + 0.08);
-        this.playSongPhiImpact(ctx, 1.08, t + 0.34);
-        // Playful bouncy plushie landing thud
-        this.tone(ctx, t + 0.84, 'sine', 148, 62, 0.11, 0.18);
-        this.noiseBurst(ctx, t + 0.84, 0.06, 720, 'lowpass', 0.1, 280);
-        break;
-      }
-      case 'roundhouse': {
-        this.noiseBurst(ctx, t + 0.05, 0.14, 980, 'bandpass', 0.12, 1650);
-        this.playRoundhouseKick(ctx, 1.08, t + 0.18);
-        this.playRoundhouseImpact(ctx, 0.92, t + 0.28);
-        break;
-      }
-      case 'sprint': {
-        const steps = 6;
-        for (let i = 0; i < steps; i++) {
-          const st = t + 0.08 + i * 0.25;
-          const pitch = i % 2 === 0 ? 156 : 138;
-          this.tone(ctx, st, 'sine', pitch, pitch * 0.56, 0.055, 0.1);
-          this.noiseBurst(ctx, st, 0.04, 1150 + (i % 2) * 240, 'bandpass', 0.065, 520);
+    try {
+      switch (move) {
+        case 'celebrate': {
+          this.playAnimalVoice(animal);
+          this.tone(ctx, t + 0.04, 'triangle', 659.25, 659.25, 0.1, 0.12);
+          this.tone(ctx, t + 0.12, 'triangle', 880, 880, 0.12, 0.13);
+          this.tone(ctx, t + 0.21, 'sine', 1174.66, 1318.5, 0.18, 0.12);
+          break;
         }
-        break;
+        case 'punch_combo': {
+          this.playJabHit(ctx, 0.85, t + 0.14);
+          this.playCrossPunchHit(ctx, 0.96, t + 0.48);
+          this.playUppercutHit(ctx, 1.08, t + 0.86);
+          break;
+        }
+        case 'dropkick': {
+          this.playAnimalVoice(animal);
+          this.playSongPhiLaunch(ctx, 1.12, t + 0.08);
+          this.playSongPhiImpact(ctx, 1.08, t + 0.34);
+          // Playful bouncy plushie landing thud
+          this.tone(ctx, t + 0.84, 'sine', 148, 62, 0.11, 0.18);
+          this.noiseBurst(ctx, t + 0.84, 0.06, 720, 'lowpass', 0.1, 280);
+          break;
+        }
+        case 'roundhouse': {
+          this.noiseBurst(ctx, t + 0.05, 0.14, 980, 'bandpass', 0.12, 1650);
+          this.playRoundhouseKick(ctx, 1.08, t + 0.18);
+          this.playRoundhouseImpact(ctx, 0.92, t + 0.28);
+          break;
+        }
+        case 'sprint': {
+          const steps = 6;
+          for (let i = 0; i < steps; i++) {
+            const st = t + 0.08 + i * 0.25;
+            const pitch = i % 2 === 0 ? 156 : 138;
+            this.tone(ctx, st, 'sine', pitch, pitch * 0.56, 0.055, 0.1);
+            this.noiseBurst(ctx, st, 0.04, 1150 + (i % 2) * 240, 'bandpass', 0.065, 520);
+          }
+          break;
+        }
       }
+    } finally {
+      this.sfxDestOverride = null;
     }
   }
 
@@ -585,7 +683,9 @@ export class SoundManager {
       const intensity = Math.max(0.4, Math.min(1.6, ev.intensity ?? 1));
       switch (ev.type) {
         case 'hit': {
-          if (ev.text === 'BOING!') {
+          if (ev.text === '💔 VỠ KHIÊN!') {
+            this.playGuardBreak(ctx, intensity);
+          } else if (ev.text === 'BOING!') {
             this.playBoing(ctx, intensity);
           } else if (!ev.weaponType && ev.text === 'SONG PHI CƯỚC!') {
             this.playSongPhiImpact(ctx, intensity);
@@ -642,7 +742,9 @@ export class SoundManager {
         }
         case 'ko': {
           this.playKo(ctx);
-          const victim = ev.targetId ? fighterMap.get(ev.targetId) : undefined;
+          const victim =
+            (ev.targetId ? fighterMap.get(ev.targetId) : undefined) ??
+            (ev.actorId ? fighterMap.get(ev.actorId) : undefined);
           const animal = ev.animal ?? victim?.animal;
           if (animal) {
             this.scheduleVoiceDelayed(animal, 90);
@@ -730,7 +832,7 @@ export class SoundManager {
           break;
         }
         case 'parry': {
-          this.playParry(ctx);
+          this.playParry(ctx, ev.text === '🛡️ PHẢN ĐẠN!' || ev.text === '🛡️ PHẢN CẦU!');
           break;
         }
         case 'clash': {
@@ -856,9 +958,13 @@ export class SoundManager {
 
   public dispose(): void {
     this.disposed = true;
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    }
     if (SoundManager.activeInstance === this) {
       SoundManager.activeInstance = null;
     }
+    this.stopMenuPreviewAudio();
     this.stopBgmLoop();
     this.stopAmbient();
     for (const tid of this.pendingTimers) {
@@ -930,16 +1036,31 @@ export class SoundManager {
   }
 
   private readySfxContext(): AudioContext | null {
-    if (this.disposed || this.muted) return null;
+    if (this.disposed || this.muted || this.hiddenPaused) return null;
     const ctx = this.ensureContext();
     if (!ctx) return null;
     if (ctx.state === 'suspended') {
       void ctx.resume().catch(() => {
         // Wait for next gesture
       });
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      // Allow scheduling immediately inside the unlocking user gesture so the first click SFX isn't dropped
+      if (now - this.lastGestureUnlockMs < 140) {
+        return ctx;
+      }
       return null;
     }
     return ctx;
+  }
+
+  private getSfxDest(): AudioNode | null {
+    return this.sfxDestOverride ?? this.sfxGain;
+  }
+
+  private trackPreviewSource(src: AudioScheduledSourceNode): void {
+    if (this.sfxDestOverride && this.sfxDestOverride === this.menuPreviewGain) {
+      this.menuPreviewSources.push(src);
+    }
   }
 
   private syncVolumes(): void {
@@ -950,7 +1071,8 @@ export class SoundManager {
   }
 
   private syncBgmLoop(): void {
-    const shouldRun = !this.disposed && !this.muted && this.bgmEnabled && this.ctx !== null;
+    const shouldRun =
+      !this.disposed && !this.muted && !this.hiddenPaused && this.bgmEnabled && this.ctx !== null;
     if (shouldRun && this.bgmTimerId === null) {
       if (this.ctx) {
         this.nextStepTime = this.ctx.currentTime + 0.05;
@@ -1628,11 +1750,20 @@ export class SoundManager {
     this.tone(ctx, t, 'sine', 380, 720, 0.1, 0.14);
   }
 
-  private playParry(ctx: AudioContext): void {
+  private playParry(ctx: AudioContext, isReflect = false): void {
     const t = ctx.currentTime;
-    this.tone(ctx, t, 'triangle', 880, 1760, 0.18, 0.24);
-    this.tone(ctx, t + 0.02, 'sine', 1318.5, 1975, 0.24, 0.22);
-    this.noiseBurst(ctx, t, 0.08, 3400, 'bandpass', 0.26, 1400);
+    this.tone(ctx, t, 'triangle', isReflect ? 1046.5 : 880, isReflect ? 2093 : 1760, 0.18, 0.25);
+    this.tone(ctx, t + 0.02, 'sine', isReflect ? 1567.98 : 1318.5, isReflect ? 2637 : 1975, 0.24, 0.24);
+    this.noiseBurst(ctx, t, 0.08, isReflect ? 4200 : 3400, 'bandpass', 0.26, 1400);
+  }
+
+  private playGuardBreak(ctx: AudioContext, intensity: number): void {
+    const t = ctx.currentTime;
+    // Heavy shatter burst + bass impact for Charged Guard Break!
+    this.tone(ctx, t, 'sine', 165, 42, 0.24, 0.42 * intensity);
+    this.noiseBurst(ctx, t, 0.22, 4600, 'highpass', 0.34 * intensity, 1600);
+    this.tone(ctx, t, 'triangle', 1760, 820, 0.12, 0.2 * intensity);
+    this.tone(ctx, t + 0.03, 'sine', 2480, 1240, 0.1, 0.15 * intensity);
   }
 
   private playClash(ctx: AudioContext): void {
@@ -2166,8 +2297,10 @@ export class SoundManager {
 
     osc.connect(filter);
     filter.connect(g);
-    if (this.sfxGain) g.connect(this.sfxGain);
+    const dest = this.getSfxDest();
+    if (dest) g.connect(dest);
 
+    this.trackPreviewSource(osc);
     osc.start(t);
     osc.stop(t + dur + 0.02);
   }
@@ -2194,8 +2327,10 @@ export class SoundManager {
     g.gain.exponentialRampToValueAtTime(0.001, t + dur);
 
     osc.connect(g);
-    if (this.sfxGain) g.connect(this.sfxGain);
+    const dest = this.getSfxDest();
+    if (dest) g.connect(dest);
 
+    this.trackPreviewSource(osc);
     osc.start(t);
     osc.stop(t + dur + 0.02);
   }
@@ -2225,8 +2360,10 @@ export class SoundManager {
     g.gain.exponentialRampToValueAtTime(0.001, t + dur);
 
     osc.connect(g);
-    if (this.sfxGain) g.connect(this.sfxGain);
+    const dest = this.getSfxDest();
+    if (dest) g.connect(dest);
 
+    this.trackPreviewSource(osc);
     osc.start(t);
     osc.stop(t + dur + 0.02);
   }
@@ -2259,8 +2396,10 @@ export class SoundManager {
 
     src.connect(filter);
     filter.connect(g);
-    if (this.sfxGain) g.connect(this.sfxGain);
+    const dest = this.getSfxDest();
+    if (dest) g.connect(dest);
 
+    this.trackPreviewSource(src);
     src.start(t);
     src.stop(t + dur + 0.02);
   }
