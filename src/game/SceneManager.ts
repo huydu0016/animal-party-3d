@@ -7,6 +7,7 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { FXAAShader } from 'three/examples/jsm/shaders/FXAAShader.js';
 import {
+  ANIMAL_IDS,
   DEFAULT_LOADOUT,
   loadoutPrimaryAccessory,
   normalizeAnimalId,
@@ -271,8 +272,9 @@ export class SceneManager {
   private readonly arenaRenderer = new ArenaRenderer();
   private readonly vfx = new VfxManager();
   private readonly customModels = new CustomModelLoader();
-  private customModelsReady = false;
-  private onCustomModelsReady: (() => void) | null = null;
+  private manifestFinished = false;
+  private onAnimalModelReady: ((animal: AnimalId) => void) | null = null;
+  private onManifestSettled: (() => void) | null = null;
 
   private mode: SceneMode = 'menu';
   private elapsedTime = 0;
@@ -472,7 +474,7 @@ export class SceneManager {
     }
   };
 
-  constructor(container: HTMLElement) {
+  constructor(container: HTMLElement, priorityAnimal?: AnimalId) {
     this.container = container;
 
     this.renderer = new THREE.WebGLRenderer({
@@ -681,24 +683,17 @@ export class SceneManager {
     window.addEventListener('pointerup', this.onPointerUp);
     window.addEventListener('pointercancel', this.onPointerUp);
 
-    void this.customModels.initFromManifest().then(() => {
-      if (this.disposed) return;
-      this.customModelsReady = true;
-      if (this.menuRig && this.customModels.hasCustomModel(this.menuRig.animal)) {
-        this.animalFactory.applyCustomModel(this.menuRig, this.customModels);
-      }
-      for (const rig of this.fighterRigs.values()) {
-        if (this.customModels.hasCustomModel(rig.animal)) {
-          this.animalFactory.applyCustomModel(rig, this.customModels);
-        }
-      }
-      for (const entry of this.podiumEntries) {
-        if (this.customModels.hasCustomModel(entry.rig.animal)) {
-          this.animalFactory.applyCustomModel(entry.rig, this.customModels);
-        }
-      }
-      this.onCustomModelsReady?.();
-    });
+    const initialPriority = priorityAnimal ? normalizeAnimalId(priorityAnimal) : undefined;
+    void this.customModels
+      .initFromManifest(
+        (loadedAnimal: AnimalId) => this.handleManifestAnimalLoaded(loadedAnimal),
+        initialPriority
+      )
+      .finally(() => {
+        if (this.disposed) return;
+        this.manifestFinished = true;
+        this.onManifestSettled?.();
+      });
 
     void preloadStudioAssets(() => {
       if (this.disposed) return;
@@ -947,7 +942,7 @@ export class SceneManager {
       rig.root.position.set(0, 0.55, 0);
       this.menuTurntable?.add(rig.root);
       this.menuRig = rig;
-      this.menuPopScale = 0.72;
+      this.menuPopScale = rig.hasCustomModel ? 0.72 : 1;
       if (!this.menuDragging) {
         this.menuTargetAngle = -0.2;
         this.menuDragVel = 0;
@@ -1029,14 +1024,38 @@ export class SceneManager {
     }
   }
 
-  public hasCustomAnimalGlb(animal: AnimalId): boolean {
-    return this.customModels.hasCustomModel(normalizeAnimalId(animal));
+  public hasAnimalModel(animal: AnimalId): boolean {
+    return this.customModels.hasModel(normalizeAnimalId(animal));
   }
 
-  public setOnCustomModelsReady(cb: (() => void) | null): void {
-    this.onCustomModelsReady = cb;
-    if (cb && this.customModelsReady && !this.disposed) {
-      cb();
+  public hasUserAnimalGlbOverride(animal: AnimalId): boolean {
+    return this.customModels.hasUserOverride(normalizeAnimalId(animal));
+  }
+
+  public hasCustomAnimalGlb(animal: AnimalId): boolean {
+    return this.hasUserAnimalGlbOverride(animal);
+  }
+
+  public isManifestSettled(): boolean {
+    return this.manifestFinished;
+  }
+
+  public setOnAnimalModelReady(
+    cb: ((animal: AnimalId) => void) | null,
+    onSettled?: (() => void) | null
+  ): void {
+    this.onAnimalModelReady = cb;
+    this.onManifestSettled = onSettled ?? null;
+    if (this.disposed) return;
+    if (cb) {
+      for (const id of ANIMAL_IDS) {
+        if (this.customModels.hasModel(id)) {
+          cb(id);
+        }
+      }
+    }
+    if (this.manifestFinished && onSettled) {
+      onSettled();
     }
   }
 
@@ -2427,7 +2446,8 @@ export class SceneManager {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.onCustomModelsReady = null;
+    this.onAnimalModelReady = null;
+    this.onManifestSettled = null;
 
     const canvas = this.renderer.domElement;
     canvas.removeEventListener('pointerdown', this.onPointerDown);
@@ -2467,6 +2487,30 @@ export class SceneManager {
     if (canvas.parentElement === this.container) {
       this.container.removeChild(canvas);
     }
+  }
+
+  private handleManifestAnimalLoaded(animal: AnimalId): void {
+    if (this.disposed) return;
+    const safeAnimal = normalizeAnimalId(animal);
+    if (this.menuRig && this.menuRig.animal === safeAnimal) {
+      const wasUnhydrated = !this.menuRig.hasCustomModel;
+      this.animalFactory.applyCustomModel(this.menuRig, this.customModels);
+      if (wasUnhydrated && this.menuRig.hasCustomModel) {
+        this.menuPopScale = 0.84;
+        this.menuRig.root.scale.setScalar(this.menuPopScale);
+      }
+    }
+    for (const rig of this.fighterRigs.values()) {
+      if (rig.animal === safeAnimal) {
+        this.animalFactory.applyCustomModel(rig, this.customModels);
+      }
+    }
+    for (const entry of this.podiumEntries) {
+      if (entry.rig.animal === safeAnimal) {
+        this.animalFactory.applyCustomModel(entry.rig, this.customModels);
+      }
+    }
+    this.onAnimalModelReady?.(safeAnimal);
   }
 
   private refreshAnimalRigs(animal: AnimalId): void {
@@ -4503,7 +4547,7 @@ export class SceneManager {
     cyclorama.position.set(0, -0.58, -1.6);
     this.menuGroup.add(cyclorama);
 
-    // Circular studio stage base + flush centerpiece disc (top strictly +0.006 for MENU_PATIO_ROOT_FLOOR_Y)
+    // Circular studio stage base (static) + rotating centerpiece disc (top strictly +0.006 for MENU_PATIO_ROOT_FLOOR_Y)
     const stageBase = new THREE.Mesh(
       new THREE.CylinderGeometry(1.52, 1.56, 0.28, 36),
       blockMat
@@ -4511,7 +4555,7 @@ export class SceneManager {
     stageBase.position.y = -0.14;
     stageBase.receiveShadow = true;
     stageBase.castShadow = true;
-    turntable.add(stageBase);
+    this.menuGroup.add(stageBase);
 
     const centerDisc = new THREE.Mesh(
       new THREE.CylinderGeometry(0.86, 0.9, 0.028, 32),
@@ -4529,13 +4573,13 @@ export class SceneManager {
     const outerGlowRing = new THREE.Mesh(new THREE.TorusGeometry(1.5, 0.036, 10, 42), cyanGlowMat);
     outerGlowRing.rotation.x = Math.PI / 2;
     outerGlowRing.position.y = -0.01;
-    turntable.add(outerGlowRing);
+    this.menuGroup.add(outerGlowRing);
 
     const spotPool = createStudioSpotPool(0.84, 0x38bdf8, 0.36);
     spotPool.position.y = 0.008;
     turntable.add(spotPool);
 
-    // Surrounding Studio Pedestal Blocks (pack_03 prim_box.glb) + softbox diffuser orbs (shader_geosphere_a.glb)
+    // Surrounding Studio Pedestal Blocks (static on menuGroup so 360° hero rotation stays unobstructed)
     const decoBlocks = [
       { x: -1.04, z: -0.55, sx: 0.44, sy: 0.42, sz: 0.42, ry: 0.28, rz: 0.04, col: 0x38bdf8 },
       { x: 1.04, z: -0.55, sx: 0.44, sy: 0.56, sz: 0.42, ry: -0.28, rz: -0.04, col: 0xfbbf24 },
@@ -4549,7 +4593,7 @@ export class SceneManager {
       box.rotation.set(0, db.ry, db.rz);
       box.castShadow = true;
       box.receiveShadow = true;
-      turntable.add(box);
+      this.menuGroup.add(box);
 
       const orb = new THREE.Mesh(
         getStudioPrimitiveGeometry('shader_geosphere'),
@@ -4562,28 +4606,28 @@ export class SceneManager {
       );
       orb.scale.setScalar(0.11);
       orb.position.set(db.x, db.sy + 0.12, db.z);
-      turntable.add(orb);
+      this.menuGroup.add(orb);
     }
 
-    // Studio truss pillars + Fluffy Brawl Studio miniature marquee behind hero
+    // Studio truss pillars + Fluffy Brawl Studio miniature marquee (static behind hero on menuGroup)
     for (const sx of [-1, 1]) {
       const pillar = new THREE.Mesh(getStudioPrimitiveGeometry('shader_capsule_bevel'), steelMat);
       pillar.scale.set(0.045, 0.36, 0.045);
       pillar.position.set(sx * 0.95, 0.72, -1.08);
-      turntable.add(pillar);
+      this.menuGroup.add(pillar);
     }
     const cross = new THREE.Mesh(getStudioPrimitiveGeometry('shader_capsule_bevel'), steelMat);
     cross.rotation.z = Math.PI / 2;
     cross.scale.set(0.04, 0.52, 0.04);
     cross.position.set(0, 1.38, -1.08);
-    turntable.add(cross);
+    this.menuGroup.add(cross);
 
     const sign = createFluffyStudioMarqueeSign('FLUFFY BRAWL', 'STUDIO');
     sign.scale.setScalar(0.22);
     sign.position.set(0, 1.15, -1.12);
-    turntable.add(sign);
+    this.menuGroup.add(sign);
 
-    // Overhead volumetric spotlight cones
+    // Overhead volumetric spotlight cones (static overhead studio rig)
     const coneGeo = new THREE.CylinderGeometry(0.05, 0.65, 2.2, 16, 1, true);
     coneGeo.translate(0, -1.1, 0);
     for (const sc of [
@@ -4607,7 +4651,7 @@ export class SceneManager {
         })
       );
       sg.add(cone);
-      turntable.add(sg);
+      this.menuGroup.add(sg);
       this.menuStudioSpotBeams.push({ group: sg, baseRotZ: sc.rz, phase: sc.phase });
     }
 
@@ -4619,7 +4663,7 @@ export class SceneManager {
     );
     studioKeyLight.position.set(0.65, 0.95, 0.65);
     studioKeyLight.visible = this.graphicsQuality !== 'smooth';
-    turntable.add(studioKeyLight);
+    this.menuGroup.add(studioKeyLight);
     this.menuLanternLight = studioKeyLight;
 
     // Gentle floating cyan/gold studio bokeh motes

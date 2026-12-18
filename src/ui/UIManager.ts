@@ -103,15 +103,6 @@ import {
 import { renderQrToCanvas } from '../utils/qrCode';
 import { SoundManager } from '../audio/SoundManager';
 
-const HD_SCULPTED_ANIMALS: ReadonlySet<AnimalId> = new Set([
-  'corgi',
-  'croc',
-  'dino',
-  'otter',
-  'golden',
-  'husky',
-]);
-
 export interface SoloMatchSummary extends SoloStats {
   winStreak: number;
 }
@@ -368,6 +359,8 @@ export class UIManager {
   private menuTaglineEl: HTMLElement | null = null;
   private menuGlbResetBtn: HTMLButtonElement | null = null;
   private menuGlbStatusEl: HTMLElement | null = null;
+  private menuModelLoadingEl: HTMLElement | null = null;
+  private menuModelLoading = false;
   private soloBotCountPillsEl: HTMLElement | null = null;
   private soloBossBadgeEl: HTMLElement | null = null;
   private soloBossRowEl: HTMLElement | null = null;
@@ -533,6 +526,7 @@ export class UIManager {
     keybinds?: KeybindConfig;
     controlPreset?: ControlPresetId;
     hasCustomModel?: boolean;
+    isModelLoaded?: boolean;
     prefilledRoomCode?: string;
     muted: boolean;
     bgmEnabled: boolean;
@@ -589,6 +583,7 @@ export class UIManager {
         this.customModelActive.delete(this.selectedAnimal);
       }
     }
+    this.menuModelLoading = opts.isModelLoaded === false;
     if (opts.prefilledRoomCode !== undefined) {
       this.prefilledRoomCode = opts.prefilledRoomCode;
     }
@@ -877,13 +872,14 @@ export class UIManager {
     uploadBtn.type = 'button';
     uploadBtn.className = 'ap-btn ap-btn-purple ap-btn-xs';
     uploadBtn.textContent = '📦 .glb';
-    uploadBtn.title = 'Nạp mô hình 3D (.glb/.gltf) tùy chỉnh';
+    uploadBtn.title = 'Thay tạm mô hình 3D (.glb/.gltf) tùy chỉnh';
     uploadBtn.addEventListener('click', () => fileInput.click());
 
     const resetGlbBtn = document.createElement('button');
     resetGlbBtn.type = 'button';
     resetGlbBtn.className = 'ap-btn ap-btn-xs';
     resetGlbBtn.textContent = '↺ Mặc định';
+    resetGlbBtn.title = 'Khôi phục mô hình 3D gốc của game';
     resetGlbBtn.addEventListener('click', () => {
       this.callbacks.onClearCustomGlb(this.selectedAnimal);
     });
@@ -1248,13 +1244,26 @@ export class UIManager {
     playPane.appendChild(multiCard);
     dock.append(playPane, wardrobePane);
 
+    // Subtle non-blocking 3D loading pill over preview turntable (hidden once native .glb attaches)
+    const loadingPill = document.createElement('div');
+    loadingPill.className = `ap-model-loading-pill${this.menuModelLoading ? '' : ' ap-hidden'}`;
+    loadingPill.textContent = '⏳ Đang tải thú bông 3D...';
+    this.menuModelLoadingEl = loadingPill;
+
     // Hint on preview side
     const previewHint = document.createElement('div');
     previewHint.className = 'ap-menu-preview-hint';
     previewHint.textContent = '👆 Kéo ngang xoay 360° · Nhấn để thú bông nhảy!';
 
-    wrapper.append(dock, previewHint);
+    wrapper.append(dock, loadingPill, previewHint);
     this.screenEl.appendChild(wrapper);
+  }
+
+  setMenuModelLoading(loading: boolean): void {
+    this.menuModelLoading = Boolean(loading);
+    if (this.menuModelLoadingEl) {
+      this.menuModelLoadingEl.classList.toggle('ap-hidden', !this.menuModelLoading);
+    }
   }
 
   setCustomModelActive(animal: AnimalId, active: boolean): void {
@@ -5301,20 +5310,11 @@ export class UIManager {
     btn.type = 'button';
     btn.className = `ap-animal-card${selected ? ' is-selected' : ''}`;
     btn.dataset.animal = safeId;
-    btn.title = HD_SCULPTED_ANIMALS.has(safeId)
-      ? `${meta.name} (3D điêu khắc HD) — ${meta.tagline}`
-      : `${meta.name} — ${meta.tagline}`;
+    btn.title = `${meta.name} — ${meta.tagline}`;
 
     const swatch = document.createElement('span');
     swatch.className = 'ap-animal-swatch';
     swatch.style.background = meta.primaryColor;
-
-    if (HD_SCULPTED_ANIMALS.has(safeId)) {
-      const hdBadge = document.createElement('span');
-      hdBadge.className = 'ap-animal-hd';
-      hdBadge.textContent = '3D';
-      btn.appendChild(hdBadge);
-    }
 
     const emoji = document.createElement('span');
     emoji.className = 'ap-animal-emoji';
@@ -5729,8 +5729,8 @@ export class UIManager {
     const hasCustom = this.customModelActive.has(safeAnimal);
     if (this.menuGlbStatusEl) {
       this.menuGlbStatusEl.textContent = hasCustom
-        ? `✨ Đang dùng .glb riêng (${ANIMALS[safeAnimal].name})`
-        : '🧸 Mô hình 3D tùy chỉnh:';
+        ? `✨ Đang dùng .glb tùy chỉnh (${ANIMALS[safeAnimal].name})`
+        : '🎀 Phụ Kiện (Đầu · Mắt · Lưng)';
     }
     if (this.menuGlbResetBtn) {
       this.menuGlbResetBtn.classList.toggle('ap-hidden', !hasCustom);
@@ -5835,6 +5835,7 @@ export class UIManager {
     this.menuTaglineEl = null;
     this.menuGlbResetBtn = null;
     this.menuGlbStatusEl = null;
+    this.menuModelLoadingEl = null;
     this.soloBotCountPillsEl = null;
     this.soloBossBadgeEl = null;
     this.soloBossRowEl = null;

@@ -14,6 +14,13 @@ export interface CustomGlbFitMeta {
   backZ: number;
 }
 
+export interface CustomEyeLocalBounds {
+  center: THREE.Vector3;
+  width: number;
+  height: number;
+  frontZ: number;
+}
+
 export interface CustomModelExtrasConfig {
   eyesDazed?: string;
   eyesSquint?: string;
@@ -38,6 +45,11 @@ export interface CustomRigExtras {
   furShellMeshes: THREE.Mesh[];
   coatMeshes: THREE.Mesh[];
   hasSkeleton: boolean;
+  isAutoRigged: boolean;
+  builtInEyewearMeshes: THREE.Object3D[];
+  builtInCollarMeshes: THREE.Object3D[];
+  eyeMeshes: THREE.Object3D[];
+  eyeLocalBounds?: CustomEyeLocalBounds;
 }
 
 interface CachedCustomModel {
@@ -45,6 +57,8 @@ interface CachedCustomModel {
   animations: THREE.AnimationClip[];
   fit: CustomGlbFitMeta;
   hasSkeleton: boolean;
+  isAutoRigged: boolean;
+  eyeLocalBounds?: CustomEyeLocalBounds;
 }
 
 export interface CustomModelInstance {
@@ -52,23 +66,44 @@ export interface CustomModelInstance {
   mixer: THREE.AnimationMixer | null;
   fit: CustomGlbFitMeta;
   extras: CustomRigExtras | null;
+  bones: Map<string, THREE.Bone>;
+  boneRestQuats: Map<string, THREE.Quaternion>;
+  boneRestPositions: Map<string, THREE.Vector3>;
+  isAutoRigged: boolean;
+  builtInEyewearMeshes: THREE.Object3D[];
+  builtInCollarMeshes: THREE.Object3D[];
+  eyeMeshes: THREE.Object3D[];
+  eyeLocalBounds?: CustomEyeLocalBounds;
 }
 
 interface FurShellMaterialSpec {
-  furMaskTex: THREE.Texture;
+  furMaskTex: THREE.Texture | null;
   furStrandsTex: THREE.Texture;
   offset: number;
   layer: number;
+  uvScale: number;
+}
+
+const SHARED_FUR_STRANDS_URL = '/models/corgi/coat_fur_strands.png';
+
+function smoothstep01(edge0: number, edge1: number, x: number): number {
+  if (edge0 === edge1) return x < edge0 ? 0 : 1;
+  const t = THREE.MathUtils.clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
 }
 
 function attachFurShellShader(mat: THREE.MeshPhysicalMaterial, spec: FurShellMaterialSpec): void {
   mat.userData = { ...(mat.userData ?? {}), furShellSpec: spec };
-  mat.customProgramCacheKey = () => 'hound-fur-shell-v2';
+  const useTexMask = Boolean(spec.furMaskTex);
+  mat.customProgramCacheKey = () => (useTexMask ? 'hound-fur-shell-v2' : 'plush-fur-shell-v2');
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uFurOffset = { value: spec.offset };
     shader.uniforms.uFurLayer = { value: spec.layer };
-    shader.uniforms.uFurMaskMap = { value: spec.furMaskTex };
+    shader.uniforms.uFurUvScale = { value: spec.uvScale };
     shader.uniforms.uFurStrandsMap = { value: spec.furStrandsTex };
+    if (useTexMask && spec.furMaskTex) {
+      shader.uniforms.uFurMaskMap = { value: spec.furMaskTex };
+    }
 
     // Apply shell extrusion AFTER #include <skinning_vertex> so objectNormal (already transformed
     // once in #include <skinnormal_vertex>) is never double-skinned, while static non-skinned
@@ -78,12 +113,14 @@ function attachFurShellShader(mat: THREE.MeshPhysicalMaterial, spec: FurShellMat
         '#include <common>',
         `#include <common>
         uniform float uFurOffset;
-        varying vec2 vFurUv;`
+        varying vec2 vFurUv;
+        ${useTexMask ? '' : 'attribute vec2 aFurMask;\n        varying vec2 vFurMask;'}`
       )
       .replace(
         '#include <uv_vertex>',
         `#include <uv_vertex>
-        vFurUv = uv;`
+        vFurUv = uv;
+        ${useTexMask ? '' : 'vFurMask = aFurMask;'}`
       )
       .replace(
         '#include <skinning_vertex>',
@@ -96,18 +133,19 @@ function attachFurShellShader(mat: THREE.MeshPhysicalMaterial, spec: FurShellMat
       .replace(
         '#include <common>',
         `#include <common>
-        uniform sampler2D uFurMaskMap;
+        ${useTexMask ? 'uniform sampler2D uFurMaskMap;' : 'varying vec2 vFurMask;'}
         uniform sampler2D uFurStrandsMap;
         uniform float uFurLayer;
+        uniform float uFurUvScale;
         varying vec2 vFurUv;`
       )
       .replace(
         '#include <alphamap_fragment>',
         `#include <alphamap_fragment>
-        vec3 furMaskSample = texture2D(uFurMaskMap, vFurUv).rgb;
-        float furLengthGate = smoothstep(uFurLayer * 0.58, uFurLayer * 0.58 + 0.24, furMaskSample.g);
-        float furMask = furMaskSample.r * furLengthGate;
-        vec4 strandSample = texture2D(uFurStrandsMap, vFurUv * 20.0);
+        vec2 furMaskPair = ${useTexMask ? 'texture2D(uFurMaskMap, vFurUv).rg' : 'vFurMask'};
+        float furLengthGate = smoothstep(uFurLayer * 0.58, uFurLayer * 0.58 + 0.24, furMaskPair.y);
+        float furMask = furMaskPair.x * furLengthGate;
+        vec4 strandSample = texture2D(uFurStrandsMap, vFurUv * uFurUvScale);
         float strand = max(strandSample.r, strandSample.g);
         float furAlpha = smoothstep(uFurLayer - 0.14, uFurLayer + 0.16, strand) * furMask;
         if (furAlpha < 0.08) discard;
@@ -143,7 +181,6 @@ function rebindSkinnedPartToPrimarySkeleton(
     const srcBone = srcBones[i];
     let dstIdx = srcBone?.name ? primaryBoneIndexByName.get(srcBone.name) : undefined;
     if (dstIdx === undefined && srcBone) {
-      // Fall back to nearest named ancestor bone present in primarySkeleton
       let parent = srcBone.parent;
       while (parent) {
         if (parent.name) {
@@ -224,7 +261,10 @@ function rebindSkinnedPartToPrimarySkeleton(
 
     clonedGeo.setAttribute('skinIndex', new THREE.BufferAttribute(outIdxArray, itemSize, false));
     if (outWtArray && srcWtAttr) {
-      clonedGeo.setAttribute('skinWeight', new THREE.BufferAttribute(outWtArray, srcWtAttr.itemSize, false));
+      clonedGeo.setAttribute(
+        'skinWeight',
+        new THREE.BufferAttribute(outWtArray, srcWtAttr.itemSize, false)
+      );
     }
     sm.geometry = clonedGeo;
     if (origGeo.userData?.sharedCustomGlb !== true) {
@@ -259,6 +299,1043 @@ const RIG_FK_REPARENTS: ReadonlyArray<readonly [string, string]> = [
   ['rig_femur_l', 'rig_tibia_l_01'],
   ['rig_femur_r', 'rig_tibia_r_01'],
 ];
+
+// =============================================================================
+// ANATOMICAL AUTO-RIGGING SPEC FOR THE 5 STATIC .GLB SPECIES
+// All coordinates are in CustomModelLoader normalized space (minY = -0.52, maxY = 0.66, +X = Left, +Z = Front)
+// =============================================================================
+interface AutoRigAnatomySpec {
+  torsoZ: number;
+  pelvisY: number;
+  spineAY: number;
+  thoraxY: number;
+  neckY: number;
+  headBlendStart: number;
+  headBlendEnd: number;
+  craniumY: number;
+  headZ: number;
+  // Arm centerline (left +X; right mirrors -X)
+  torsoHalfW: number;
+  armpitY: number;
+  armTopY: number;
+  shX: number;
+  shY: number;
+  armZ: number;
+  elbX: number;
+  elbY: number;
+  wristX: number;
+  wristY: number;
+  handX: number;
+  handY: number;
+  armTipX: number;
+  armRadius: number;
+  // Legs (left +X; right mirrors -X)
+  legX: number;
+  hipY: number;
+  kneeY: number;
+  legZ: number;
+  // Tail
+  tailStartZ: number;
+  tailMidZ: number;
+  tailTipZ: number;
+  tailBaseY: number;
+  tailMidY: number;
+  tailMaxY: number;
+  // Optional ears
+  ears?: {
+    x: number;
+    y: number;
+    z: number;
+    mode: 'floppy' | 'upright' | 'tiny';
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+  };
+  // Optional collar/medallion charm bone
+  neckband?: {
+    y: number;
+    z: number;
+  };
+}
+
+const AUTO_RIG_SPECS: Partial<Record<AnimalId, AutoRigAnatomySpec>> = {
+  croc: {
+    torsoZ: -0.06,
+    pelvisY: -0.35,
+    spineAY: -0.17,
+    thoraxY: 0.05,
+    neckY: 0.22,
+    headBlendStart: 0.17,
+    headBlendEnd: 0.33,
+    craniumY: 0.42,
+    headZ: 0.04,
+    torsoHalfW: 0.27,
+    armpitY: 0.155,
+    armTopY: 0.30,
+    shX: 0.24,
+    shY: 0.21,
+    armZ: -0.09,
+    elbX: 0.45,
+    elbY: 0.15,
+    wristX: 0.62,
+    wristY: 0.04,
+    handX: 0.69,
+    handY: 0.01,
+    armTipX: 0.765,
+    armRadius: 0.145,
+    legX: 0.15,
+    hipY: -0.36,
+    kneeY: -0.45,
+    legZ: -0.03,
+    tailStartZ: -0.17,
+    tailMidZ: -0.31,
+    tailTipZ: -0.45,
+    tailBaseY: -0.37,
+    tailMidY: -0.40,
+    tailMaxY: -0.16,
+    neckband: { y: 0.14, z: 0.19 },
+  },
+  otter: {
+    torsoZ: 0.06,
+    pelvisY: -0.34,
+    spineAY: -0.18,
+    thoraxY: 0.02,
+    neckY: 0.25,
+    headBlendStart: 0.19,
+    headBlendEnd: 0.34,
+    craniumY: 0.45,
+    headZ: 0.13,
+    torsoHalfW: 0.255,
+    armpitY: 0.05,
+    armTopY: 0.22,
+    shX: 0.22,
+    shY: 0.11,
+    armZ: 0.04,
+    elbX: 0.43,
+    elbY: 0.06,
+    wristX: 0.60,
+    wristY: -0.03,
+    handX: 0.66,
+    handY: -0.05,
+    armTipX: 0.725,
+    armRadius: 0.135,
+    legX: 0.135,
+    hipY: -0.35,
+    kneeY: -0.45,
+    legZ: 0.07,
+    tailStartZ: -0.13,
+    tailMidZ: -0.28,
+    tailTipZ: -0.43,
+    tailBaseY: -0.37,
+    tailMidY: -0.39,
+    tailMaxY: -0.21,
+    ears: {
+      x: 0.18,
+      y: 0.58,
+      z: 0.11,
+      mode: 'tiny',
+      minX: 0.16,
+      maxX: 0.25,
+      minY: 0.55,
+      maxY: 0.66,
+    },
+  },
+  dino: {
+    torsoZ: -0.01,
+    pelvisY: -0.34,
+    spineAY: -0.18,
+    thoraxY: 0.02,
+    neckY: 0.23,
+    headBlendStart: 0.18,
+    headBlendEnd: 0.29,
+    craniumY: 0.41,
+    headZ: 0.11,
+    torsoHalfW: 0.252,
+    armpitY: 0.048,
+    armTopY: 0.21,
+    shX: 0.22,
+    shY: 0.12,
+    armZ: -0.01,
+    elbX: 0.43,
+    elbY: 0.05,
+    wristX: 0.59,
+    wristY: -0.05,
+    handX: 0.65,
+    handY: -0.07,
+    armTipX: 0.715,
+    armRadius: 0.135,
+    legX: 0.145,
+    hipY: -0.35,
+    kneeY: -0.45,
+    legZ: 0.02,
+    tailStartZ: -0.17,
+    tailMidZ: -0.35,
+    tailTipZ: -0.53,
+    tailBaseY: -0.37,
+    tailMidY: -0.40,
+    tailMaxY: -0.16,
+  },
+  golden: {
+    torsoZ: 0.01,
+    pelvisY: -0.34,
+    spineAY: -0.18,
+    thoraxY: 0.02,
+    neckY: 0.24,
+    headBlendStart: 0.18,
+    headBlendEnd: 0.32,
+    craniumY: 0.44,
+    headZ: 0.08,
+    torsoHalfW: 0.255,
+    armpitY: 0.05,
+    armTopY: 0.22,
+    shX: 0.22,
+    shY: 0.11,
+    armZ: -0.01,
+    elbX: 0.43,
+    elbY: 0.05,
+    wristX: 0.60,
+    wristY: -0.04,
+    handX: 0.66,
+    handY: -0.055,
+    armTipX: 0.725,
+    armRadius: 0.135,
+    legX: 0.135,
+    hipY: -0.35,
+    kneeY: -0.45,
+    legZ: 0.04,
+    tailStartZ: -0.16,
+    tailMidZ: -0.29,
+    tailTipZ: -0.41,
+    tailBaseY: -0.28,
+    tailMidY: -0.20,
+    tailMaxY: -0.03,
+    ears: {
+      x: 0.20,
+      y: 0.52,
+      z: 0.08,
+      mode: 'floppy',
+      minX: 0.215,
+      maxX: 0.30,
+      minY: 0.28,
+      maxY: 0.58,
+    },
+    neckband: { y: 0.16, z: 0.22 },
+  },
+  husky: {
+    torsoZ: 0.03,
+    pelvisY: -0.34,
+    spineAY: -0.18,
+    thoraxY: 0.0,
+    neckY: 0.19,
+    headBlendStart: 0.14,
+    headBlendEnd: 0.27,
+    craniumY: 0.39,
+    headZ: 0.08,
+    torsoHalfW: 0.232,
+    armpitY: -0.02,
+    armTopY: 0.15,
+    shX: 0.20,
+    shY: 0.08,
+    armZ: -0.01,
+    elbX: 0.40,
+    elbY: -0.03,
+    wristX: 0.55,
+    wristY: -0.10,
+    handX: 0.61,
+    handY: -0.11,
+    armTipX: 0.665,
+    armRadius: 0.13,
+    legX: 0.125,
+    hipY: -0.35,
+    kneeY: -0.45,
+    legZ: 0.04,
+    tailStartZ: -0.15,
+    tailMidZ: -0.26,
+    tailTipZ: -0.37,
+    tailBaseY: -0.27,
+    tailMidY: -0.18,
+    tailMaxY: -0.02,
+    ears: {
+      x: 0.13,
+      y: 0.51,
+      z: 0.07,
+      mode: 'upright',
+      minX: 0.045,
+      maxX: 0.22,
+      minY: 0.50,
+      maxY: 0.67,
+    },
+    neckband: { y: 0.08, z: 0.19 },
+  },
+};
+
+type AutoRigSubmeshRole =
+  | 'body'
+  | 'dorsal'
+  | 'headRigid'
+  | 'handClaw'
+  | 'footClaw'
+  | 'collarStrap'
+  | 'collarCharm';
+
+function classifyAutoRigSubmeshRole(animal: AnimalId, meshName: string, matName: string): AutoRigSubmeshRole {
+  const n = meshName || matName;
+  if (animal === 'croc') {
+    if (/^Croc2$/i.test(n)) return 'handClaw';
+    if (/^Croc3$/i.test(n)) return 'footClaw';
+    if (/^Croc4$/i.test(n)) return 'dorsal';
+    if (/^(Croc5|Croc8|Croc9|Croc10)$/i.test(n)) return 'headRigid';
+    if (/^Croc6$/i.test(n)) return 'collarStrap';
+    if (/^Croc7$/i.test(n)) return 'collarCharm';
+    return 'body';
+  }
+  if (animal === 'dino') {
+    if (/^Dino5$/i.test(n)) return 'handClaw';
+    if (/^Dino3$/i.test(n)) return 'footClaw';
+    if (/^Dino2$/i.test(n)) return 'dorsal';
+    if (/^(Dino0|Dino4)$/i.test(n)) return 'headRigid';
+    return 'body';
+  }
+  if (animal === 'otter') {
+    if (/^(Otter3|Otter4)$/i.test(n)) return 'headRigid';
+    return 'body';
+  }
+  if (animal === 'golden') {
+    if (/^(Golden6|Golden7)$/i.test(n)) return 'headRigid';
+    if (/^Golden3$/i.test(n)) return 'collarStrap';
+    if (/^(Golden4|Golden5)$/i.test(n)) return 'collarCharm';
+    return 'body';
+  }
+  if (animal === 'husky') {
+    if (/^(Husky7|Husky8)$/i.test(n)) return 'headRigid';
+    if (/^Husky3$/i.test(n)) return 'collarCharm';
+    if (/^(Husky4|Husky5|Husky6)$/i.test(n)) return 'collarStrap';
+    return 'body';
+  }
+  if (/eye|pupil|iris|nose|tooth|teeth/i.test(n)) return 'headRigid';
+  if (/collar|tag|medal|pendant/i.test(n)) return 'collarStrap';
+  return 'body';
+}
+
+// Canonical bone indices in our procedural 18-bone skeleton
+const BONE_PELVIS = 0;
+const BONE_SPINE_A = 1;
+const BONE_THORAX = 2;
+const BONE_CERVICAL_A = 3;
+const BONE_CRANIUM = 4;
+const BONE_HUMERUS_L = 5;
+const BONE_RADIUS_L = 6;
+const BONE_CARPUS_L = 7;
+const BONE_IK_ANCHOR_L = 8;
+const BONE_HUMERUS_R = 9;
+const BONE_RADIUS_R = 10;
+const BONE_CARPUS_R = 11;
+const BONE_IK_GRIP_R = 12;
+const BONE_FEMUR_L = 13;
+const BONE_TIBIA_L = 14;
+const BONE_FEMUR_R = 15;
+const BONE_TIBIA_R = 16;
+const BONE_TAIL_01 = 17;
+const BONE_TAIL_02 = 18;
+// Optional dynamic indices appended per species: rig_pinna_l_01, rig_pinna_r_01, rig_neckband_02
+
+interface BuiltProceduralSkeleton {
+  rigRoot: THREE.Group;
+  skeleton: THREE.Skeleton;
+  boneIndexByName: Map<string, number>;
+}
+
+function buildProceduralSkeletonInRawSpace(
+  spec: AutoRigAnatomySpec,
+  normScale: number,
+  normOffset: THREE.Vector3
+): BuiltProceduralSkeleton {
+  const rigRoot = new THREE.Group();
+  rigRoot.name = 'rig_root';
+
+  const invScale = normScale > 1e-6 ? 1 / normScale : 1;
+  const toRaw = (nx: number, ny: number, nz: number): THREE.Vector3 =>
+    new THREE.Vector3(
+      (nx - normOffset.x) * invScale,
+      (ny - normOffset.y) * invScale,
+      (nz - normOffset.z) * invScale
+    );
+
+  const bones: THREE.Bone[] = [];
+  const rawPositions: THREE.Vector3[] = [];
+  const boneIndexByName = new Map<string, number>();
+
+  const addBone = (
+    name: string,
+    parentIdx: number | null,
+    nx: number,
+    ny: number,
+    nz: number
+  ): number => {
+    const b = new THREE.Bone();
+    b.name = name;
+    const rawPos = toRaw(nx, ny, nz);
+    if (parentIdx === null) {
+      b.position.copy(rawPos);
+      rigRoot.add(b);
+    } else {
+      b.position.copy(rawPos).sub(rawPositions[parentIdx]);
+      bones[parentIdx].add(b);
+    }
+    const idx = bones.length;
+    bones.push(b);
+    rawPositions.push(rawPos);
+    boneIndexByName.set(name, idx);
+    return idx;
+  };
+
+  // Exact canonical bone order matching constants above (0..18)
+  addBone('rig_pelvis', null, 0, spec.pelvisY, spec.torsoZ);
+  addBone('rig_spine_a', BONE_PELVIS, 0, spec.spineAY, spec.torsoZ);
+  addBone('rig_thorax', BONE_SPINE_A, 0, spec.thoraxY, spec.torsoZ);
+  addBone('rig_cervical_a', BONE_THORAX, 0, spec.neckY, spec.headZ);
+  addBone('rig_cranium', BONE_CERVICAL_A, 0, spec.craniumY, spec.headZ);
+
+  // Left arm (+X)
+  addBone('rig_humerus_l', BONE_THORAX, spec.shX, spec.shY, spec.armZ);
+  addBone('rig_radius_l', BONE_HUMERUS_L, spec.elbX, spec.elbY, spec.armZ);
+  addBone('rig_carpus_l', BONE_RADIUS_L, spec.wristX, spec.wristY, spec.armZ);
+  addBone('ik_anchor_l', BONE_CARPUS_L, spec.handX, spec.handY, spec.armZ);
+
+  // Right arm (-X)
+  addBone('rig_humerus_r', BONE_THORAX, -spec.shX, spec.shY, spec.armZ);
+  addBone('rig_radius_r', BONE_HUMERUS_R, -spec.elbX, spec.elbY, spec.armZ);
+  addBone('rig_carpus_r', BONE_RADIUS_R, -spec.wristX, spec.wristY, spec.armZ);
+  addBone('ik_grip_r', BONE_CARPUS_R, -spec.handX, spec.handY, spec.armZ);
+
+  // Legs
+  addBone('rig_femur_l', BONE_PELVIS, spec.legX, spec.hipY, spec.legZ);
+  addBone('rig_tibia_l_01', BONE_FEMUR_L, spec.legX, spec.kneeY, spec.legZ);
+  addBone('rig_femur_r', BONE_PELVIS, -spec.legX, spec.hipY, spec.legZ);
+  addBone('rig_tibia_r_01', BONE_FEMUR_R, -spec.legX, spec.kneeY, spec.legZ);
+
+  // Tail
+  addBone('rig_tail_01', BONE_PELVIS, 0, spec.tailBaseY, spec.tailStartZ);
+  addBone('rig_tail_02', BONE_TAIL_01, 0, spec.tailMidY, spec.tailMidZ);
+
+  // Optional ears & neckband medallion
+  if (spec.ears) {
+    addBone('rig_pinna_l_01', BONE_CRANIUM, spec.ears.x, spec.ears.y, spec.ears.z);
+    addBone('rig_pinna_r_01', BONE_CRANIUM, -spec.ears.x, spec.ears.y, spec.ears.z);
+  }
+  if (spec.neckband) {
+    addBone('rig_neckband_02', BONE_THORAX, 0, spec.neckband.y, spec.neckband.z);
+  }
+
+  rigRoot.updateMatrixWorld(true);
+  const skeleton = new THREE.Skeleton(bones);
+  skeleton.calculateInverses();
+
+  return { rigRoot, skeleton, boneIndexByName };
+}
+
+function writeTop4Weights(
+  accum: Float32Array,
+  boneCount: number,
+  v: number,
+  outIdx: Uint8Array,
+  outWt: Float32Array
+): void {
+  let i0 = 0, i1 = 0, i2 = 0, i3 = 0;
+  let w0 = 0, w1 = 0, w2 = 0, w3 = 0;
+  for (let b = 0; b < boneCount; b++) {
+    const w = accum[b];
+    if (w <= 1e-5) continue;
+    if (w > w0) {
+      w3 = w2; i3 = i2;
+      w2 = w1; i2 = i1;
+      w1 = w0; i1 = i0;
+      w0 = w; i0 = b;
+    } else if (w > w1) {
+      w3 = w2; i3 = i2;
+      w2 = w1; i2 = i1;
+      w1 = w; i1 = b;
+    } else if (w > w2) {
+      w3 = w2; i3 = i2;
+      w2 = w; i2 = b;
+    } else if (w > w3) {
+      w3 = w; i3 = b;
+    }
+  }
+  const sum = w0 + w1 + w2 + w3;
+  const off = v * 4;
+  if (sum > 1e-6) {
+    const inv = 1 / sum;
+    outIdx[off] = i0;
+    outIdx[off + 1] = i1;
+    outIdx[off + 2] = i2;
+    outIdx[off + 3] = i3;
+    outWt[off] = w0 * inv;
+    outWt[off + 1] = w1 * inv;
+    outWt[off + 2] = w2 * inv;
+    outWt[off + 3] = w3 * inv;
+  } else {
+    outIdx[off] = BONE_PELVIS;
+    outIdx[off + 1] = 0;
+    outIdx[off + 2] = 0;
+    outIdx[off + 3] = 0;
+    outWt[off] = 1;
+    outWt[off + 1] = 0;
+    outWt[off + 2] = 0;
+    outWt[off + 3] = 0;
+  }
+}
+
+function computeAnatomicalSkinAttributes(
+  geometry: THREE.BufferGeometry,
+  role: AutoRigSubmeshRole,
+  spec: AutoRigAnatomySpec,
+  boneIndexByName: Map<string, number>,
+  boneCount: number,
+  normScale: number,
+  normOffset: THREE.Vector3
+): void {
+  const posAttr = geometry.attributes.position;
+  if (!posAttr) return;
+  const count = posAttr.count;
+  const skinIndices = new Uint8Array(count * 4);
+  const skinWeights = new Float32Array(count * 4);
+  const accum = new Float32Array(boneCount);
+
+  const pinnaLIdx = boneIndexByName.get('rig_pinna_l_01') ?? -1;
+  const pinnaRIdx = boneIndexByName.get('rig_pinna_r_01') ?? -1;
+  const neckbandIdx = boneIndexByName.get('rig_neckband_02') ?? BONE_THORAX;
+
+  // Precompute left-arm ray vector (+X side; right mirrors X) out to true fingertip extent
+  const armDx = spec.armTipX - spec.shX;
+  const armDy = spec.handY - spec.shY;
+  const armLenSq = Math.max(1e-6, armDx * armDx + armDy * armDy);
+
+  for (let v = 0; v < count; v++) {
+    const x = posAttr.getX(v) * normScale + normOffset.x;
+    const y = posAttr.getY(v) * normScale + normOffset.y;
+    const z = posAttr.getZ(v) * normScale + normOffset.z;
+    const off = v * 4;
+
+    if (role === 'headRigid') {
+      skinIndices[off] = BONE_CRANIUM;
+      skinWeights[off] = 1;
+      continue;
+    }
+    if (role === 'handClaw') {
+      skinIndices[off] = x >= 0 ? BONE_CARPUS_L : BONE_CARPUS_R;
+      skinWeights[off] = 1;
+      continue;
+    }
+    if (role === 'footClaw') {
+      skinIndices[off] = x >= 0 ? BONE_TIBIA_L : BONE_TIBIA_R;
+      skinWeights[off] = 1;
+      continue;
+    }
+    if (role === 'collarCharm') {
+      skinIndices[off] = neckbandIdx;
+      skinWeights[off] = 1;
+      continue;
+    }
+    if (role === 'collarStrap') {
+      const headT = smoothstep01(spec.neckY - 0.04, spec.neckY + 0.08, y) * 0.38;
+      skinIndices[off] = BONE_THORAX;
+      skinIndices[off + 1] = BONE_CERVICAL_A;
+      skinWeights[off] = 1 - headT;
+      skinWeights[off + 1] = headT;
+      continue;
+    }
+
+    accum.fill(0);
+    const absX = Math.abs(x);
+
+    // 1. Tail weight (rear Z mask below tailMaxY — isolates tail cleanly from legs & arms)
+    let tailW = 0;
+    const tailSpanZ = Math.max(0.08, spec.tailStartZ - spec.tailTipZ);
+    const tailZMask = smoothstep01(spec.tailStartZ + 0.03, spec.tailStartZ - 0.07, z);
+    const tailYMask = smoothstep01(spec.tailMaxY + 0.05, spec.tailMaxY - 0.05, y);
+    const tailXMask = 1 - smoothstep01(0.14, 0.23, absX);
+    tailW = tailZMask * tailYMask * tailXMask;
+
+    // 2. Arm weight (ONLY on 'body' — dorsal spikes/scales skip arms & legs completely)
+    // Strict torso-keepout below armpitY prevents ribcage/belly flaps in celebrate, while
+    // unclamped distal projection (tProj >= 0) guarantees 100% arm weight all the way to fingertips!
+    let armW = 0;
+    if (role === 'body' && absX > spec.shX - 0.035 && y > spec.hipY + 0.06 && y < spec.armTopY + 0.05) {
+      const relX = absX - spec.shX;
+      const relY = y - spec.shY;
+      const relZ = z - spec.armZ;
+      const t = (relX * armDx + relY * armDy) / armLenSq;
+      // Unclamped distal projection prevents dPerp from growing past handX and pinning fingertips to thorax
+      const tProj = Math.max(0, t);
+      const qx = relX - tProj * armDx;
+      const qy = relY - tProj * armDy;
+      const dPerp = Math.hypot(qx, qy, relZ);
+
+      // Vertical ceiling keeps head/cheeks out of arm weights
+      const headCeiling = 1 - smoothstep01(spec.armTopY - 0.01, spec.armTopY + 0.045, y);
+
+      if (absX > spec.torsoHalfW + 0.045) {
+        // Clearly outside torso wall & air gap: 100% arm weight all the way to the outermost fingertips
+        const distalRadial = 1 - smoothstep01(spec.armRadius * 1.45, spec.armRadius * 2.15, dPerp);
+        armW = Math.max(distalRadial, smoothstep01(spec.torsoHalfW + 0.045, spec.torsoHalfW + 0.085, absX)) * headCeiling * (1 - tailW);
+      } else if (y >= spec.armpitY - 0.02) {
+        // Shoulder/deltoid transition zone at or above the armpit crease
+        const shoulderGate = smoothstep01(spec.shX - 0.03, spec.shX + 0.09, absX);
+        const pitGate = smoothstep01(spec.armpitY - 0.025, spec.armpitY + 0.03, y);
+        const radialGate = 1 - smoothstep01(spec.armRadius * 0.85, spec.armRadius * 1.32, dPerp);
+        armW = shoulderGate * pitGate * radialGate * headCeiling * (1 - tailW);
+      } else {
+        // Below armpit crease and inside torsoHalfW + 0.045: strictly torso ribcage (0.000 arm bleed)
+        armW = smoothstep01(spec.torsoHalfW + 0.015, spec.torsoHalfW + 0.048, absX) * headCeiling * (1 - tailW);
+      }
+
+      if (armW > 1e-4) {
+        const isLeft = x >= 0;
+        const bHum = isLeft ? BONE_HUMERUS_L : BONE_HUMERUS_R;
+        const bRad = isLeft ? BONE_RADIUS_L : BONE_RADIUS_R;
+        const bCarp = isLeft ? BONE_CARPUS_L : BONE_CARPUS_R;
+
+        // Smooth wide elbow & wrist blend along true shoulder -> fingertip span
+        const tNorm = THREE.MathUtils.clamp(t, 0, 1);
+        const wElbow = smoothstep01(0.32, 0.68, tNorm);
+        const wWrist = smoothstep01(0.68, 0.86, tNorm);
+        const humShare = 1 - wElbow;
+        const radShare = wElbow * (1 - wWrist);
+        const carpShare = wElbow * wWrist;
+
+        accum[bHum] += armW * humShare;
+        accum[bRad] += armW * radShare;
+        accum[bCarp] += armW * carpShare;
+      }
+    }
+
+    // 3. Leg weight (ONLY on 'body', forward of tail and below hipY)
+    let legW = 0;
+    if (role === 'body' && y < spec.hipY + 0.09) {
+      legW = smoothstep01(spec.hipY + 0.075, spec.hipY - 0.055, y) * (1 - tailW) * (1 - armW);
+      if (legW > 1e-4) {
+        // Crotch-safe smooth L/R split across x = 0 (0.5/0.5 at seam prevents tearing)
+        const leftFrac = smoothstep01(-0.042, 0.042, x);
+        const rightFrac = 1 - leftFrac;
+        const kneeBlend = smoothstep01(spec.kneeY + 0.045, spec.kneeY - 0.045, y);
+
+        accum[BONE_FEMUR_L] += legW * leftFrac * (1 - kneeBlend);
+        accum[BONE_TIBIA_L] += legW * leftFrac * kneeBlend;
+        accum[BONE_FEMUR_R] += legW * rightFrac * (1 - kneeBlend);
+        accum[BONE_TIBIA_R] += legW * rightFrac * kneeBlend;
+      }
+    }
+
+    // 4. Tail bone distribution
+    if (tailW > 1e-4) {
+      const tailEff = tailW * (1 - armW);
+      const uTail = THREE.MathUtils.clamp((spec.tailStartZ - z) / tailSpanZ, 0, 1);
+      const t1 = smoothstep01(0.0, 0.38, uTail);
+      const t2 = smoothstep01(0.38, 0.85, uTail);
+      accum[BONE_PELVIS] += tailEff * (1 - t1);
+      accum[BONE_TAIL_01] += tailEff * t1 * (1 - t2);
+      accum[BONE_TAIL_02] += tailEff * t1 * t2;
+    }
+
+    // 5. Trunk / Spine / Neck / Head / Ears on remaining weight
+    const coreW = Math.max(0, 1 - armW - legW - tailW * (1 - armW));
+    if (coreW > 1e-4) {
+      // Smooth vertical spline: pelvis -> spine_a -> thorax -> cervical_a -> cranium
+      const toSpine = smoothstep01(spec.pelvisY - 0.02, spec.spineAY + 0.03, y);
+      const toThorax = smoothstep01(spec.spineAY - 0.01, spec.thoraxY + 0.03, y);
+      const toNeck = smoothstep01(spec.headBlendStart, spec.neckY + 0.03, y);
+      const toCranium = smoothstep01(spec.neckY - 0.01, spec.headBlendEnd, y);
+
+      const wPelvis = 1 - toSpine;
+      const wSpine = toSpine * (1 - toThorax);
+      const wThorax = toThorax * (1 - toNeck);
+      const wNeck = toNeck * (1 - toCranium);
+      const wCranium = toNeck * toCranium;
+
+      accum[BONE_PELVIS] += coreW * wPelvis;
+      accum[BONE_SPINE_A] += coreW * wSpine;
+      accum[BONE_THORAX] += coreW * wThorax;
+      accum[BONE_CERVICAL_A] += coreW * wNeck;
+
+      // Optional ear weighting carved smoothly out of wCranium
+      let earFrac = 0;
+      if (role === 'body' && spec.ears && pinnaLIdx >= 0 && pinnaRIdx >= 0 && wCranium > 0.2) {
+        const e = spec.ears;
+        if (e.mode === 'floppy') {
+          earFrac =
+            smoothstep01(e.minX, e.minX + 0.04, absX) *
+            smoothstep01(e.minY, e.minY + 0.05, y) *
+            smoothstep01(e.maxY + 0.02, e.maxY - 0.04, y);
+        } else if (e.mode === 'upright') {
+          earFrac =
+            smoothstep01(e.minY, e.minY + 0.05, y) *
+            smoothstep01(e.minX, e.minX + 0.035, absX);
+        } else {
+          earFrac =
+            smoothstep01(e.minY, e.minY + 0.04, y) *
+            smoothstep01(e.minX, e.minX + 0.035, absX);
+        }
+      }
+      if (earFrac > 1e-4 && pinnaLIdx >= 0 && pinnaRIdx >= 0) {
+        const bEar = x >= 0 ? pinnaLIdx : pinnaRIdx;
+        accum[BONE_CRANIUM] += coreW * wCranium * (1 - earFrac);
+        accum[bEar] += coreW * wCranium * earFrac;
+      } else {
+        accum[BONE_CRANIUM] += coreW * wCranium;
+      }
+    }
+
+    writeTop4Weights(accum, boneCount, v, skinIndices, skinWeights);
+  }
+
+  geometry.setAttribute('skinIndex', new THREE.Uint8BufferAttribute(skinIndices, 4));
+  geometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeights, 4));
+}
+
+// =============================================================================
+// SHARED PROCEDURAL MICRO-NORMAL MAPS & IN-MEMORY SPECIES COLOR GRADING
+// =============================================================================
+function createProceduralMicroNormalTexture(kind: 'plushFur' | 'reptileFelt'): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const size = 256;
+  const heightField = new Float32Array(size * size);
+
+  // Deterministic PRNG (Mulberry32) so normals are 100% consistent across runs
+  let seed = kind === 'plushFur' ? 0x51a9c3d7 : 0x7b3e19a1;
+  const rand = (): number => {
+    seed = (seed + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  if (kind === 'plushFur') {
+    // Silky fine velvety wool microfiber matching Corgi's gentle normal relief
+    for (let i = 0; i < heightField.length; i++) {
+      heightField[i] = (rand() - 0.5) * 0.1;
+    }
+    const strandCount = 1600;
+    for (let s = 0; s < strandCount; s++) {
+      const cx = rand() * size;
+      const cy = rand() * size;
+      const len = 3 + rand() * 5;
+      const rad = 0.9 + rand() * 0.9;
+      const angle = Math.PI * 0.5 + (rand() - 0.5) * 0.65;
+      const dx = Math.cos(angle);
+      const dy = Math.sin(angle);
+      const amp = 0.1 + rand() * 0.14;
+      const steps = Math.ceil(len);
+      for (let k = 0; k <= steps; k++) {
+        const frac = k / steps;
+        const taper = Math.sin(frac * Math.PI);
+        const px = cx + dx * k;
+        const py = cy + dy * k;
+        const rCeil = Math.ceil(rad);
+        for (let oy = -rCeil; oy <= rCeil; oy++) {
+          for (let ox = -rCeil; ox <= rCeil; ox++) {
+            const dist = Math.hypot(ox, oy);
+            if (dist >= rad) continue;
+            const w = (1 - dist / rad) * taper * amp;
+            const ix = (((Math.round(px) + ox) % size) + size) % size;
+            const iy = (((Math.round(py) + oy) % size) + size) % size;
+            heightField[iy * size + ix] += w;
+          }
+        }
+      }
+    }
+  } else {
+    // Ultra-soft fine plush-reptile felt fabric (delicate plush nap, never bumpy/pebbly)
+    for (let i = 0; i < heightField.length; i++) {
+      heightField[i] = (rand() - 0.5) * 0.08;
+    }
+    const cellCount = 24;
+    const ptsX = new Float32Array(cellCount * cellCount);
+    const ptsY = new Float32Array(cellCount * cellCount);
+    for (let gy = 0; gy < cellCount; gy++) {
+      for (let gx = 0; gx < cellCount; gx++) {
+        ptsX[gy * cellCount + gx] = gx + 0.2 + rand() * 0.6;
+        ptsY[gy * cellCount + gx] = gy + 0.2 + rand() * 0.6;
+      }
+    }
+    for (let y = 0; y < size; y++) {
+      const fy = (y / size) * cellCount;
+      const gy0 = Math.floor(fy);
+      for (let x = 0; x < size; x++) {
+        const fx = (x / size) * cellCount;
+        const gx0 = Math.floor(fx);
+        let d1 = 99;
+        for (let oy = -1; oy <= 1; oy++) {
+          for (let ox = -1; ox <= 1; ox++) {
+            const cgx = ((gx0 + ox) % cellCount + cellCount) % cellCount;
+            const cgy = ((gy0 + oy) % cellCount + cellCount) % cellCount;
+            const px = gx0 + ox + (ptsX[cgy * cellCount + cgx] - cgx);
+            const py = gy0 + oy + (ptsY[cgy * cellCount + cgx] - cgy);
+            const d = Math.hypot(fx - px, fy - py);
+            if (d < d1) d1 = d;
+          }
+        }
+        const dome = Math.max(0, 1 - d1 * 1.4);
+        heightField[y * size + x] += dome * dome * 0.26;
+      }
+    }
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  const imgData = ctx.createImageData(size, size);
+  const d = imgData.data;
+  const strength = kind === 'plushFur' ? 0.55 : 0.40;
+
+  const sampleH = (x: number, y: number): number =>
+    heightField[(((y % size) + size) % size) * size + (((x % size) + size) % size)];
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const tl = sampleH(x - 1, y - 1);
+      const t = sampleH(x, y - 1);
+      const tr = sampleH(x + 1, y - 1);
+      const l = sampleH(x - 1, y);
+      const r = sampleH(x + 1, y);
+      const bl = sampleH(x - 1, y + 1);
+      const b = sampleH(x, y + 1);
+      const br = sampleH(x + 1, y + 1);
+
+      const dX = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
+      const dY = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
+      const invLen = 1 / Math.hypot(dX, dY, 1);
+      const nx = -dX * invLen;
+      const ny = -dY * invLen;
+      const nz = invLen;
+
+      const idx = (y * size + x) * 4;
+      d[idx] = Math.round((nx * 0.5 + 0.5) * 255);
+      d[idx + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+      d[idx + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+      d[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.flipY = false;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  const rep = kind === 'plushFur' ? 14 : 11;
+  tex.repeat.set(rep, rep);
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  tex.userData = { sharedCustomGlb: true, sharedProceduralNormal: true };
+  return tex;
+}
+
+/**
+ * In-memory load-time sRGB albedo color grading so all 5 non-Corgi species match Corgi's warm
+ * mid-tone Pixar plush exposure & rich hue separation (without editing any binary .glb on disk).
+ */
+function gradeEmbeddedAlbedoTexture(
+  animal: AnimalId,
+  meshName: string,
+  origTex: THREE.Texture | null | undefined
+): THREE.Texture | null {
+  if (!origTex || typeof document === 'undefined') return origTex ?? null;
+  if (animal === 'corgi') return origTex;
+
+  const isTarget =
+    (animal === 'croc' && /^(Croc1|Croc4)$/i.test(meshName)) ||
+    (animal === 'dino' && /^(Dino0|Dino1|Dino2)$/i.test(meshName)) ||
+    (animal === 'otter' && /^Otter1$/i.test(meshName)) ||
+    (animal === 'golden' && /^Golden1$/i.test(meshName)) ||
+    (animal === 'husky' && /^Husky1$/i.test(meshName));
+  if (!isTarget) return origTex;
+
+  const img = origTex.image as { width?: number; height?: number } | null | undefined;
+  const w = img?.width ?? 0;
+  const h = img?.height ?? 0;
+  if (!img || w <= 0 || h <= 0) return origTex;
+
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return origTex;
+    ctx.drawImage(img as CanvasImageSource, 0, 0, w, h);
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const d = imgData.data;
+
+    for (let i = 0; i < d.length; i += 4) {
+      const a = d[i + 3];
+      if (a === 0) continue;
+      let r = d[i] / 255;
+      let g = d[i + 1] / 255;
+      let b = d[i + 2] / 255;
+      if (r < 0.02 && g < 0.02 && b < 0.02) continue; // UV black padding
+
+      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+
+      if (animal === 'croc') {
+        if (/^Croc4$/i.test(meshName)) {
+          // Deep rich forest-emerald dorsal scales contrasting against croc body
+          r = r * 0.44;
+          g = g * 0.62;
+          b = b * 0.34;
+        } else {
+          // Pure (g - r) cleanly separates Croc green skin (g-r ~ 0.28) from pale cream-gold belly (g-r ~ 0.07)
+          const greenness = smoothstep01(0.11, 0.22, g - r);
+          const skinR = r * 0.46;
+          const skinG = g * 0.65;
+          const skinB = b * 0.40;
+          const bellyR = Math.min(1, r * 0.96);
+          const bellyG = g * 0.89;
+          const bellyB = b * 0.64;
+          r = bellyR + (skinR - bellyR) * greenness;
+          g = bellyG + (skinG - bellyG) * greenness;
+          b = bellyB + (skinB - bellyB) * greenness;
+        }
+      } else if (animal === 'dino') {
+        if (/^Dino2$/i.test(meshName)) {
+          // Warm popping amber-terracotta plush dino spikes
+          r = Math.min(1, r * 0.98 + 0.04);
+          g = g * 0.60;
+          b = b * 0.30;
+        } else if (/^Dino0$/i.test(meshName)) {
+          // Match green eyelid pixels to Dino's teal-jade head; keep white sclera crisp & non-blooming
+          const isGreenLid = smoothstep01(0.11, 0.22, g - r);
+          const lidR = r * 0.34;
+          const lidG = g * 0.66;
+          const lidB = Math.min(1, b * 0.90 + 0.04);
+          const scleraR = r * 0.93;
+          const scleraG = g * 0.94;
+          const scleraB = b * 0.92;
+          r = scleraR + (lidR - scleraR) * isGreenLid;
+          g = scleraG + (lidG - scleraG) * isGreenLid;
+          b = scleraB + (lidB - scleraB) * isGreenLid;
+        } else {
+          // Vibrant plush teal-jade T-Rex with crisp warm butter-cream belly (g-r < 0.11)
+          const greenness = smoothstep01(0.11, 0.22, g - r);
+          const skinR = r * 0.34;
+          const skinG = g * 0.66;
+          const skinB = Math.min(1, b * 0.90 + 0.04);
+          const bellyR = Math.min(1, r * 0.98);
+          const bellyG = g * 0.90;
+          const bellyB = b * 0.62;
+          r = bellyR + (skinR - bellyR) * greenness;
+          g = bellyG + (skinG - bellyG) * greenness;
+          b = bellyB + (skinB - bellyB) * greenness;
+        }
+      } else if (animal === 'otter') {
+        // Transform cold icy blue-white & muddy gray-taupe into warm chestnut-cocoa & creamy tan
+        const lightness = smoothstep01(0.42, 0.78, lum);
+        const darkR = Math.min(1, r * 1.54 + 0.05);
+        const darkG = Math.min(1, g * 1.12 + 0.02);
+        const darkB = b * 0.72;
+        const creamR = Math.min(1, r * 1.02);
+        const creamG = g * 0.89;
+        const creamB = b * 0.69;
+        r = darkR + (creamR - darkR) * lightness;
+        g = darkG + (creamG - darkG) * lightness;
+        b = darkB + (creamB - darkB) * lightness;
+      } else if (animal === 'golden') {
+        // Compress bleached butter highlights into warm Pixar honey-golden retriever plush
+        r = Math.pow(r, 1.24) * 0.95;
+        g = Math.pow(g, 1.38) * 0.85;
+        b = Math.pow(b, 1.58) * 0.70;
+      } else if (animal === 'husky') {
+        // Crisp Arctic charcoal-slate back vs warm plush snow-white cheeks/belly; preserve pink accents
+        const isPink = r > g * 1.06 && r > b * 1.06;
+        if (!isPink) {
+          const isWhite = smoothstep01(0.50, 0.74, lum);
+          const darkR = r * 0.68;
+          const darkG = g * 0.72;
+          const darkB = b * 0.79;
+          const snowR = r * 0.93;
+          const snowG = g * 0.93;
+          const snowB = b * 0.92;
+          r = darkR + (snowR - darkR) * isWhite;
+          g = darkG + (snowG - darkG) * isWhite;
+          b = darkB + (snowB - darkB) * isWhite;
+        }
+      }
+
+      d[i] = Math.min(255, Math.max(0, Math.round(r * 255)));
+      d[i + 1] = Math.min(255, Math.max(0, Math.round(g * 255)));
+      d[i + 2] = Math.min(255, Math.max(0, Math.round(b * 255)));
+    }
+
+    ctx.putImageData(imgData, 0, 0);
+    const graded = new THREE.CanvasTexture(canvas);
+    graded.flipY = origTex.flipY;
+    graded.wrapS = origTex.wrapS;
+    graded.wrapT = origTex.wrapT;
+    graded.colorSpace = THREE.SRGBColorSpace;
+    graded.anisotropy = 4;
+    graded.needsUpdate = true;
+    graded.userData = { sharedCustomGlb: true };
+    origTex.dispose();
+    return graded;
+  } catch {
+    return origTex;
+  }
+}
+
+/**
+ * Generates per-vertex `aFurMask` (`vec2`: x=presence 0..1, y=length 0..1) on auto-rigged furry
+ * species (`golden`, `husky`, `otter`) so Fur Shells stay crisp around eyes/nose/soles and lush
+ * everywhere else.
+ */
+function buildProceduralFurMaskAttribute(
+  geometry: THREE.BufferGeometry,
+  normScale: number,
+  normOffset: THREE.Vector3,
+  eyeBox: THREE.Box3 | null,
+  noseBox: THREE.Box3 | null
+): void {
+  const posAttr = geometry.attributes.position;
+  if (!posAttr) return;
+  const count = posAttr.count;
+  const mask = new Float32Array(count * 2);
+
+  const eyePad = eyeBox && !eyeBox.isEmpty() ? eyeBox.clone().expandByScalar(0.028) : null;
+  const eyeOuter = eyeBox && !eyeBox.isEmpty() ? eyeBox.clone().expandByScalar(0.065) : null;
+  const nosePad = noseBox && !noseBox.isEmpty() ? noseBox.clone().expandByScalar(0.022) : null;
+  const pt = new THREE.Vector3();
+
+  for (let v = 0; v < count; v++) {
+    const nx = posAttr.getX(v) * normScale + normOffset.x;
+    const ny = posAttr.getY(v) * normScale + normOffset.y;
+    const nz = posAttr.getZ(v) * normScale + normOffset.z;
+    pt.set(nx, ny, nz);
+
+    // Keep soles clean against floor
+    let presence = smoothstep01(-0.505, -0.465, ny);
+    // Slightly shorter plush nap on front snout/face for clean expression readability
+    let length = 0.94 - smoothstep01(0.22, 0.36, nz) * smoothstep01(0.24, 0.42, ny) * 0.38;
+
+    if (eyePad && eyePad.containsPoint(pt)) {
+      presence = 0;
+      length = 0.1;
+    } else if (eyeOuter && eyeOuter.containsPoint(pt)) {
+      presence *= 0.35;
+      length = Math.min(length, 0.25);
+    }
+
+    if (nosePad && nosePad.containsPoint(pt)) {
+      presence = 0;
+      length = 0.1;
+    }
+
+    mask[v * 2] = presence;
+    mask[v * 2 + 1] = length;
+  }
+
+  geometry.setAttribute('aFurMask', new THREE.Float32BufferAttribute(mask, 2));
+}
 
 function tagSharedGlbTexture(
   tex: THREE.Texture | null | undefined,
@@ -342,38 +1419,86 @@ function sanitizeGlbGeometry(geometry: THREE.BufferGeometry): void {
 }
 
 /**
- * Loads optional .glb / .gltf animal models from /models/manifest.json or local user Files,
- * normalizes scale/alignment for AnimalRig bodyPivot, tags shared template geometries & textures
- * with `sharedCustomGlb = true`, and clones materials per instance so fighter skins never leak.
+ * Loads native .glb animal models from /models/manifest.json and optional user .glb overrides,
+ * auto-rigs static species into Corgi's canonical articulated skeleton with plush PBR & Fur Shells,
+ * tags shared template geometries & textures with `sharedCustomGlb = true`, and clones materials
+ * per instance so fighter skins never leak.
  */
 export class CustomModelLoader {
   private readonly loader = new GLTFLoader();
   private readonly textureLoader = new THREE.TextureLoader();
-  private readonly cache = new Map<AnimalId, CachedCustomModel>();
+  private readonly nativeCache = new Map<AnimalId, CachedCustomModel>();
+  private readonly overrideCache = new Map<AnimalId, CachedCustomModel>();
   private readonly sharedExtraTextures = new Map<string, THREE.Texture>();
+  private sharedPlushNormalTex: THREE.CanvasTexture | null = null;
+  private sharedReptileNormalTex: THREE.CanvasTexture | null = null;
 
-  public async initFromManifest(): Promise<void> {
-    if (typeof fetch === 'undefined') return;
+  private getSharedNormalTexture(kind: 'plushFur' | 'reptileFelt'): THREE.CanvasTexture | null {
+    if (kind === 'plushFur') {
+      if (!this.sharedPlushNormalTex) {
+        this.sharedPlushNormalTex = createProceduralMicroNormalTexture('plushFur');
+      }
+      return this.sharedPlushNormalTex;
+    }
+    if (!this.sharedReptileNormalTex) {
+      this.sharedReptileNormalTex = createProceduralMicroNormalTexture('reptileFelt');
+    }
+    return this.sharedReptileNormalTex;
+  }
+
+  public async initFromManifest(
+    onAnimalLoaded?: (animal: AnimalId) => void,
+    priorityAnimal?: AnimalId
+  ): Promise<AnimalId[]> {
+    if (typeof fetch === 'undefined') return [];
+    const loaded: AnimalId[] = [];
     try {
       const res = await fetch('/models/manifest.json', { cache: 'no-cache' });
-      if (!res.ok) return;
+      if (!res.ok) return loaded;
       const data = (await res.json()) as {
         models?: Partial<Record<AnimalId, string>>;
         extras?: Partial<Record<AnimalId, CustomModelExtrasConfig>>;
       };
-      if (!data || typeof data.models !== 'object' || !data.models) return;
+      if (!data || typeof data.models !== 'object' || !data.models) return loaded;
 
-      const jobs: Promise<void>[] = [];
-      for (const animal of ANIMAL_IDS) {
-        const url = data.models[animal];
-        if (typeof url === 'string' && url.trim().length > 0) {
-          jobs.push(this.loadFromUrl(animal, url.trim(), data.extras?.[animal]));
-        }
+      // Warm shared fur strands texture so furry auto-rigged species (golden/husky/otter)
+      // get Corgi-grade Fur Shells regardless of load order.
+      const strandsUrl = data.extras?.corgi?.furStrands ?? SHARED_FUR_STRANDS_URL;
+      const strandsPromise = this.loadSharedExtraTexture(strandsUrl, true);
+
+      const orderedAnimals: AnimalId[] = [];
+      if (priorityAnimal && ANIMAL_IDS.includes(priorityAnimal)) {
+        orderedAnimals.push(priorityAnimal);
       }
-      await Promise.all(jobs);
+      for (const animal of ANIMAL_IDS) {
+        if (!orderedAnimals.includes(animal)) orderedAnimals.push(animal);
+      }
+
+      const loadOne = async (animal: AnimalId): Promise<void> => {
+        const url = data.models?.[animal];
+        if (typeof url !== 'string' || url.trim().length === 0) return;
+        const ok = await this.loadFromUrl(animal, url.trim(), data.extras?.[animal], 'native', strandsPromise);
+        if (ok) {
+          loaded.push(animal);
+          try {
+            onAnimalLoaded?.(animal);
+          } catch {
+            // ignore listener failure
+          }
+        }
+      };
+
+      // Prioritize hero animal first so it reveals on turntable immediately without waiting for all 6
+      if (orderedAnimals.length > 0 && priorityAnimal && orderedAnimals[0] === priorityAnimal) {
+        await loadOne(orderedAnimals[0]);
+        await Promise.all(orderedAnimals.slice(1).map((a) => loadOne(a)));
+      } else {
+        await Promise.all(orderedAnimals.map((a) => loadOne(a)));
+      }
     } catch {
-      // Manifest absent or invalid: silently keep procedural plushies
+      // Manifest absent or invalid
     }
+    return loaded;
   }
 
   private async loadExtraGlbScene(url?: string): Promise<THREE.Object3D | null> {
@@ -414,11 +1539,13 @@ export class CustomModelLoader {
   public async loadFromUrl(
     animal: AnimalId,
     url: string,
-    extrasCfg?: CustomModelExtrasConfig
-  ): Promise<void> {
+    extrasCfg?: CustomModelExtrasConfig,
+    target: 'native' | 'override' = 'native',
+    sharedStrandsPromise?: Promise<THREE.Texture | null>
+  ): Promise<boolean> {
     try {
       const res = await fetch(url);
-      if (!res.ok) return;
+      if (!res.ok) return false;
       const buffer = await res.arrayBuffer();
       const gltf = await this.loader.parseAsync(buffer, this.baseDir(url));
 
@@ -441,11 +1568,19 @@ export class CustomModelLoader {
           this.loadSharedExtraTexture(extrasCfg.furStrands, true),
         ]);
         extraScenes = { eyesDazed, eyesSquint, xrayFrame, furMaskTex, furStrandsTex };
+      } else if (animal === 'golden' || animal === 'husky' || animal === 'otter') {
+        const furStrandsTex = sharedStrandsPromise
+          ? await sharedStrandsPromise
+          : await this.loadSharedExtraTexture(SHARED_FUR_STRANDS_URL, true);
+        if (furStrandsTex) {
+          extraScenes = { furStrandsTex };
+        }
       }
 
-      this.registerParsedGltf(animal, gltf.scene, gltf.animations ?? [], extraScenes);
+      this.registerParsedGltf(animal, gltf.scene, gltf.animations ?? [], extraScenes, target);
+      return true;
     } catch {
-      // Ignore invalid/unreadable manifest model URL
+      return false;
     }
   }
 
@@ -453,26 +1588,37 @@ export class CustomModelLoader {
     try {
       const buffer = await file.arrayBuffer();
       const gltf = await this.loader.parseAsync(buffer, '');
-      this.registerParsedGltf(animal, gltf.scene, gltf.animations ?? []);
+      this.registerParsedGltf(animal, gltf.scene, gltf.animations ?? [], undefined, 'override');
       return true;
     } catch {
       return false;
     }
   }
 
+  /**
+   * Removes ONLY the user-uploaded override for `animal`, preserving the built-in native `.glb`.
+   */
   public clearCustomModel(animal: AnimalId): void {
-    const existing = this.cache.get(animal);
+    const existing = this.overrideCache.get(animal);
     if (!existing) return;
     this.disposeTemplate(existing.template);
-    this.cache.delete(animal);
+    this.overrideCache.delete(animal);
+  }
+
+  public hasModel(animal: AnimalId): boolean {
+    return this.overrideCache.has(animal) || this.nativeCache.has(animal);
   }
 
   public hasCustomModel(animal: AnimalId): boolean {
-    return this.cache.has(animal);
+    return this.hasModel(animal);
+  }
+
+  public hasUserOverride(animal: AnimalId): boolean {
+    return this.overrideCache.has(animal);
   }
 
   public instantiate(animal: AnimalId): CustomModelInstance | null {
-    const cached = this.cache.get(animal);
+    const cached = this.overrideCache.get(animal) ?? this.nativeCache.get(animal);
     if (!cached) return null;
 
     const group = SkeletonUtils.clone(cached.template);
@@ -484,12 +1630,14 @@ export class CustomModelLoader {
     const xrayMeshes: THREE.Mesh[] = [];
     const furShellMeshes: THREE.Mesh[] = [];
     const coatMeshes: THREE.Mesh[] = [];
+    const builtInEyewearMeshes: THREE.Object3D[] = [];
+    const builtInCollarMeshes: THREE.Object3D[] = [];
+    const eyeMeshes: THREE.Object3D[] = [];
     let primarySkeleton: THREE.Skeleton | null = null;
 
     // Clone materials per fighter instance so Skins & chillProgress frost tints never cross-contaminate,
     // while preserving shared geometry & embedded texture references (`userData.sharedCustomGlb = true`).
-    // Also share a single cloned Skeleton across SkinnedMeshes with identical bone arrays (SkeletonUtils.clone
-    // creates one Skeleton & GPU boneTexture per SkinnedMesh).
+    // Also share a single cloned Skeleton across SkinnedMeshes with identical bone arrays.
     group.traverse((obj) => {
       if (obj instanceof THREE.SkinnedMesh && obj.skeleton) {
         if (!primarySkeleton) {
@@ -518,6 +1666,15 @@ export class CustomModelLoader {
         if (obj.userData?.isCustomEyeSquint) {
           obj.visible = false;
           eyesSquint.push(obj);
+        }
+        if (obj.userData?.isCustomEyeMesh) {
+          eyeMeshes.push(obj);
+        }
+        if (obj.userData?.isBuiltInGlbEyewear) {
+          builtInEyewearMeshes.push(obj);
+        }
+        if (obj.userData?.isBuiltInGlbCollar) {
+          builtInCollarMeshes.push(obj);
         }
         if (isXray) {
           obj.visible = false;
@@ -550,7 +1707,20 @@ export class CustomModelLoader {
       }
     });
 
+    const eyeLocalBounds = cached.eyeLocalBounds
+      ? {
+          center: cached.eyeLocalBounds.center.clone(),
+          width: cached.eyeLocalBounds.width,
+          height: cached.eyeLocalBounds.height,
+          frontZ: cached.eyeLocalBounds.frontZ,
+        }
+      : undefined;
+
+    const flatBones = new Map<string, THREE.Bone>();
+    const boneRestQuats = new Map<string, THREE.Quaternion>();
+    const boneRestPositions = new Map<string, THREE.Vector3>();
     let extras: CustomRigExtras | null = null;
+
     if (cached.hasSkeleton && primarySkeleton) {
       group.updateMatrixWorld(true);
       const bones = new Map<string, CustomBoneBinding>();
@@ -559,12 +1729,17 @@ export class CustomModelLoader {
         if (!bone?.name) continue;
         const restWorldQuat = new THREE.Quaternion();
         bone.getWorldQuaternion(restWorldQuat);
+        const restLocalQuat = bone.quaternion.clone();
+        const restPos = bone.position.clone();
         bones.set(bone.name, {
           bone,
-          restLocalQuat: bone.quaternion.clone(),
+          restLocalQuat,
           restWorldQuat,
-          restPos: bone.position.clone(),
+          restPos,
         });
+        flatBones.set(bone.name, bone);
+        boneRestQuats.set(bone.name, restLocalQuat.clone());
+        boneRestPositions.set(bone.name, restPos.clone());
       }
       extras = {
         bones,
@@ -575,6 +1750,11 @@ export class CustomModelLoader {
         furShellMeshes,
         coatMeshes,
         hasSkeleton: true,
+        isAutoRigged: cached.isAutoRigged,
+        builtInEyewearMeshes,
+        builtInCollarMeshes,
+        eyeMeshes,
+        eyeLocalBounds,
       };
     }
 
@@ -588,18 +1768,44 @@ export class CustomModelLoader {
         mixer.clipAction(preferred).play();
       }
     }
-    return { group, mixer, fit: { ...cached.fit }, extras };
+
+    return {
+      group,
+      mixer,
+      fit: { ...cached.fit },
+      extras,
+      bones: flatBones,
+      boneRestQuats,
+      boneRestPositions,
+      isAutoRigged: cached.isAutoRigged,
+      builtInEyewearMeshes,
+      builtInCollarMeshes,
+      eyeMeshes,
+      eyeLocalBounds,
+    };
   }
 
   public dispose(): void {
-    for (const cached of this.cache.values()) {
+    for (const cached of this.nativeCache.values()) {
       this.disposeTemplate(cached.template);
     }
-    this.cache.clear();
+    this.nativeCache.clear();
+    for (const cached of this.overrideCache.values()) {
+      this.disposeTemplate(cached.template);
+    }
+    this.overrideCache.clear();
     for (const tex of this.sharedExtraTextures.values()) {
       tex.dispose();
     }
     this.sharedExtraTextures.clear();
+    if (this.sharedPlushNormalTex) {
+      this.sharedPlushNormalTex.dispose();
+      this.sharedPlushNormalTex = null;
+    }
+    if (this.sharedReptileNormalTex) {
+      this.sharedReptileNormalTex.dispose();
+      this.sharedReptileNormalTex = null;
+    }
   }
 
   public registerParsedGltf(
@@ -612,12 +1818,34 @@ export class CustomModelLoader {
       xrayFrame?: THREE.Object3D | null;
       furMaskTex?: THREE.Texture | null;
       furStrandsTex?: THREE.Texture | null;
-    }
+    },
+    target: 'native' | 'override' = 'native'
   ): void {
-    this.clearCustomModel(animal);
+    const targetMap = target === 'override' ? this.overrideCache : this.nativeCache;
+    const prev = targetMap.get(animal);
+    if (prev) {
+      this.disposeTemplate(prev.template);
+      targetMap.delete(animal);
+    }
 
-    // Clean FK reparenting for skinned rigs whose forearm/tibia/thorax sit as siblings
+    // Measure raw bounds up front so both normalization and procedural auto-rigging share exact metrics
     rawScene.updateMatrixWorld(true);
+    const initialRawBox = new THREE.Box3().setFromObject(rawScene);
+    const initialRawSize = initialRawBox.getSize(new THREE.Vector3());
+    let normScale = 1;
+    if (initialRawSize.y > 0.001) {
+      normScale = 1.18 / initialRawSize.y;
+      const maxHorizontal = Math.max(initialRawSize.x, initialRawSize.z);
+      if (maxHorizontal * normScale > 1.85) {
+        normScale = 1.85 / maxHorizontal;
+      }
+    }
+    const scaledMin = initialRawBox.min.clone().multiplyScalar(normScale);
+    const scaledMax = initialRawBox.max.clone().multiplyScalar(normScale);
+    const scaledCenter = scaledMin.clone().add(scaledMax).multiplyScalar(0.5);
+    const normOffset = new THREE.Vector3(-scaledCenter.x, -scaledMin.y - 0.52, -scaledCenter.z);
+
+    // Detect pre-existing skeleton (e.g. corgi.glb's 62-bone rig)
     const namedNodes = new Map<string, THREE.Object3D>();
     let primarySkinned: THREE.SkinnedMesh | null = null;
     let rigRoot: THREE.Object3D | null = null;
@@ -629,12 +1857,14 @@ export class CustomModelLoader {
       }
     });
 
-    const primarySkeleton = primarySkinned
+    let primarySkeleton: THREE.Skeleton | null = primarySkinned
       ? (primarySkinned as THREE.SkinnedMesh).skeleton
       : null;
-    const hasSkeleton = Boolean(primarySkeleton && primarySkeleton.bones.length > 0);
+    let hasSkeleton = Boolean(primarySkeleton && primarySkeleton.bones.length > 0);
+    let isAutoRigged = false;
 
     if (hasSkeleton) {
+      // Clean FK reparenting for skinned rigs whose forearm/tibia/thorax sit as siblings
       for (const [parentName, childName] of RIG_FK_REPARENTS) {
         const p = namedNodes.get(parentName);
         const c = namedNodes.get(childName);
@@ -643,6 +1873,74 @@ export class CustomModelLoader {
         }
       }
       rawScene.updateMatrixWorld(true);
+    } else if (AUTO_RIG_SPECS[animal]) {
+      // Smooth anatomical procedural auto-rigging for the 5 static native .glb models
+      const spec = AUTO_RIG_SPECS[animal]!;
+      const built = buildProceduralSkeletonInRawSpace(spec, normScale, normOffset);
+
+      const staticMeshes: THREE.Mesh[] = [];
+      rawScene.traverse((obj) => {
+        if (obj instanceof THREE.Mesh && !(obj instanceof THREE.SkinnedMesh) && obj.geometry) {
+          staticMeshes.push(obj);
+        }
+      });
+
+      const invRawSceneWorld = rawScene.matrixWorld.clone().invert();
+      const bakedMeshes: THREE.SkinnedMesh[] = [];
+
+      for (const mesh of staticMeshes) {
+        const clonedGeo = mesh.geometry.clone();
+        const meshToRaw = invRawSceneWorld.clone().multiply(mesh.matrixWorld);
+        // Bake any node transform directly into rawScene local space so all SkinnedMeshes sit cleanly at identity under rig_root
+        let isIdentity = true;
+        for (let k = 0; k < 16; k++) {
+          const expected = k % 5 === 0 ? 1 : 0;
+          if (Math.abs(meshToRaw.elements[k] - expected) > 1e-5) {
+            isIdentity = false;
+            break;
+          }
+        }
+        if (!isIdentity) {
+          clonedGeo.applyMatrix4(meshToRaw);
+        }
+
+        const origMat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+        const role = classifyAutoRigSubmeshRole(animal, mesh.name ?? '', origMat?.name ?? '');
+        computeAnatomicalSkinAttributes(
+          clonedGeo,
+          role,
+          spec,
+          built.boneIndexByName,
+          built.skeleton.bones.length,
+          normScale,
+          normOffset
+        );
+
+        const skinned = new THREE.SkinnedMesh(clonedGeo, mesh.material);
+        skinned.name = mesh.name;
+        skinned.userData = { ...(mesh.userData ?? {}), autoRigRole: role };
+        skinned.frustumCulled = false;
+        built.rigRoot.add(skinned);
+        skinned.bind(built.skeleton, new THREE.Matrix4());
+        bakedMeshes.push(skinned);
+
+        if (mesh.geometry.userData?.sharedCustomGlb !== true) {
+          mesh.geometry.dispose();
+        }
+      }
+
+      if (bakedMeshes.length > 0) {
+        rawScene.clear();
+        rawScene.add(built.rigRoot);
+        rawScene.updateMatrixWorld(true);
+        rigRoot = built.rigRoot;
+        primarySkinned = bakedMeshes[0];
+        primarySkeleton = built.skeleton;
+        hasSkeleton = true;
+        isAutoRigged = true;
+      } else {
+        built.skeleton.dispose();
+      }
     }
 
     // Rebind optional modular rigged parts (dazed eyes, squint eyes, X-ray endoskeleton) onto primarySkeleton
@@ -683,7 +1981,6 @@ export class CustomModelLoader {
         for (const sk of oldSkeletons) {
           sk.dispose();
         }
-        // Dispose any remaining non-attached helper meshes inside temporary partScene
         partScene.traverse((o) => {
           if (o instanceof THREE.Mesh) {
             o.geometry?.dispose();
@@ -698,8 +1995,16 @@ export class CustomModelLoader {
     }
 
     const eyeMeshes: THREE.Mesh[] = [];
+    const noseMeshes: THREE.Mesh[] = [];
     const coatSkinnedMeshes: THREE.SkinnedMesh[] = [];
     const hasAltEyes = Boolean(extraScenes?.eyesDazed || extraScenes?.eyesSquint);
+    const isReptileSpecies = animal === 'croc' || animal === 'dino';
+    const isFurryAutoRigSpecies = animal === 'golden' || animal === 'husky' || animal === 'otter';
+    const microNormalKind: 'plushFur' | 'reptileFelt' = isReptileSpecies ? 'reptileFelt' : 'plushFur';
+    const speciesMicroNormal =
+      animal !== 'corgi' && target === 'native'
+        ? this.getSharedNormalTexture(microNormalKind)
+        : null;
 
     rawScene.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
@@ -713,16 +2018,24 @@ export class CustomModelLoader {
 
       const meshName = obj.name ?? '';
       const isBuiltInCollarMesh =
-        /^(Corgi3|Corgi4|Corgi5|Croc7|Golden3|Golden4|Golden5|Husky3|Husky4|Husky5|Husky6)$/i.test(
+        /^(Corgi3|Corgi4|Corgi5|Croc6|Croc7|Golden3|Golden4|Golden5|Husky3|Husky4|Husky5|Husky6)$/i.test(
           meshName
         ) || /collar|tag|medal|pendant/i.test(meshName);
       if (isBuiltInCollarMesh) {
         obj.userData = { ...(obj.userData ?? {}), isBuiltInGlbCollar: true };
       }
 
+      // Croc's built-in sunglasses (Croc8 rim/lenses, Croc9 oval shades, Croc10 bridge)
+      const isBuiltInEyewearMesh =
+        animal === 'croc' && /^(Croc8|Croc9|Croc10)$/i.test(meshName);
+      if (isBuiltInEyewearMesh) {
+        obj.userData = { ...(obj.userData ?? {}), isBuiltInGlbEyewear: true };
+      }
+
       const origList = Array.isArray(obj.material) ? obj.material : [obj.material];
       const upgradedList: THREE.Material[] = [];
       let meshHasEyeMat = false;
+      let meshHasNoseMat = false;
       let meshIsCoat = false;
 
       for (const orig of origList) {
@@ -732,7 +2045,13 @@ export class CustomModelLoader {
         const origRough = typeof std.roughness === 'number' ? std.roughness : 0.76;
         const origMetal = typeof std.metalness === 'number' ? std.metalness : 0.02;
 
-        tagSharedGlbTexture(std.map, true, 4);
+        // Apply load-time in-memory color grading on native non-Corgi species textures
+        let resolvedMap: THREE.Texture | null = std.map ?? null;
+        if (target === 'native' && resolvedMap) {
+          resolvedMap = gradeEmbeddedAlbedoTexture(animal, meshName || matName, resolvedMap);
+        }
+
+        tagSharedGlbTexture(resolvedMap, true, 4);
         tagSharedGlbTexture(std.emissiveMap, true, 2);
         tagSharedGlbTexture(std.normalMap, false, 4);
         tagSharedGlbTexture(std.roughnessMap, false, 2);
@@ -741,15 +2060,17 @@ export class CustomModelLoader {
 
         const isGlossyEye =
           !isXrayFrame &&
+          !isBuiltInEyewearMesh &&
           (origRough <= 0.25 ||
-            /^(Corgi7|Croc8|Croc10|Dino0|Otter4|Golden7|Husky8)$/i.test(meshName) ||
-            /^(Corgi7|Croc8|Croc10|Dino0|Otter4|Golden7|Husky8)$/i.test(matName) ||
+            /^(Corgi7|Dino0|Otter4|Golden7|Husky8)$/i.test(meshName) ||
+            /^(Corgi7|Dino0|Otter4|Golden7|Husky8)$/i.test(matName) ||
             /eye|pupil|cornea|iris|optics/i.test(meshName) ||
             /eye|pupil|cornea|iris|optics/i.test(matName));
 
         const isPlushNose =
           !isXrayFrame &&
           !isGlossyEye &&
+          !isBuiltInEyewearMesh &&
           (/^(Corgi6|Otter3|Golden6|Husky7)$/i.test(meshName) ||
             /^(Corgi6|Otter3|Golden6|Husky7)$/i.test(matName) ||
             /nose|nostril/i.test(meshName) ||
@@ -759,6 +2080,7 @@ export class CustomModelLoader {
           !isXrayFrame &&
           !isGlossyEye &&
           !isPlushNose &&
+          !isBuiltInEyewearMesh &&
           (/^(Croc2|Croc3|Croc5|Dino3|Dino4|Dino5)$/i.test(meshName) ||
             /^(Croc2|Croc3|Croc5|Dino3|Dino4|Dino5)$/i.test(matName) ||
             /tooth|teeth|claw|fang/i.test(meshName) ||
@@ -769,24 +2091,39 @@ export class CustomModelLoader {
           !isGlossyEye &&
           !isPlushNose &&
           !isClawOrTooth &&
+          !isBuiltInEyewearMesh &&
           (isBuiltInCollarMesh || /collar|tag|medal|pendant/i.test(matName));
 
         const isMetalCollarCharm =
-          isCollarHardware && /^(Corgi3|Corgi4|Golden4|Golden5)$/i.test(meshName || matName);
+          isCollarHardware &&
+          /^(Corgi3|Corgi4|Croc6|Croc7|Golden4|Golden5|Husky3)$/i.test(meshName || matName);
 
         if (isGlossyEye) {
           meshHasEyeMat = true;
-        } else if (!isXrayFrame && !isPlushNose && !isClawOrTooth && !isCollarHardware) {
+        } else if (isPlushNose) {
+          meshHasNoseMat = true;
+        } else if (!isXrayFrame && !isClawOrTooth && !isCollarHardware && !isBuiltInEyewearMesh) {
           meshIsCoat = true;
         }
 
+        let color = std.color ? std.color.clone() : new THREE.Color(0xffffff);
+        let normalMap = std.normalMap ?? null;
+        let normalScale = std.normalScale ? std.normalScale.clone() : new THREE.Vector2(1, 1);
         let roughness = std.roughnessMap ? Math.max(origRough, 0.88) : Math.max(origRough, 0.84);
         let metalness = 0.0;
         let envMapIntensity = 0.62;
         let clearcoat = 0.0;
         let clearcoatRoughness = 0.35;
-        let sheen = 0.78;
-        let sheenRoughness = 0.4;
+        let sheen = isReptileSpecies ? 0.64 : 0.82;
+        let sheenRoughness = isReptileSpecies ? 0.46 : 0.38;
+        let sheenColor =
+          animal === 'husky'
+            ? new THREE.Color(0xe6f0ff)
+            : animal === 'otter'
+            ? new THREE.Color(0xffe6cc)
+            : animal === 'dino'
+            ? new THREE.Color(0xd8f8ec)
+            : new THREE.Color(0xfff5e6);
         let ior = 1.5;
         let reflectivity = 0.5;
         let side: THREE.Side = std.side ?? THREE.FrontSide;
@@ -803,8 +2140,38 @@ export class CustomModelLoader {
           sheen = 0.0;
           emissive = new THREE.Color(0x38bdf8);
           emissiveIntensity = 0.72;
+        } else if (isBuiltInEyewearMesh) {
+          // Croc's sleek glossy black aviator shades with brushed gold bridge
+          if (/^Croc10$/i.test(meshName)) {
+            color = new THREE.Color(0xf5c84c);
+            roughness = 0.22;
+            metalness = 0.82;
+            envMapIntensity = 1.3;
+            clearcoat = 0.45;
+            clearcoatRoughness = 0.16;
+            sheen = 0.0;
+          } else if (/^Croc9$/i.test(meshName)) {
+            color = new THREE.Color(0x141923);
+            resolvedMap = null;
+            roughness = 0.06;
+            metalness = 0.18;
+            ior = 1.56;
+            reflectivity = 0.96;
+            envMapIntensity = 1.65;
+            clearcoat = 1.0;
+            clearcoatRoughness = 0.03;
+            sheen = 0.0;
+          } else {
+            color = new THREE.Color(0x1c2230);
+            roughness = 0.16;
+            metalness = 0.32;
+            envMapIntensity = 1.25;
+            clearcoat = 0.85;
+            clearcoatRoughness = 0.08;
+            sheen = 0.0;
+          }
         } else if (isGlossyEye) {
-          // Rich wet-glass Pixar acrylic eye finish (roughness <= 0.08, crisp clearcoat catchlight)
+          // Rich wet-glass Pixar acrylic eye finish
           roughness = Math.min(origRough, 0.045);
           metalness = Math.min(origMetal, 0.03);
           ior = 1.54;
@@ -826,40 +2193,86 @@ export class CustomModelLoader {
           sheen = 0.16;
           sheenRoughness = 0.42;
         } else if (isClawOrTooth) {
-          // Smooth ivory keratin claws & teeth
-          roughness = 0.42;
+          // Warm plush ivory claws & teeth (tames 0.99 pure-white blowout under bloom)
+          color = new THREE.Color(0xf4ebd6);
+          roughness = 0.44;
           metalness = 0.02;
-          envMapIntensity = 0.68;
-          clearcoat = 0.24;
+          envMapIntensity = 0.66;
+          clearcoat = 0.22;
           clearcoatRoughness = 0.28;
           sheen = 0.18;
           sheenRoughness = 0.45;
         } else if (isCollarHardware) {
-          // Clean satin collar strap & brushed charm tag (preserve metalnessMap when shipped in GLB!)
           const hasMrMap = Boolean(std.metalnessMap);
-          roughness = hasMrMap ? Math.max(origRough, 0.82) : isMetalCollarCharm ? 0.38 : 0.56;
-          metalness = hasMrMap ? origMetal : isMetalCollarCharm ? 0.36 : Math.min(origMetal, 0.06);
-          envMapIntensity = isMetalCollarCharm || hasMrMap ? 0.95 : 0.7;
-          clearcoat = isMetalCollarCharm ? 0.36 : 0.1;
-          clearcoatRoughness = 0.24;
-          sheen = isMetalCollarCharm ? 0.12 : 0.28;
-          sheenRoughness = 0.44;
+          if (animal === 'croc' && /^(Croc6|Croc7)$/i.test(meshName)) {
+            // Upgrade Croc's chalky white chain & medallion into brushed hip-hop gold
+            color = new THREE.Color(0xf7c948);
+            roughness = 0.24;
+            metalness = 0.78;
+            envMapIntensity = 1.28;
+            clearcoat = 0.42;
+            clearcoatRoughness = 0.18;
+            sheen = 0.08;
+          } else if (animal === 'husky' && /^Husky3$/i.test(meshName)) {
+            // Upgrade Husky's white bone tag into brushed gold so it pops cleanly on white chest fur
+            color = new THREE.Color(0xf4c552);
+            roughness = 0.26;
+            metalness = 0.74;
+            envMapIntensity = 1.22;
+            clearcoat = 0.42;
+            clearcoatRoughness = 0.18;
+            sheen = 0.08;
+          } else if (animal === 'husky' && /^(Husky4|Husky5|Husky6)$/i.test(meshName)) {
+            // Refine Husky collar strap/bow from hyper-neon plastic into plush satin cobalt
+            color = new THREE.Color(0xdbe6f6);
+            roughness = 0.52;
+            metalness = 0.08;
+            envMapIntensity = 0.74;
+            clearcoat = 0.14;
+            sheen = 0.32;
+          } else if (animal === 'golden' && /^(Golden4|Golden5)$/i.test(meshName)) {
+            // Golden's collar ring & bell charm
+            color = /^Golden4$/i.test(meshName)
+              ? new THREE.Color(0xf4c856)
+              : new THREE.Color(0xffffff);
+            roughness = 0.24;
+            metalness = 0.62;
+            envMapIntensity = 1.18;
+            clearcoat = 0.52;
+            clearcoatRoughness = 0.16;
+            sheen = 0.08;
+          } else {
+            roughness = hasMrMap ? Math.max(origRough, 0.82) : isMetalCollarCharm ? 0.34 : 0.54;
+            metalness = hasMrMap ? origMetal : isMetalCollarCharm ? 0.45 : Math.min(origMetal, 0.06);
+            envMapIntensity = isMetalCollarCharm || hasMrMap ? 0.98 : 0.72;
+            clearcoat = isMetalCollarCharm ? 0.38 : 0.12;
+            clearcoatRoughness = 0.24;
+            sheen = isMetalCollarCharm ? 0.12 : 0.28;
+            sheenRoughness = 0.44;
+          }
           side = THREE.DoubleSide;
+        } else if (meshIsCoat && !normalMap && speciesMicroNormal) {
+          // Apply gentle silky plush/reptile-felt micro-normal matching Corgi's soft plush relief
+          normalMap = speciesMicroNormal;
+          normalScale = isReptileSpecies
+            ? new THREE.Vector2(0.13, 0.13)
+            : new THREE.Vector2(0.17, 0.17);
+          roughness = isReptileSpecies ? 0.84 : 0.88;
         }
 
         const phys = new THREE.MeshPhysicalMaterial({
           name: matName,
-          color: std.color ? std.color.clone() : new THREE.Color(0xffffff),
-          map: std.map ?? null,
-          normalMap: std.normalMap ?? null,
-          normalScale: std.normalScale ? std.normalScale.clone() : new THREE.Vector2(1, 1),
+          color,
+          map: resolvedMap,
+          normalMap,
+          normalScale,
           roughnessMap: std.roughnessMap ?? null,
           metalnessMap: std.metalnessMap ?? null,
           aoMap: std.aoMap ?? null,
           emissive,
           emissiveMap: std.emissiveMap ?? null,
           emissiveIntensity,
-          vertexColors: Boolean(std.vertexColors),
+          vertexColors: isBuiltInEyewearMesh ? false : Boolean(std.vertexColors),
           transparent: Boolean(std.transparent),
           opacity: typeof std.opacity === 'number' ? std.opacity : 1,
           alphaTest,
@@ -873,10 +2286,17 @@ export class CustomModelLoader {
           clearcoatRoughness,
           sheen,
           sheenRoughness,
-          sheenColor: new THREE.Color(0xfff5e6),
+          sheenColor,
         });
 
-        if (isXrayFrame || isGlossyEye || isPlushNose || isClawOrTooth || isCollarHardware) {
+        if (
+          isXrayFrame ||
+          isGlossyEye ||
+          isPlushNose ||
+          isClawOrTooth ||
+          isCollarHardware ||
+          isBuiltInEyewearMesh
+        ) {
           phys.userData.noSkin = true;
         } else if (phys.map || phys.vertexColors) {
           phys.userData.isMultiToneVertexFur = true;
@@ -891,10 +2311,17 @@ export class CustomModelLoader {
       if (meshHasEyeMat) {
         if (!obj.userData?.isCustomEyeDazed && !obj.userData?.isCustomEyeSquint) {
           eyeMeshes.push(obj);
+          obj.userData = { ...(obj.userData ?? {}), isCustomEyeMesh: true };
           if (hasAltEyes) {
             obj.userData = { ...(obj.userData ?? {}), isCustomEyeNeutral: true };
           }
         }
+      } else if (isBuiltInEyewearMesh) {
+        // Use Croc's shades as eye-bounds reference for fit meta & eyeLocalBounds without marking them as blinking eyeballs
+        eyeMeshes.push(obj);
+      }
+      if (meshHasNoseMat) {
+        noseMeshes.push(obj);
       }
       if (meshIsCoat) {
         obj.userData = { ...(obj.userData ?? {}), isCustomCoatMesh: true };
@@ -909,19 +2336,7 @@ export class CustomModelLoader {
     wrapper.add(rawScene);
 
     // Normalize scale: targetHeight ~ 1.18m, centered x = 0, z = 0, soles at minY = -0.52
-    rawScene.updateMatrixWorld(true);
-    const rawBox = new THREE.Box3().setFromObject(rawScene);
-    const rawSize = rawBox.getSize(new THREE.Vector3());
-    if (rawSize.y > 0.001) {
-      const targetHeight = 1.18;
-      let scale = targetHeight / rawSize.y;
-      const maxHorizontal = Math.max(rawSize.x, rawSize.z);
-      if (maxHorizontal * scale > 1.85) {
-        scale = 1.85 / maxHorizontal;
-      }
-      rawScene.scale.multiplyScalar(scale);
-    }
-
+    rawScene.scale.multiplyScalar(normScale);
     rawScene.updateMatrixWorld(true);
     const scaledBox = new THREE.Box3().setFromObject(rawScene);
     const center = scaledBox.getCenter(new THREE.Vector3());
@@ -936,69 +2351,120 @@ export class CustomModelLoader {
     const fit = this.computeGlbFitMeta(wrapper, normBox, eyeMeshes);
     wrapper.userData.glbFit = fit;
 
-    // Optional soft plush fur shells using pack_01 coat_fur_layer_a & coat_fur_strands
-    if (
-      primarySkeleton &&
-      coatSkinnedMeshes.length > 0 &&
-      extraScenes?.furMaskTex &&
-      extraScenes?.furStrandsTex
-    ) {
-      const baseCoat = coatSkinnedMeshes[0];
-      const baseMat = (
-        Array.isArray(baseCoat.material) ? baseCoat.material[0] : baseCoat.material
-      ) as THREE.MeshPhysicalMaterial | undefined;
-      if (baseMat && baseCoat.geometry?.attributes?.uv) {
-        const attachTarget = rigRoot ?? baseCoat.parent ?? rawScene;
-        const furLayers = [
-          { layer: 0.28, offset: 0.009 },
-          { layer: 0.56, offset: 0.018 },
-          { layer: 0.84, offset: 0.027 },
-        ];
-        for (let i = 0; i < furLayers.length; i++) {
-          const spec = furLayers[i];
-          const shellMat = new THREE.MeshPhysicalMaterial({
-            name: `fur_shell_${i}`,
-            color: baseMat.color.clone(),
-            map: baseMat.map ?? null,
-            roughness: 0.92,
-            metalness: 0.0,
-            sheen: 0.92,
-            sheenRoughness: 0.44,
-            sheenColor: new THREE.Color(0xfff5e6),
-            transparent: true,
-            opacity: 0.72,
-            depthWrite: false,
-            envMapIntensity: 0.55,
-          });
-          shellMat.userData = { isMultiToneVertexFur: true };
-          attachFurShellShader(shellMat, {
-            furMaskTex: extraScenes.furMaskTex,
-            furStrandsTex: extraScenes.furStrandsTex,
-            offset: spec.offset,
-            layer: spec.layer,
-          });
+    // Compute eyeLocalBounds & noseBox in normalized wrapper space
+    let eyeLocalBounds: CustomEyeLocalBounds | undefined;
+    const eyeBox = new THREE.Box3();
+    for (const em of eyeMeshes) {
+      eyeBox.expandByObject(em);
+    }
+    if (!eyeBox.isEmpty()) {
+      const eyeSize = eyeBox.getSize(new THREE.Vector3());
+      const eyeCenter = eyeBox.getCenter(new THREE.Vector3());
+      eyeLocalBounds = {
+        center: eyeCenter,
+        width: eyeSize.x,
+        height: eyeSize.y,
+        frontZ: eyeBox.max.z,
+      };
+    }
 
-          const shellMesh = new THREE.SkinnedMesh(baseCoat.geometry, shellMat);
-          shellMesh.name = `fur_shell_${i}`;
-          shellMesh.position.copy(baseCoat.position);
-          shellMesh.quaternion.copy(baseCoat.quaternion);
-          shellMesh.scale.copy(baseCoat.scale);
-          shellMesh.castShadow = false;
-          shellMesh.receiveShadow = false;
-          shellMesh.frustumCulled = false;
-          shellMesh.renderOrder = i + 1;
-          shellMesh.userData = { isCustomFurShell: true };
-          attachTarget.add(shellMesh);
-          shellMesh.bind(primarySkeleton, baseCoat.bindMatrix.clone());
+    const noseBox = new THREE.Box3();
+    for (const nm of noseMeshes) {
+      noseBox.expandByObject(nm);
+    }
+
+    // Soft plush Fur Shells:
+    // - Corgi uses authored pack_01 coat_fur_layer_a.png + coat_fur_strands.png
+    // - Auto-rigged furry species (golden, husky, otter) reuse shared coat_fur_strands.png + procedural aFurMask
+    if (primarySkeleton && coatSkinnedMeshes.length > 0 && extraScenes?.furStrandsTex) {
+      const useTextureMask = Boolean(extraScenes.furMaskTex);
+      const enableProceduralShells = !useTextureMask && isFurryAutoRigSpecies && target === 'native';
+      if (useTextureMask || enableProceduralShells) {
+        // Pick primary coat mesh (largest vertex count so Croc4/Dino2 never gets selected)
+        let baseCoat = coatSkinnedMeshes[0];
+        for (const cm of coatSkinnedMeshes) {
+          if (
+            (cm.geometry?.attributes?.position?.count ?? 0) >
+            (baseCoat.geometry?.attributes?.position?.count ?? 0)
+          ) {
+            baseCoat = cm;
+          }
+        }
+        const baseMat = (
+          Array.isArray(baseCoat.material) ? baseCoat.material[0] : baseCoat.material
+        ) as THREE.MeshPhysicalMaterial | undefined;
+
+        if (baseMat && baseCoat.geometry?.attributes?.uv) {
+          if (enableProceduralShells) {
+            buildProceduralFurMaskAttribute(
+              baseCoat.geometry,
+              normScale,
+              normOffset,
+              eyeBox.isEmpty() ? null : eyeBox,
+              noseBox.isEmpty() ? null : noseBox
+            );
+          }
+
+          const attachTarget = rigRoot ?? baseCoat.parent ?? rawScene;
+          const worldScale =
+            animal === 'otter' ? 0.0036 / normScale : useTextureMask ? 0.009 : 0.0048 / normScale;
+          const furLayers = [
+            { layer: 0.28, offset: worldScale },
+            { layer: 0.56, offset: worldScale * 2 },
+            { layer: 0.84, offset: worldScale * 3 },
+          ];
+          const uvScale = useTextureMask ? 20.0 : 24.0;
+          const shellOpacity = useTextureMask ? 0.72 : animal === 'otter' ? 0.44 : 0.56;
+
+          for (let i = 0; i < furLayers.length; i++) {
+            const spec = furLayers[i];
+            const shellMat = new THREE.MeshPhysicalMaterial({
+              name: `fur_shell_${i}`,
+              color: baseMat.color.clone(),
+              map: baseMat.map ?? null,
+              roughness: 0.92,
+              metalness: 0.0,
+              sheen: 0.92,
+              sheenRoughness: 0.44,
+              sheenColor: baseMat.sheenColor ? baseMat.sheenColor.clone() : new THREE.Color(0xfff5e6),
+              transparent: true,
+              opacity: shellOpacity,
+              depthWrite: false,
+              envMapIntensity: 0.55,
+            });
+            shellMat.userData = { isMultiToneVertexFur: true };
+            attachFurShellShader(shellMat, {
+              furMaskTex: useTextureMask ? extraScenes.furMaskTex ?? null : null,
+              furStrandsTex: extraScenes.furStrandsTex,
+              offset: spec.offset,
+              layer: spec.layer,
+              uvScale,
+            });
+
+            const shellMesh = new THREE.SkinnedMesh(baseCoat.geometry, shellMat);
+            shellMesh.name = `fur_shell_${i}`;
+            shellMesh.position.copy(baseCoat.position);
+            shellMesh.quaternion.copy(baseCoat.quaternion);
+            shellMesh.scale.copy(baseCoat.scale);
+            shellMesh.castShadow = false;
+            shellMesh.receiveShadow = false;
+            shellMesh.frustumCulled = false;
+            shellMesh.renderOrder = i + 1;
+            shellMesh.userData = { isCustomFurShell: true };
+            attachTarget.add(shellMesh);
+            shellMesh.bind(primarySkeleton, baseCoat.bindMatrix.clone());
+          }
         }
       }
     }
 
-    this.cache.set(animal, {
+    targetMap.set(animal, {
       template: wrapper,
       animations,
       fit,
       hasSkeleton,
+      isAutoRigged,
+      eyeLocalBounds,
     });
   }
 
@@ -1096,6 +2562,10 @@ export class CustomModelLoader {
 
   private disposeTemplate(root: THREE.Object3D): void {
     const skeletons = new Set<THREE.Skeleton>();
+    const disposeTex = (tex: THREE.Texture | null | undefined): void => {
+      if (!tex || tex.userData?.sharedProceduralNormal === true) return;
+      tex.dispose();
+    };
     root.traverse((obj) => {
       if (obj instanceof THREE.SkinnedMesh && obj.skeleton) {
         skeletons.add(obj.skeleton);
@@ -1106,12 +2576,12 @@ export class CustomModelLoader {
         for (const mat of mats) {
           if (!mat) continue;
           const std = mat as THREE.MeshStandardMaterial;
-          std.map?.dispose();
-          std.normalMap?.dispose();
-          std.roughnessMap?.dispose();
-          std.metalnessMap?.dispose();
-          std.emissiveMap?.dispose();
-          std.aoMap?.dispose();
+          disposeTex(std.map);
+          disposeTex(std.normalMap);
+          disposeTex(std.roughnessMap);
+          disposeTex(std.metalnessMap);
+          disposeTex(std.emissiveMap);
+          disposeTex(std.aoMap);
           mat.dispose();
         }
       }

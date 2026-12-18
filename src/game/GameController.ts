@@ -346,7 +346,7 @@ export class GameController {
     uiHost.className = 'ap-ui-layer';
     mount.append(canvasHost, uiHost);
 
-    this.scene = new SceneManager(canvasHost);
+    this.scene = new SceneManager(canvasHost, this.selectedAnimal);
     this.scene.setGraphicsQuality(this.graphicsQuality);
     this.scene.setSnowfallEnabled(this.snowfallEnabled);
     this.scene.setMenuStageTheme(this.menuStageTheme);
@@ -485,7 +485,8 @@ export class GameController {
       progression: this.progression,
       keybinds: this.keybinds,
       controlPreset: this.controlPreset,
-      hasCustomModel: this.scene.hasCustomAnimalGlb(this.selectedAnimal),
+      hasCustomModel: this.scene.hasUserAnimalGlbOverride(this.selectedAnimal),
+      isModelLoaded: this.scene.hasAnimalModel(this.selectedAnimal) || this.scene.isManifestSettled(),
       prefilledRoomCode: prefilledRoom,
       muted: this.sound.isMuted(),
       bgmEnabled: this.sound.isBgmEnabled(),
@@ -494,12 +495,19 @@ export class GameController {
       menuStageTheme: this.menuStageTheme,
     });
 
-    this.scene.setOnCustomModelsReady(() => {
-      if (this.disposed) return;
-      for (const id of ANIMAL_IDS) {
-        this.ui.setCustomModelActive(id, this.scene.hasCustomAnimalGlb(id));
+    this.scene.setOnAnimalModelReady(
+      (loadedAnimal) => {
+        if (this.disposed) return;
+        this.ui.setCustomModelActive(loadedAnimal, this.scene.hasUserAnimalGlbOverride(loadedAnimal));
+        if (loadedAnimal === this.selectedAnimal) {
+          this.ui.setMenuModelLoading(false);
+        }
+      },
+      () => {
+        if (this.disposed) return;
+        this.ui.setMenuModelLoading(false);
       }
-    });
+    );
 
     void this.prefetchLanInfo();
 
@@ -661,7 +669,10 @@ export class GameController {
     this.scene.setMenuAnimal(safeAnimal, true, this.selectedAccessory);
     this.scene.setMenuLoadout(this.selectedLoadout);
     this.setMenuSkinIfAvailable(this.selectedSkin);
-    this.ui.setCustomModelActive(safeAnimal, this.scene.hasCustomAnimalGlb(safeAnimal));
+    this.ui.setMenuModelLoading(
+      !this.scene.hasAnimalModel(safeAnimal) && !this.scene.isManifestSettled()
+    );
+    this.ui.setCustomModelActive(safeAnimal, this.scene.hasUserAnimalGlbOverride(safeAnimal));
   }
 
   private handleSelectMenuAccessory(accessory: AccessoryId): void {
@@ -705,8 +716,9 @@ export class GameController {
         this.scene.setMenuAnimal(safeAnimal, true, this.selectedAccessory);
         this.scene.setMenuLoadout(this.selectedLoadout);
         this.setMenuSkinIfAvailable(this.selectedSkin);
-        this.ui.setCustomModelActive(safeAnimal, true);
-        this.ui.showInfoToast(`Đã nạp mô hình 3D cho ${ANIMALS[safeAnimal].name}!`);
+        this.ui.setMenuModelLoading(false);
+        this.ui.setCustomModelActive(safeAnimal, this.scene.hasUserAnimalGlbOverride(safeAnimal));
+        this.ui.showInfoToast(`Đã nạp mô hình 3D tùy chỉnh cho ${ANIMALS[safeAnimal].name}!`);
       } else {
         this.ui.showErrorToast('Không thể đọc file .glb/.gltf này!');
       }
@@ -723,8 +735,11 @@ export class GameController {
     this.scene.setMenuAnimal(safeAnimal, false, this.selectedAccessory);
     this.scene.setMenuLoadout(this.selectedLoadout);
     this.setMenuSkinIfAvailable(this.selectedSkin);
-    this.ui.setCustomModelActive(safeAnimal, false);
-    this.ui.showInfoToast(`Đã khôi phục thú bông mặc định cho ${ANIMALS[safeAnimal].name}!`);
+    this.ui.setMenuModelLoading(
+      !this.scene.hasAnimalModel(safeAnimal) && !this.scene.isManifestSettled()
+    );
+    this.ui.setCustomModelActive(safeAnimal, this.scene.hasUserAnimalGlbOverride(safeAnimal));
+    this.ui.showInfoToast(`Đã khôi phục mô hình 3D gốc cho ${ANIMALS[safeAnimal].name}!`);
   }
 
   private handleLobbySelectAnimal(animal: AnimalId): void {
@@ -2495,7 +2510,8 @@ export class GameController {
       progression: this.progression,
       keybinds: this.keybinds,
       controlPreset: this.controlPreset,
-      hasCustomModel: this.scene.hasCustomAnimalGlb(this.selectedAnimal),
+      hasCustomModel: this.scene.hasUserAnimalGlbOverride(this.selectedAnimal),
+      isModelLoaded: this.scene.hasAnimalModel(this.selectedAnimal) || this.scene.isManifestSettled(),
       muted: this.sound.isMuted(),
       bgmEnabled: this.sound.isBgmEnabled(),
       quality: this.graphicsQuality,
