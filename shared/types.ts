@@ -29,6 +29,7 @@ export type MapId =
   | 'gauntlet'
   | 'sky_tower'
   | 'north_pole'
+  | 'studio'
   | 'plaza'
   | 'custom';
 
@@ -179,6 +180,8 @@ export type SoloMode =
   | 'plaza';
 
 export type GraphicsQuality = 'high' | 'smooth' | 'ultra';
+
+export type MenuStageTheme = 'christmas' | 'studio';
 
 export type TransportMode = 'solo' | 'p2p-host' | 'p2p-guest' | 'server';
 
@@ -667,6 +670,14 @@ export type HazardSnapshot =
       sleighZ: number;
       hearthRadius: number;
       blizzardActive: boolean;
+      warning: string | null;
+    }
+  | {
+      map: 'studio';
+      time: number;
+      spotlightAngle: number;
+      phase: 'calm' | 'warning' | 'flash';
+      flashPulse: number;
       warning: string | null;
     }
   | {

@@ -20,6 +20,7 @@ import type {
   GraphicsQuality,
   HazardSnapshot,
   MapId,
+  MenuStageTheme,
   PlayerInput,
   SkinId,
 } from '../../shared/types';
@@ -44,6 +45,14 @@ import {
   makePbrMaterial,
   tagSharedPbr,
 } from './PbrAssetLibrary';
+import {
+  createFluffyStudioMarqueeSign,
+  createStudioCycloramaBackdrop,
+  createStudioSpotPool,
+  getStudioPrimitiveGeometry,
+  getStudioTexture,
+  preloadStudioAssets,
+} from './StudioAssetLibrary';
 import { VfxManager } from './VfxManager';
 import {
   WeaponMeshFactory,
@@ -286,6 +295,8 @@ export class SceneManager {
   private menuDragVel = 0;
   private menuAutoSpinPause = 0;
   private snowfallEnabled = true;
+  private menuStageTheme: MenuStageTheme = 'christmas';
+  private menuStudioSpotBeams: Array<{ group: THREE.Group; baseRotZ: number; phase: number }> = [];
 
   // Free-orbit Photo Mode state
   private photoMode = false;
@@ -669,6 +680,31 @@ export class SceneManager {
       }
     });
 
+    void preloadStudioAssets(() => {
+      if (this.disposed) return;
+      this.arenaRenderer.invalidateStudioEnvCache();
+      if (this.mode === 'menu' && this.menuStageTheme === 'studio') {
+        const savedAngle = this.menuTurntableAngle;
+        this.clearMenuState();
+        this.buildMenuDiorama();
+        this.menuTurntableAngle = savedAngle;
+        if (this.menuTurntable) {
+          this.menuTurntable.rotation.y = savedAngle;
+        }
+        this.setMenuAnimal(
+          this.menuAnimalId,
+          false,
+          this.menuAccessoryId,
+          this.menuLoadout,
+          this.menuSkinId
+        );
+        this.applyEnvironmentForKey('menu_studio');
+      } else if (this.mode === 'match' && this.currentMap === 'studio') {
+        this.arenaRenderer.buildMap('studio', null);
+        this.applyEnvironmentForKey('studio');
+      }
+    });
+
     try {
       const composerTarget = new THREE.WebGLRenderTarget(1, 1, {
         type: THREE.HalfFloatType,
@@ -726,6 +762,8 @@ export class SceneManager {
             : this.currentMap
           : this.mode === 'editor'
           ? this.resolveCustomThemeMap(this.activeCustomTheme)
+          : this.mode === 'menu'
+          ? this.resolveMenuEnvKey()
           : this.mode;
       this.applyEnvironmentForKey(envKey);
     } else {
@@ -789,12 +827,17 @@ export class SceneManager {
       this.menuSkinId = skin;
     }
 
+    const menuEnvKey = this.resolveMenuEnvKey();
     this.applyLightingForMode('menu');
-    this.applyEnvironmentForKey('menu');
-    this.applyCinemaGrading('menu');
+    this.applyEnvironmentForKey(menuEnvKey);
+    this.applyCinemaGrading(menuEnvKey);
     this.arenaRenderer.setLightingQuality(this.graphicsQuality);
-    this.applySkyPalette(0x1e3a6e, 0xffc994, 0x8f9ec4, 38, 98);
-    this.applySkyTheme('menu');
+    if (this.menuStageTheme === 'studio') {
+      this.applySkyPalette(0x0b1226, 0x1e2c4f, 0x121b33, 38, 98);
+    } else {
+      this.applySkyPalette(0x1e3a6e, 0xffc994, 0x8f9ec4, 38, 98);
+    }
+    this.applySkyTheme(menuEnvKey);
     this.fovKick = 0;
     this.dutchRoll = 0;
     this.chromaticPulse = 0;
@@ -1125,6 +1168,40 @@ export class SceneManager {
     this.menuPopScale = 0.84;
     this.menuCelebrateTimer = Math.max(this.menuCelebrateTimer, 1.2);
     this.vfx.spawnFireworkBurst(0, 1.5, 0.2, colorHex);
+  }
+
+  private resolveMenuEnvKey(): 'menu' | 'menu_studio' {
+    return this.menuStageTheme === 'studio' ? 'menu_studio' : 'menu';
+  }
+
+  public setMenuStageTheme(theme: MenuStageTheme): void {
+    if (this.menuStageTheme === theme) return;
+    this.menuStageTheme = theme;
+    if (this.mode !== 'menu') return;
+    const savedAngle = this.menuTurntableAngle;
+    this.clearMenuState();
+    this.buildMenuDiorama();
+    this.menuTurntableAngle = savedAngle;
+    if (this.menuTurntable) {
+      this.menuTurntable.rotation.y = savedAngle;
+    }
+    this.setMenuAnimal(
+      this.menuAnimalId,
+      false,
+      this.menuAccessoryId,
+      this.menuLoadout,
+      this.menuSkinId
+    );
+    const menuEnvKey = this.resolveMenuEnvKey();
+    this.applyLightingForMode('menu');
+    this.applyEnvironmentForKey(menuEnvKey);
+    this.applyCinemaGrading(menuEnvKey);
+    if (theme === 'studio') {
+      this.applySkyPalette(0x0b1226, 0x1e2c4f, 0x121b33, 38, 98);
+    } else {
+      this.applySkyPalette(0x1e3a6e, 0xffc994, 0x8f9ec4, 38, 98);
+    }
+    this.applySkyTheme(menuEnvKey);
   }
 
   public setSnowfallEnabled(enabled: boolean): void {
@@ -2410,6 +2487,9 @@ export class SceneManager {
       const pulse = 1.3 + Math.sin(this.elapsedTime * 7.6) * 0.2 + Math.cos(this.elapsedTime * 13.4) * 0.08;
       this.menuLanternLight.intensity = pulse;
     }
+    for (const sb of this.menuStudioSpotBeams) {
+      sb.group.rotation.z = sb.baseRotZ + Math.sin(this.elapsedTime * 1.3 + sb.phase) * 0.14;
+    }
 
     animateChristmasProps(this.menuGroup, this.elapsedTime);
     this.vfx.update(dt);
@@ -2768,6 +2848,11 @@ export class SceneManager {
     const turntable = new THREE.Group();
     this.menuGroup.add(turntable);
     this.menuTurntable = turntable;
+
+    if (this.menuStageTheme === 'studio') {
+      this.buildStudioMenuDiorama(turntable);
+      return;
+    }
 
     const soilMat = makePbrMaterial('agedOakPlanks', {
       color: 0x8f5532,
@@ -3788,13 +3873,16 @@ export class SceneManager {
       case 'north_pole':
         this.applySkyPalette(0x102854, 0x7ec8e3, 0x4573a8, 52, 185);
         break;
+      case 'studio':
+        this.applySkyPalette(0x0b1224, 0x1c2b4d, 0x111a30, 50, 180);
+        break;
       default:
         this.applySkyPalette(0x227fe0, 0xdbf4ff, 0xb3e2fa, 54, 170);
         break;
     }
   }
 
-  private applyEnvironmentForKey(key: MapId | 'menu' | 'podium'): void {
+  private applyEnvironmentForKey(key: MapId | 'menu' | 'menu_studio' | 'podium'): void {
     if (this.graphicsQuality === 'smooth') {
       this.scene.environment = null;
       return;
@@ -3803,7 +3891,7 @@ export class SceneManager {
     this.scene.environment = env ?? this.envMapTex;
   }
 
-  private applyCinemaGrading(key: MapId | 'menu' | 'podium'): void {
+  private applyCinemaGrading(key: MapId | 'menu' | 'menu_studio' | 'podium'): void {
     if (!this.cinemaPass) return;
     const tint = this.cinemaPass.uniforms['uGradeTint'].value as THREE.Vector3;
     if (key === 'hotpot' || key === 'volcano') {
@@ -3812,6 +3900,12 @@ export class SceneManager {
       this.cinemaPass.uniforms['uSaturation'].value = 1.1;
       this.cinemaPass.uniforms['uVignette'].value = 0.24;
       this.cinemaPass.uniforms['uDofBlur'].value = 0.4;
+    } else if (key === 'studio' || key === 'menu_studio') {
+      tint.set(0.99, 1.0, 1.04);
+      this.cinemaPass.uniforms['uContrast'].value = 1.08;
+      this.cinemaPass.uniforms['uSaturation'].value = 1.1;
+      this.cinemaPass.uniforms['uVignette'].value = 0.22;
+      this.cinemaPass.uniforms['uDofBlur'].value = 0.34;
     } else if (key === 'iceberg' || key === 'ice_rink' || key === 'submarine' || key === 'north_pole') {
       tint.set(key === 'north_pole' ? 0.98 : 0.95, 1.0, 1.05);
       this.cinemaPass.uniforms['uContrast'].value = 1.06;
@@ -3869,18 +3963,32 @@ export class SceneManager {
     this.sunLight.target.updateMatrixWorld();
 
     if (mode === 'menu') {
-      // Cozy Winter Twilight: warm golden sun + hearth bounce with crisp cool winter-blue rim light
-      this.renderer.toneMappingExposure = 1.06;
-      this.hemiLight.color.setHex(0x8bb6f0);
-      this.hemiLight.groundColor.setHex(0xffcf9e);
-      this.sunLight.color.setHex(0xffe0b8);
-      this.rimLight.color.setHex(0x7dd3fc);
-      this.fillLight.color.setHex(0xdbeeff);
+      if (this.menuStageTheme === 'studio') {
+        this.renderer.toneMappingExposure = 1.08;
+        this.hemiLight.color.setHex(0x8ec5fc);
+        this.hemiLight.groundColor.setHex(0x24314f);
+        this.sunLight.color.setHex(0xfff0d6);
+        this.rimLight.color.setHex(0x38bdf8);
+        this.fillLight.color.setHex(0xfef08a);
 
-      this.sunLight.intensity = 1.95;
-      this.hemiLight.intensity = 0.94;
-      this.rimLight.intensity = 1.06;
-      this.fillLight.intensity = 0.44;
+        this.sunLight.intensity = 2.15;
+        this.hemiLight.intensity = 0.92;
+        this.rimLight.intensity = 1.32;
+        this.fillLight.intensity = 0.48;
+      } else {
+        // Cozy Winter Twilight: warm golden sun + hearth bounce with crisp cool winter-blue rim light
+        this.renderer.toneMappingExposure = 1.06;
+        this.hemiLight.color.setHex(0x8bb6f0);
+        this.hemiLight.groundColor.setHex(0xffcf9e);
+        this.sunLight.color.setHex(0xffe0b8);
+        this.rimLight.color.setHex(0x7dd3fc);
+        this.fillLight.color.setHex(0xdbeeff);
+
+        this.sunLight.intensity = 1.95;
+        this.hemiLight.intensity = 0.94;
+        this.rimLight.intensity = 1.06;
+        this.fillLight.intensity = 0.44;
+      }
       this.sunBaseOffset.set(12, 22, 14);
       this.sunLight.position.copy(this.sunBaseOffset);
       this.currentShadowSpan = 16;
@@ -4067,6 +4175,16 @@ export class SceneManager {
         this.rimLight.intensity = 1.06;
         this.fillLight.color.setHex(0xffe8cc);
         this.fillLight.intensity = 0.45;
+      } else if (map === 'studio') {
+        this.hemiLight.color.setHex(0x90c8ff);
+        this.hemiLight.groundColor.setHex(0x1c253d);
+        this.hemiLight.intensity = 0.98;
+        this.sunLight.color.setHex(0xfff1d6);
+        this.sunLight.intensity = 2.22;
+        this.rimLight.color.setHex(0x38bdf8);
+        this.rimLight.intensity = 1.24;
+        this.fillLight.color.setHex(0xfde68a);
+        this.fillLight.intensity = 0.46;
       } else {
         this.hemiLight.color.setHex(0xb6ecff);
         this.hemiLight.groundColor.setHex(0x4b87a8);
@@ -4090,9 +4208,17 @@ export class SceneManager {
     }
   }
 
-  private applySkyTheme(key: MapId | 'menu' | 'podium'): void {
+  private applySkyTheme(key: MapId | 'menu' | 'menu_studio' | 'podium'): void {
     const u = this.skyUniforms;
-    if (key === 'blackhole') {
+    if (key === 'studio' || key === 'menu_studio') {
+      u.uSunDir.value.set(0.15, 0.35, -0.92).normalize();
+      u.uSunColor.value.setHex(0x7dd3fc);
+      u.uSunSize.value = 0.046;
+      u.uCloudAmount.value = 0.14;
+      u.uCloudColor.value.setHex(0x1e293b);
+      u.uStarAmount.value = 0.55;
+      u.uNebulaColor.value.setHex(0x2563eb);
+    } else if (key === 'blackhole') {
       u.uSunDir.value.set(0.0, 0.42, -0.9).normalize();
       u.uSunColor.value.setHex(0xc084fc);
       u.uSunSize.value = 0.072;
@@ -4255,9 +4381,205 @@ export class SceneManager {
     this.menuTurntable = null;
     this.menuClouds = [];
     this.menuGrassTufts = [];
+    this.menuStudioSpotBeams = [];
     this.menuLanternLight = null;
     this.menuLanternCoreMat = null;
     this.vfx.clear();
+  }
+
+  private buildStudioMenuDiorama(turntable: THREE.Group): void {
+    const ditherTex = getStudioTexture('ditherNoise');
+    const spotTex = getStudioTexture('spotFalloff');
+
+    const plinthMat = makePbrMaterial('reinforcedConcrete', {
+      color: 0x1e2538,
+      roughness: 0.4,
+      metalness: 0.25,
+      repeatX: 2,
+      repeatY: 2,
+    });
+    if (ditherTex) {
+      plinthMat.bumpMap = ditherTex;
+      plinthMat.bumpScale = 0.01;
+    }
+
+    const blockMat = makePbrMaterial('brushedSciFiCarbon', {
+      color: 0x2b364d,
+      roughness: 0.42,
+      metalness: 0.32,
+    });
+    const steelMat = makePbrMaterial('rivetedNavalSteel', {
+      color: 0x334155,
+      roughness: 0.32,
+      metalness: 0.78,
+    });
+    const goldMat = makePbrMaterial('brushedGoldMetal', {
+      color: 0xfbbf24,
+      roughness: 0.24,
+      metalness: 0.86,
+    });
+    const cyanGlowMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0ea5e9,
+      emissiveIntensity: 1.05,
+      roughness: 0.25,
+    });
+
+    // Curved cyclorama backdrop from pack_02_studio_stage/stage_backdrop_plane.glb
+    const cyclorama = createStudioCycloramaBackdrop({
+      widthScale: 0.075,
+      depthScale: 0.085,
+      heightScale: 0.075,
+      colorHex: 0x162038,
+      emissiveHex: 0x080f1f,
+      opacity: 0.94,
+    });
+    cyclorama.position.set(0, -0.58, -1.6);
+    this.menuGroup.add(cyclorama);
+
+    // Circular studio stage base + flush centerpiece disc (top strictly +0.006 for MENU_PATIO_ROOT_FLOOR_Y)
+    const stageBase = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.52, 1.56, 0.28, 36),
+      blockMat
+    );
+    stageBase.position.y = -0.14;
+    stageBase.receiveShadow = true;
+    stageBase.castShadow = true;
+    turntable.add(stageBase);
+
+    const centerDisc = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.86, 0.9, 0.028, 32),
+      plinthMat
+    );
+    centerDisc.position.y = -0.008;
+    centerDisc.receiveShadow = true;
+    turntable.add(centerDisc);
+
+    const goldRing = new THREE.Mesh(new THREE.TorusGeometry(0.88, 0.032, 10, 36), goldMat);
+    goldRing.rotation.x = Math.PI / 2;
+    goldRing.position.y = 0.004;
+    turntable.add(goldRing);
+
+    const outerGlowRing = new THREE.Mesh(new THREE.TorusGeometry(1.5, 0.036, 10, 42), cyanGlowMat);
+    outerGlowRing.rotation.x = Math.PI / 2;
+    outerGlowRing.position.y = -0.01;
+    turntable.add(outerGlowRing);
+
+    const spotPool = createStudioSpotPool(0.84, 0x38bdf8, 0.36);
+    spotPool.position.y = 0.008;
+    turntable.add(spotPool);
+
+    // Surrounding Studio Pedestal Blocks (pack_03 prim_box.glb) + softbox diffuser orbs (shader_geosphere_a.glb)
+    const decoBlocks = [
+      { x: -1.04, z: -0.55, sx: 0.44, sy: 0.42, sz: 0.42, ry: 0.28, rz: 0.04, col: 0x38bdf8 },
+      { x: 1.04, z: -0.55, sx: 0.44, sy: 0.56, sz: 0.42, ry: -0.28, rz: -0.04, col: 0xfbbf24 },
+      { x: -0.92, z: 0.46, sx: 0.34, sy: 0.24, sz: 0.34, ry: -0.18, rz: 0, col: 0x38bdf8 },
+      { x: 0.92, z: 0.46, sx: 0.34, sy: 0.28, sz: 0.34, ry: 0.18, rz: 0, col: 0xfbbf24 },
+    ];
+    for (const db of decoBlocks) {
+      const box = new THREE.Mesh(getStudioPrimitiveGeometry('prim_box'), blockMat);
+      box.scale.set(db.sx, db.sy, db.sz);
+      box.position.set(db.x, db.sy * 0.5 - 0.01, db.z);
+      box.rotation.set(0, db.ry, db.rz);
+      box.castShadow = true;
+      box.receiveShadow = true;
+      turntable.add(box);
+
+      const orb = new THREE.Mesh(
+        getStudioPrimitiveGeometry('shader_geosphere'),
+        new THREE.MeshStandardMaterial({
+          color: 0xe0f2fe,
+          emissive: db.col,
+          emissiveIntensity: 1.05,
+          roughness: 0.2,
+        })
+      );
+      orb.scale.setScalar(0.11);
+      orb.position.set(db.x, db.sy + 0.12, db.z);
+      turntable.add(orb);
+    }
+
+    // Studio truss pillars + Fluffy Brawl Studio miniature marquee behind hero
+    for (const sx of [-1, 1]) {
+      const pillar = new THREE.Mesh(getStudioPrimitiveGeometry('shader_capsule_bevel'), steelMat);
+      pillar.scale.set(0.045, 0.36, 0.045);
+      pillar.position.set(sx * 0.95, 0.72, -1.08);
+      turntable.add(pillar);
+    }
+    const cross = new THREE.Mesh(getStudioPrimitiveGeometry('shader_capsule_bevel'), steelMat);
+    cross.rotation.z = Math.PI / 2;
+    cross.scale.set(0.04, 0.52, 0.04);
+    cross.position.set(0, 1.38, -1.08);
+    turntable.add(cross);
+
+    const sign = createFluffyStudioMarqueeSign('FLUFFY BRAWL', 'STUDIO');
+    sign.scale.setScalar(0.22);
+    sign.position.set(0, 1.15, -1.12);
+    turntable.add(sign);
+
+    // Overhead volumetric spotlight cones
+    const coneGeo = new THREE.CylinderGeometry(0.05, 0.65, 2.2, 16, 1, true);
+    coneGeo.translate(0, -1.1, 0);
+    for (const sc of [
+      { x: -0.62, rz: -0.26, col: 0x38bdf8, phase: 0 },
+      { x: 0.62, rz: 0.26, col: 0xfef08a, phase: 1.8 },
+    ]) {
+      const sg = new THREE.Group();
+      sg.position.set(sc.x, 1.48, -0.96);
+      sg.rotation.z = sc.rz;
+      sg.rotation.x = 0.42;
+      const cone = new THREE.Mesh(
+        coneGeo,
+        new THREE.MeshBasicMaterial({
+          color: sc.col,
+          map: spotTex ?? null,
+          transparent: true,
+          opacity: 0.14,
+          blending: THREE.AdditiveBlending,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+      sg.add(cone);
+      turntable.add(sg);
+      this.menuStudioSpotBeams.push({ group: sg, baseRotZ: sc.rz, phase: sc.phase });
+    }
+
+    const studioKeyLight = new THREE.PointLight(
+      0x7dd3fc,
+      this.graphicsQuality !== 'smooth' ? 1.25 : 0,
+      4.8,
+      1.5
+    );
+    studioKeyLight.position.set(0.65, 0.95, 0.65);
+    studioKeyLight.visible = this.graphicsQuality !== 'smooth';
+    turntable.add(studioKeyLight);
+    this.menuLanternLight = studioKeyLight;
+
+    // Gentle floating cyan/gold studio bokeh motes
+    const moteCount = 30;
+    const motePos = new Float32Array(moteCount * 3);
+    for (let i = 0; i < moteCount; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const rad = 0.5 + Math.random() * 1.65;
+      motePos[i * 3] = Math.cos(angle) * rad;
+      motePos[i * 3 + 1] = -0.15 + Math.random() * 2.1;
+      motePos[i * 3 + 2] = Math.sin(angle) * rad;
+    }
+    const moteGeo = new THREE.BufferGeometry();
+    moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
+    const moteMat = new THREE.PointsMaterial({
+      color: 0x7dd3fc,
+      map: this.getSoftParticleTexture(),
+      size: 0.08,
+      transparent: true,
+      opacity: 0.68,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const motes = new THREE.Points(moteGeo, moteMat);
+    this.menuGroup.add(motes);
+    this.menuMotes = motes;
   }
 
   private clearMatchState(): void {

@@ -2023,6 +2023,12 @@ export class SoundManager {
         addDrone('sine', 1568, 0.002);
         break;
       }
+      case 'studio': {
+        addNoiseLoop('lowpass', 360, 0.8, 0.022, 0.14, 90);
+        addDrone('triangle', 110, 0.008, 280);
+        addDrone('sine', 220, 0.004);
+        break;
+      }
       case 'custom': {
         addNoiseLoop('bandpass', 510, 1.2, 0.028, 0.2, 120);
         addDrone('sine', 82, 0.009);

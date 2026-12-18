@@ -14,6 +14,7 @@ import {
   createGiftBox,
   createHotCocoaStand,
 } from './ChristmasAssetLibrary';
+import { getStudioPrimitiveGeometry } from './StudioAssetLibrary';
 
 export interface MicroDetailHandle {
   update(dt: number, time: number): void;
@@ -2954,6 +2955,76 @@ function buildCustomDetails(parent: THREE.Group, updaters: UpdaterFn[]): void {
   });
 }
 
+function buildStudioDetails(parent: THREE.Group, updaters: UpdaterFn[]): void {
+  const metalMat = makePbrMaterial('rivetedNavalSteel', {
+    color: 0x1e293b,
+    roughness: 0.36,
+    metalness: 0.78,
+  });
+  const tallyRedMat = new THREE.MeshStandardMaterial({
+    color: 0xff3b4e,
+    emissive: 0xff1e36,
+    emissiveIntensity: 1.4,
+    roughness: 0.2,
+  });
+  const cyanLedMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    emissive: 0x0ea5e9,
+    emissiveIntensity: 1.15,
+    roughness: 0.22,
+  });
+
+  // Two Studio Broadcast Cameras on tripods just outside the arena corners
+  const cams: THREE.Group[] = [];
+  for (const sx of [-1, 1]) {
+    const camRig = new THREE.Group();
+    camRig.position.set(sx * 12.2, 0.2, 5.8);
+    camRig.rotation.y = sx < 0 ? 0.68 : -0.68;
+
+    const stand = new THREE.Mesh(getStudioPrimitiveGeometry('prim_cylinder'), metalMat);
+    stand.scale.set(0.24, 1.4, 0.24);
+    stand.position.y = 0.7;
+    const camBody = new THREE.Mesh(getStudioPrimitiveGeometry('prim_box'), metalMat);
+    camBody.scale.set(0.65, 0.48, 0.95);
+    camBody.position.set(0, 1.55, 0);
+    const lens = new THREE.Mesh(getStudioPrimitiveGeometry('prim_cylinder'), metalMat);
+    lens.rotation.x = Math.PI / 2;
+    lens.scale.set(0.32, 0.34, 0.32);
+    lens.position.set(0, 1.55, -0.58);
+    const tally = new THREE.Mesh(getStudioPrimitiveGeometry('shader_geosphere'), tallyRedMat);
+    tally.scale.setScalar(0.09);
+    tally.position.set(0, 1.88, -0.25);
+
+    camRig.add(stand, camBody, lens, tally);
+    enableShadows(camRig, true, false);
+    parent.add(camRig);
+    cams.push(camRig);
+  }
+
+  // Geometric icosahedron studio sound-diffuser beacons along rear edge
+  const beacons: THREE.Mesh[] = [];
+  for (const bx of [-9.4, 9.4]) {
+    const b = new THREE.Mesh(getStudioPrimitiveGeometry('prim_icosahedron'), cyanLedMat);
+    b.scale.setScalar(0.38);
+    b.position.set(bx, 1.55, -7.2);
+    parent.add(b);
+    beacons.push(b);
+  }
+
+  updaters.push((dt, time) => {
+    tallyRedMat.emissiveIntensity = 0.6 + Math.abs(Math.sin(time * 4.2)) * 1.1;
+    cyanLedMat.emissiveIntensity = 0.85 + Math.sin(time * 3.0) * 0.35;
+    for (let i = 0; i < cams.length; i++) {
+      const baseYaw = i === 0 ? 0.68 : -0.68;
+      cams[i].rotation.y = baseYaw + Math.sin(time * 0.85 + i * 1.5) * 0.14;
+    }
+    for (const b of beacons) {
+      b.rotation.y += dt * 1.2;
+      b.rotation.x += dt * 0.65;
+    }
+  });
+}
+
 export function buildMapMicroDetails(map: MapId, parent: THREE.Group): MicroDetailHandle {
   const detailGroup = new THREE.Group();
   detailGroup.name = `ArenaMicroDetails_${map}`;
@@ -3011,6 +3082,10 @@ export function buildMapMicroDetails(map: MapId, parent: THREE.Group): MicroDeta
       break;
     case 'north_pole':
       buildNorthPoleDetails(detailGroup, updaters);
+      parent.add(detailGroup);
+      break;
+    case 'studio':
+      buildStudioDetails(detailGroup, updaters);
       parent.add(detailGroup);
       break;
     case 'custom':

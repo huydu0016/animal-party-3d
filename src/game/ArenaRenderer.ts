@@ -45,6 +45,14 @@ import {
   createWoodenSleigh,
 } from './ChristmasAssetLibrary';
 import { buildMapMicroDetails, type MicroDetailHandle } from './ArenaMicroDetailer';
+import {
+  createFluffyStudioMarqueeSign,
+  createStudioCycloramaBackdrop,
+  createStudioEnvFromProbe,
+  createStudioSpotPool,
+  getStudioPrimitiveGeometry,
+  getStudioTexture,
+} from './StudioAssetLibrary';
 
 interface IceTileVisual {
   id: number;
@@ -474,6 +482,13 @@ export class ArenaRenderer {
   private northPoleSleighTrailMat: THREE.MeshBasicMaterial | null = null;
   private northPoleWindmillFan: THREE.Group | null = null;
 
+  // Studio Stage refs
+  private studioSpotBeams: Array<{ group: THREE.Group; baseRotZ: number; phase: number }> = [];
+  private studioFlashRingMat: THREE.MeshBasicMaterial | null = null;
+  private studioCenterPoolMat: THREE.MeshBasicMaterial | null = null;
+  private studioWarningDiscMat: THREE.MeshBasicMaterial | null = null;
+  private studioDiffuserMats: THREE.MeshStandardMaterial[] = [];
+
   public loadMap(map: MapId): void {
     this.buildMap(map, null);
   }
@@ -513,6 +528,8 @@ export class ArenaRenderer {
       this.buildCustomArena(customMap ?? null);
     } else if (map === 'north_pole') {
       this.buildNorthPole();
+    } else if (map === 'studio') {
+      this.buildStudio();
     } else {
       this.buildVolcano();
     }
@@ -703,6 +720,14 @@ export class ArenaRenderer {
       return null;
     }
 
+    if (map === 'studio') {
+      if (Math.abs(x) <= 3.45 && z >= -6.95 && z <= -4.25) return 1.15;
+      if (Math.abs(Math.abs(x) - 6.8) <= 1.85 && z >= -5.65 && z <= -1.95) return 0.75;
+      if (Math.abs(Math.abs(x) - 5.4) <= 1.45 && z >= 2.95 && z <= 5.45) return 0.45;
+      if (Math.abs(x) <= 11.05 && Math.abs(z) <= 8.05) return 0;
+      return null;
+    }
+
     // volcano
     if (isPointInOctagon(x, z, 0, 0, 3.2)) return 0.9;
     if (isPointInOctagon(x, z, 0, 0, 8.8)) return 0;
@@ -770,6 +795,8 @@ export class ArenaRenderer {
       this.updateCustomArena(hazard, dt, time);
     } else if (this.currentMap === 'north_pole') {
       this.updateNorthPole(hazard, dt, time);
+    } else if (this.currentMap === 'studio') {
+      this.updateStudio(hazard, dt, time);
     } else if (this.currentMap === 'volcano') {
       this.updateVolcano(hazard, dt, time);
     }
@@ -801,12 +828,26 @@ export class ArenaRenderer {
     }
   }
 
+  public invalidateStudioEnvCache(): void {
+    this.envCache.delete('studio');
+    this.envCache.delete('menu_studio');
+  }
+
   public createMapEnvironment(
     renderer: THREE.WebGLRenderer,
-    key: MapId | 'menu' | 'podium'
+    key: MapId | 'menu' | 'menu_studio' | 'podium'
   ): THREE.Texture | null {
     const cached = this.envCache.get(key);
     if (cached) return cached;
+
+    if (key === 'studio' || key === 'menu_studio') {
+      const probeRt = createStudioEnvFromProbe(renderer);
+      if (probeRt) {
+        this.envRenderTargets.push(probeRt);
+        this.envCache.set(key, probeRt.texture);
+        return probeRt.texture;
+      }
+    }
 
     try {
       if (!this.envGenerator) {
@@ -817,10 +858,11 @@ export class ArenaRenderer {
       }
 
       const palettes: Record<
-        MapId | 'menu' | 'podium',
+        MapId | 'menu' | 'menu_studio' | 'podium',
         { sky: number; floor: number; key: number; fill: number; rim: number; keyMul: number }
       > = {
         menu: { sky: 0xdff2ff, floor: 0xffe4bc, key: 0xfff6dc, fill: 0x8ad6ff, rim: 0xffc6df, keyMul: 2.2 },
+        menu_studio: { sky: 0x162442, floor: 0x141824, key: 0xfff4de, fill: 0x38bdf8, rim: 0xfbbf24, keyMul: 2.4 },
         podium: { sky: 0x24315c, floor: 0x3b2a58, key: 0xffe28a, fill: 0x56c7ff, rim: 0xff77a9, keyMul: 2.4 },
         submarine: { sky: 0x76d6ff, floor: 0x0b5f80, key: 0xfff6d6, fill: 0x4ce2f0, rim: 0xb8f3ff, keyMul: 2.3 },
         iceberg: { sky: 0xc2f0ff, floor: 0x5fc5eb, key: 0xf4fcff, fill: 0x70e5ff, rim: 0xa5f3d8, keyMul: 2.2 },
@@ -837,6 +879,7 @@ export class ArenaRenderer {
         sky_tower: { sky: 0xff9f73, floor: 0x3b486b, key: 0xffe29a, fill: 0xff82a9, rim: 0x70d6ff, keyMul: 2.3 },
         plaza: { sky: 0x8ae0ff, floor: 0x6bcb77, key: 0xfff7dc, fill: 0x70e5ff, rim: 0xffd166, keyMul: 2.2 },
         north_pole: { sky: 0x16386b, floor: 0xdff5ff, key: 0xffd79e, fill: 0x70d6ff, rim: 0x45e8c8, keyMul: 2.3 },
+        studio: { sky: 0x162442, floor: 0x161c2c, key: 0xfff3db, fill: 0x38bdf8, rim: 0xfbbf24, keyMul: 2.4 },
         custom: { sky: 0x72d6ff, floor: 0x3b82f6, key: 0xfff6dc, fill: 0x60a5fa, rim: 0xffbe5c, keyMul: 2.2 },
       };
 
@@ -1202,6 +1245,8 @@ export class ArenaRenderer {
         return 0x8be0ff;
       case 'north_pole':
         return 0x1b3b6f;
+      case 'studio':
+        return 0x141e38;
       case 'custom': {
         const t = this.activeCustomMap?.theme;
         if (t === 'lava') return 0x5c1d18;
@@ -1718,6 +1763,11 @@ export class ArenaRenderer {
     this.northPoleSleighGroup = null;
     this.northPoleSleighTrailMat = null;
     this.northPoleWindmillFan = null;
+    this.studioSpotBeams = [];
+    this.studioFlashRingMat = null;
+    this.studioCenterPoolMat = null;
+    this.studioWarningDiscMat = null;
+    this.studioDiffuserMats = [];
   }
 
   public dispose(): void {
@@ -12310,6 +12360,285 @@ export class ArenaRenderer {
 
     for (const aurora of this.iceAuroraShaders) {
       aurora.uniforms.uTime.value = time;
+    }
+  }
+
+  private buildStudio(): void {
+    const ditherTex = getStudioTexture('ditherNoise');
+    const spotTex = getStudioTexture('spotFalloff');
+
+    const studioFloorMat = makePbrMaterial('reinforcedConcrete', {
+      color: 0x22293d,
+      roughness: 0.42,
+      metalness: 0.24,
+      repeatX: 4,
+      repeatY: 3,
+    });
+    if (ditherTex) {
+      studioFloorMat.bumpMap = ditherTex;
+      studioFloorMat.bumpScale = 0.012;
+    }
+
+    const trimSteelMat = makePbrMaterial('rivetedNavalSteel', {
+      color: 0x334155,
+      roughness: 0.34,
+      metalness: 0.78,
+    });
+    const goldMat = makePbrMaterial('brushedGoldMetal', {
+      color: 0xfbbf24,
+      roughness: 0.26,
+      metalness: 0.85,
+    });
+    const blockSlateMat = makePbrMaterial('brushedSciFiCarbon', {
+      color: 0x2d374e,
+      roughness: 0.46,
+      metalness: 0.22,
+    });
+
+    // 1) Curved Studio Cyclorama Backdrop from pack_02_studio_stage/stage_backdrop_plane.glb
+    const cyclorama = createStudioCycloramaBackdrop({
+      widthScale: 0.32,
+      depthScale: 0.34,
+      heightScale: 0.32,
+      colorHex: 0x1a243d,
+      emissiveHex: 0x0b1224,
+      opacity: 0.94,
+    });
+    cyclorama.position.set(0, -4.6, -4.5);
+    this.root.add(cyclorama);
+
+    // 2) Main Studio Stage Deck: 22 x 1.4 x 16, top y = 0
+    const mainDeck = new THREE.Mesh(getStudioPrimitiveGeometry('prim_box'), studioFloorMat);
+    mainDeck.scale.set(22.0, 1.4, 16.0);
+    mainDeck.position.set(0, -0.7, 0);
+    mainDeck.receiveShadow = true;
+    mainDeck.castShadow = true;
+    this.root.add(mainDeck);
+    this.floorMeshes.push(mainDeck);
+
+    // Polished metallic studio deck perimeter frame
+    for (const [w, d, x, z] of [
+      [22.36, 0.22, 0, -8.06],
+      [22.36, 0.22, 0, 8.06],
+      [0.22, 16.3, -11.06, 0],
+      [0.22, 16.3, 11.06, 0],
+    ] as const) {
+      const rail = new THREE.Mesh(getStudioPrimitiveGeometry('prim_box'), goldMat);
+      rail.scale.set(w, 0.26, d);
+      rail.position.set(x, -0.06, z);
+      rail.receiveShadow = true;
+      this.root.add(rail);
+    }
+
+    // Center soft spotlight floor pool + Flash Hazard ring
+    const centerPool = createStudioSpotPool(4.7, 0x38bdf8, 0.34);
+    centerPool.position.set(0, 0.008, 0);
+    this.studioCenterPoolMat = centerPool.material as THREE.MeshBasicMaterial;
+    this.root.add(centerPool);
+
+    const flashDiscMat = new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      map: spotTex ?? null,
+      transparent: true,
+      opacity: 0.0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.studioWarningDiscMat = flashDiscMat;
+    const flashDisc = new THREE.Mesh(new THREE.CircleGeometry(4.6, 40).rotateX(-Math.PI / 2), flashDiscMat);
+    flashDisc.position.set(0, 0.012, 0);
+    this.root.add(flashDisc);
+
+    const flashRingMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.55,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.studioFlashRingMat = flashRingMat;
+    const flashRing = new THREE.Mesh(
+      new THREE.RingGeometry(4.35, 4.65, 48).rotateX(-Math.PI / 2),
+      flashRingMat
+    );
+    flashRing.position.set(0, 0.015, 0);
+    this.root.add(flashRing);
+
+    // 3) Playable Studio Pedestal Blocks (using pack_03 prim_box.glb + glowing studio edge trims)
+    const blockSpecs = [
+      { x: 0, y: 0.575, z: -5.6, sx: 6.8, sy: 1.15, sz: 2.6, topY: 1.15, rimCol: 0xfbbf24 },
+      { x: -6.8, y: 0.375, z: -3.8, sx: 3.6, sy: 0.75, sz: 3.6, topY: 0.75, rimCol: 0x38bdf8 },
+      { x: 6.8, y: 0.375, z: -3.8, sx: 3.6, sy: 0.75, sz: 3.6, topY: 0.75, rimCol: 0x38bdf8 },
+      { x: -5.4, y: 0.225, z: 4.2, sx: 2.8, sy: 0.45, sz: 2.4, topY: 0.45, rimCol: 0x38bdf8 },
+      { x: 5.4, y: 0.225, z: 4.2, sx: 2.8, sy: 0.45, sz: 2.4, topY: 0.45, rimCol: 0x38bdf8 },
+    ];
+    for (const b of blockSpecs) {
+      const ped = new THREE.Mesh(getStudioPrimitiveGeometry('prim_box'), blockSlateMat);
+      ped.scale.set(b.sx, b.sy, b.sz);
+      ped.position.set(b.x, b.y, b.z);
+      ped.castShadow = true;
+      ped.receiveShadow = true;
+      this.root.add(ped);
+      this.floorMeshes.push(ped);
+
+      const trim = new THREE.Mesh(
+        getStudioPrimitiveGeometry('prim_box'),
+        new THREE.MeshStandardMaterial({
+          color: b.rimCol,
+          emissive: b.rimCol,
+          emissiveIntensity: 0.55,
+          roughness: 0.25,
+        })
+      );
+      trim.scale.set(b.sx + 0.08, 0.07, b.sz + 0.08);
+      trim.position.set(b.x, b.topY - 0.04, b.z);
+      this.root.add(trim);
+    }
+
+    // 4) Flanking Decorative StudioShowcase Blocks (inspired by pack_02 prop_blocks, clean & no external logos!)
+    for (const sx of [-1, 1]) {
+      const decoPed = new THREE.Mesh(getStudioPrimitiveGeometry('prim_box'), blockSlateMat);
+      decoPed.scale.set(2.4, 2.2, 2.4);
+      decoPed.position.set(sx * 13.6, -0.4, -7.2);
+      decoPed.rotation.y = sx * 0.25;
+      decoPed.rotation.z = sx * 0.04;
+      decoPed.castShadow = true;
+      this.root.add(decoPed);
+
+      const orbMat = new THREE.MeshStandardMaterial({
+        color: 0xe0f2fe,
+        emissive: sx < 0 ? 0x38bdf8 : 0xfbbf24,
+        emissiveIntensity: 1.1,
+        roughness: 0.2,
+      });
+      this.studioDiffuserMats.push(orbMat);
+      const orb = new THREE.Mesh(getStudioPrimitiveGeometry('shader_geosphere'), orbMat);
+      orb.scale.setScalar(0.75);
+      orb.position.set(sx * 13.6, 1.55, -7.2);
+      this.root.add(orb);
+    }
+
+    // 5) Overhead Studio Truss Rig + Softbox Bevel Capsules + Spotlights + FLUFFY BRAWL STUDIO Sign
+    const trussHeight = 7.4;
+    for (const sx of [-1, 1]) {
+      const pillar = new THREE.Mesh(getStudioPrimitiveGeometry('shader_capsule_bevel'), trimSteelMat);
+      pillar.scale.set(0.24, 2.1, 0.24);
+      pillar.position.set(sx * 11.6, 3.6, -7.8);
+      pillar.castShadow = true;
+      this.root.add(pillar);
+    }
+    const topCross = new THREE.Mesh(getStudioPrimitiveGeometry('shader_capsule_bevel'), trimSteelMat);
+    topCross.rotation.z = Math.PI / 2;
+    topCross.scale.set(0.22, 6.2, 0.22);
+    topCross.position.set(0, trussHeight, -7.8);
+    this.root.add(topCross);
+
+    const marquee = createFluffyStudioMarqueeSign('FLUFFY BRAWL', 'PHIM TRƯỜNG STUDIO');
+    marquee.position.set(0, 5.4, -7.9);
+    this.root.add(marquee);
+
+    // 4 Overhead Studio Spotlight Cans + Volumetric Light Beams
+    const spotConeGeo = new THREE.CylinderGeometry(0.18, 2.6, 9.6, 20, 1, true);
+    spotConeGeo.translate(0, -4.8, 0);
+    const spotConfigs = [
+      { x: -7.5, z: -7.6, rz: -0.35, color: 0x38bdf8, phase: 0.0 },
+      { x: -2.6, z: -7.6, rz: -0.14, color: 0xfef08a, phase: 1.5 },
+      { x: 2.6, z: -7.6, rz: 0.14, color: 0xfef08a, phase: 3.1 },
+      { x: 7.5, z: -7.6, rz: 0.35, color: 0x38bdf8, phase: 4.6 },
+    ];
+    for (const sc of spotConfigs) {
+      const sg = new THREE.Group();
+      sg.position.set(sc.x, trussHeight - 0.15, sc.z);
+      sg.rotation.z = sc.rz;
+      sg.rotation.x = 0.42;
+
+      const can = new THREE.Mesh(getStudioPrimitiveGeometry('prim_cylinder'), trimSteelMat);
+      can.scale.set(0.55, 0.45, 0.55);
+      sg.add(can);
+
+      const lensMat = new THREE.MeshStandardMaterial({
+        color: sc.color,
+        emissive: sc.color,
+        emissiveIntensity: 1.35,
+        roughness: 0.15,
+      });
+      this.studioDiffuserMats.push(lensMat);
+      const lens = new THREE.Mesh(getStudioPrimitiveGeometry('shader_geosphere'), lensMat);
+      lens.scale.set(0.24, 0.14, 0.24);
+      lens.position.y = -0.36;
+      sg.add(lens);
+
+      const beamMat = new THREE.MeshBasicMaterial({
+        color: sc.color,
+        map: spotTex ?? null,
+        transparent: true,
+        opacity: 0.12,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const beam = new THREE.Mesh(spotConeGeo, beamMat);
+      beam.position.y = -0.3;
+      sg.add(beam);
+
+      this.root.add(sg);
+      this.studioSpotBeams.push({ group: sg, baseRotZ: sc.rz, phase: sc.phase });
+    }
+
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        this.addCelebrationPyro(sx * 11.4, 0, sz * 8.4, 1.05);
+      }
+    }
+  }
+
+  private updateStudio(hazard: HazardSnapshot | null, _dt: number, time: number): void {
+    const isStudio = hazard?.map === 'studio';
+    const phase = isStudio ? hazard.phase : 'calm';
+    const flashPulse = isStudio ? hazard.flashPulse : 0;
+
+    for (const sb of this.studioSpotBeams) {
+      const sweepSpeed = phase === 'warning' ? 3.2 : 1.1;
+      sb.group.rotation.z = sb.baseRotZ + Math.sin(time * sweepSpeed + sb.phase) * 0.22;
+      sb.group.rotation.x = 0.42 + Math.cos(time * 0.8 + sb.phase) * 0.08;
+    }
+
+    if (this.studioFlashRingMat) {
+      if (phase === 'flash') {
+        this.studioFlashRingMat.color.setHex(0xffffff);
+        this.studioFlashRingMat.opacity = 0.92;
+      } else if (phase === 'warning') {
+        this.studioFlashRingMat.color.setHex(0xfbbf24);
+        this.studioFlashRingMat.opacity = 0.55 + Math.abs(Math.sin(time * 14)) * 0.4;
+      } else {
+        this.studioFlashRingMat.color.setHex(0x38bdf8);
+        this.studioFlashRingMat.opacity = 0.42 + Math.sin(time * 2.8) * 0.1;
+      }
+    }
+
+    if (this.studioWarningDiscMat) {
+      if (phase === 'flash') {
+        this.studioWarningDiscMat.color.setHex(0xe0f2fe);
+        this.studioWarningDiscMat.opacity = 0.55 * flashPulse;
+      } else if (phase === 'warning') {
+        this.studioWarningDiscMat.color.setHex(0xfbbf24);
+        this.studioWarningDiscMat.opacity = 0.14 + Math.abs(Math.sin(time * 14)) * 0.22;
+      } else {
+        this.studioWarningDiscMat.opacity = 0.0;
+      }
+    }
+
+    if (this.studioCenterPoolMat) {
+      this.studioCenterPoolMat.opacity = phase === 'flash' ? 0.58 : 0.32 + Math.sin(time * 2.4) * 0.05;
+    }
+
+    for (const dm of this.studioDiffuserMats) {
+      dm.emissiveIntensity =
+        phase === 'flash'
+          ? 2.2
+          : phase === 'warning'
+          ? 1.3 + Math.sin(time * 16) * 0.5
+          : 1.1;
     }
   }
 

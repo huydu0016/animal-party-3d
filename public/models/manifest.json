@@ -10,5 +10,14 @@
     "dino": "/models/dino.glb",
     "golden": "/models/golden.glb",
     "husky": "/models/husky.glb"
+  },
+  "extras": {
+    "corgi": {
+      "eyesDazed": "/models/corgi/eyes_dazed.glb",
+      "eyesSquint": "/models/corgi/eyes_squint.glb",
+      "xrayFrame": "/models/corgi/xray_frame.glb",
+      "furLayerMask": "/models/corgi/coat_fur_layer_a.png",
+      "furStrands": "/models/corgi/coat_fur_strands.png"
+    }
   }
 }

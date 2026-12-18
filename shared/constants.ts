@@ -730,6 +730,7 @@ export const MAP_IDS: MapId[] = [
   'gauntlet',
   'sky_tower',
   'north_pole',
+  'studio',
 ];
 
 export const MAPS: Record<MapId, MapMetadata> = {
@@ -1026,6 +1027,28 @@ export const MAPS: Record<MapId, MapMetadata> = {
       [5.6, 1.2, 2.6],
       [-2.6, 1.2, 4.2],
       [2.6, 1.2, 4.2],
+    ],
+  },
+  studio: {
+    id: 'studio',
+    name: 'Phim Trường Studio',
+    description:
+      'Đấu trường phim trường ánh đèn sân khấu với các bục khối cao thấp & đèn flash trung tâm!',
+    hazardLabel: 'Đèn sân khấu bùng nổ đẩy lùi vùng trung tâm',
+    friction: 0.6,
+    killY: -5.5,
+    roundDuration: 90,
+    spawnPoints: [
+      [-3.4, 1.2, -1.6],
+      [3.4, 1.2, -1.6],
+      [-3.4, 1.2, 2.2],
+      [3.4, 1.2, 2.2],
+      [-6.8, 1.9, -3.8],
+      [6.8, 1.9, -3.8],
+      [0, 2.3, -5.6],
+      [-5.4, 1.6, 4.2],
+      [5.4, 1.6, 4.2],
+      [0, 1.2, 4.6],
     ],
   },
   plaza: {

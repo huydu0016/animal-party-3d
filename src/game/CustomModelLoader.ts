@@ -14,17 +14,110 @@ export interface CustomGlbFitMeta {
   backZ: number;
 }
 
+export interface CustomModelExtrasConfig {
+  eyesDazed?: string;
+  eyesSquint?: string;
+  xrayFrame?: string;
+  furLayerMask?: string;
+  furStrands?: string;
+}
+
+export interface CustomBoneBinding {
+  bone: THREE.Bone;
+  restLocalQuat: THREE.Quaternion;
+  restWorldQuat: THREE.Quaternion;
+  restPos: THREE.Vector3;
+}
+
+export interface CustomRigExtras {
+  bones: Map<string, CustomBoneBinding>;
+  eyesNeutral: THREE.Object3D[];
+  eyesDazed: THREE.Object3D[];
+  eyesSquint: THREE.Object3D[];
+  xrayMeshes: THREE.Mesh[];
+  furShellMeshes: THREE.Mesh[];
+  coatMeshes: THREE.Mesh[];
+  hasSkeleton: boolean;
+}
+
 interface CachedCustomModel {
   template: THREE.Group;
   animations: THREE.AnimationClip[];
   fit: CustomGlbFitMeta;
+  hasSkeleton: boolean;
 }
 
 export interface CustomModelInstance {
   group: THREE.Object3D;
   mixer: THREE.AnimationMixer | null;
   fit: CustomGlbFitMeta;
+  extras: CustomRigExtras | null;
 }
+
+interface FurShellMaterialSpec {
+  furMaskTex: THREE.Texture;
+  furStrandsTex: THREE.Texture;
+  offset: number;
+  layer: number;
+}
+
+function attachFurShellShader(mat: THREE.MeshPhysicalMaterial, spec: FurShellMaterialSpec): void {
+  mat.userData = { ...(mat.userData ?? {}), furShellSpec: spec };
+  mat.customProgramCacheKey = () => 'hound-fur-shell-v1';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uFurOffset = { value: spec.offset };
+    shader.uniforms.uFurLayer = { value: spec.layer };
+    shader.uniforms.uFurMaskMap = { value: spec.furMaskTex };
+    shader.uniforms.uFurStrandsMap = { value: spec.furStrandsTex };
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uFurOffset;
+        varying vec2 vFurUv;`
+      )
+      .replace(
+        '#include <uv_vertex>',
+        `#include <uv_vertex>
+        vFurUv = uv;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        transformed += normalize(objectNormal) * uFurOffset;`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform sampler2D uFurMaskMap;
+        uniform sampler2D uFurStrandsMap;
+        uniform float uFurLayer;
+        varying vec2 vFurUv;`
+      )
+      .replace(
+        '#include <alphamap_fragment>',
+        `#include <alphamap_fragment>
+        float furMask = texture2D(uFurMaskMap, vFurUv).r;
+        vec4 strandSample = texture2D(uFurStrandsMap, vFurUv * 20.0);
+        float strand = max(strandSample.r, strandSample.g);
+        float furAlpha = smoothstep(uFurLayer - 0.14, uFurLayer + 0.16, strand) * furMask;
+        if (furAlpha < 0.08) discard;
+        diffuseColor.a *= furAlpha * (1.0 - uFurLayer * 0.56);`
+      );
+  };
+  mat.needsUpdate = true;
+}
+
+const RIG_FK_REPARENTS: ReadonlyArray<readonly [string, string]> = [
+  ['rig_spine_b', 'rig_thorax'],
+  ['rig_humerus_l', 'rig_radius_l'],
+  ['rig_humerus_r', 'rig_radius_r'],
+  ['rig_femur_l', 'rig_tibia_l_01'],
+  ['rig_femur_r', 'rig_tibia_r_01'],
+];
 
 function tagSharedGlbTexture(
   tex: THREE.Texture | null | undefined,
@@ -114,21 +207,26 @@ function sanitizeGlbGeometry(geometry: THREE.BufferGeometry): void {
  */
 export class CustomModelLoader {
   private readonly loader = new GLTFLoader();
+  private readonly textureLoader = new THREE.TextureLoader();
   private readonly cache = new Map<AnimalId, CachedCustomModel>();
+  private readonly sharedExtraTextures = new Map<string, THREE.Texture>();
 
   public async initFromManifest(): Promise<void> {
     if (typeof fetch === 'undefined') return;
     try {
       const res = await fetch('/models/manifest.json', { cache: 'no-cache' });
       if (!res.ok) return;
-      const data = (await res.json()) as { models?: Partial<Record<AnimalId, string>> };
+      const data = (await res.json()) as {
+        models?: Partial<Record<AnimalId, string>>;
+        extras?: Partial<Record<AnimalId, CustomModelExtrasConfig>>;
+      };
       if (!data || typeof data.models !== 'object' || !data.models) return;
 
       const jobs: Promise<void>[] = [];
       for (const animal of ANIMAL_IDS) {
         const url = data.models[animal];
         if (typeof url === 'string' && url.trim().length > 0) {
-          jobs.push(this.loadFromUrl(animal, url.trim()));
+          jobs.push(this.loadFromUrl(animal, url.trim(), data.extras?.[animal]));
         }
       }
       await Promise.all(jobs);
@@ -137,13 +235,73 @@ export class CustomModelLoader {
     }
   }
 
-  public async loadFromUrl(animal: AnimalId, url: string): Promise<void> {
+  private async loadExtraGlbScene(url?: string): Promise<THREE.Object3D | null> {
+    if (!url || typeof fetch === 'undefined') return null;
+    try {
+      const res = await fetch(url);
+      if (!res.ok) return null;
+      const buffer = await res.arrayBuffer();
+      const gltf = await this.loader.parseAsync(buffer, this.baseDir(url));
+      return gltf.scene;
+    } catch {
+      return null;
+    }
+  }
+
+  private loadSharedExtraTexture(url?: string): Promise<THREE.Texture | null> {
+    if (!url || typeof document === 'undefined') return Promise.resolve(null);
+    const existing = this.sharedExtraTextures.get(url);
+    if (existing) return Promise.resolve(existing);
+    return new Promise((resolve) => {
+      this.textureLoader.load(
+        url,
+        (tex) => {
+          tex.flipY = false;
+          tex.wrapS = THREE.RepeatWrapping;
+          tex.wrapT = THREE.RepeatWrapping;
+          tagSharedGlbTexture(tex, false, 2);
+          this.sharedExtraTextures.set(url, tex);
+          resolve(tex);
+        },
+        undefined,
+        () => resolve(null)
+      );
+    });
+  }
+
+  public async loadFromUrl(
+    animal: AnimalId,
+    url: string,
+    extrasCfg?: CustomModelExtrasConfig
+  ): Promise<void> {
     try {
       const res = await fetch(url);
       if (!res.ok) return;
       const buffer = await res.arrayBuffer();
       const gltf = await this.loader.parseAsync(buffer, this.baseDir(url));
-      this.registerParsedGltf(animal, gltf.scene, gltf.animations ?? []);
+
+      let extraScenes:
+        | {
+            eyesDazed?: THREE.Object3D | null;
+            eyesSquint?: THREE.Object3D | null;
+            xrayFrame?: THREE.Object3D | null;
+            furMaskTex?: THREE.Texture | null;
+            furStrandsTex?: THREE.Texture | null;
+          }
+        | undefined;
+
+      if (extrasCfg) {
+        const [eyesDazed, eyesSquint, xrayFrame, furMaskTex, furStrandsTex] = await Promise.all([
+          this.loadExtraGlbScene(extrasCfg.eyesDazed),
+          this.loadExtraGlbScene(extrasCfg.eyesSquint),
+          this.loadExtraGlbScene(extrasCfg.xrayFrame),
+          this.loadSharedExtraTexture(extrasCfg.furLayerMask),
+          this.loadSharedExtraTexture(extrasCfg.furStrands),
+        ]);
+        extraScenes = { eyesDazed, eyesSquint, xrayFrame, furMaskTex, furStrandsTex };
+      }
+
+      this.registerParsedGltf(animal, gltf.scene, gltf.animations ?? [], extraScenes);
     } catch {
       // Ignore invalid/unreadable manifest model URL
     }
@@ -178,25 +336,93 @@ export class CustomModelLoader {
     const group = SkeletonUtils.clone(cached.template);
     group.userData = { ...(group.userData ?? {}), glbFit: { ...cached.fit } };
 
+    const eyesNeutral: THREE.Object3D[] = [];
+    const eyesDazed: THREE.Object3D[] = [];
+    const eyesSquint: THREE.Object3D[] = [];
+    const xrayMeshes: THREE.Mesh[] = [];
+    const furShellMeshes: THREE.Mesh[] = [];
+    const coatMeshes: THREE.Mesh[] = [];
+    let primarySkeleton: THREE.Skeleton | null = null;
+
     // Clone materials per fighter instance so Skins & chillProgress frost tints never cross-contaminate,
     // while preserving shared geometry & embedded texture references (`userData.sharedCustomGlb = true`).
     group.traverse((obj) => {
+      if (obj instanceof THREE.SkinnedMesh && !primarySkeleton && obj.skeleton) {
+        primarySkeleton = obj.skeleton;
+      }
       if (obj instanceof THREE.Mesh) {
-        obj.castShadow = true;
-        obj.receiveShadow = true;
+        const isFurShell = Boolean(obj.userData?.isCustomFurShell);
+        const isXray = Boolean(obj.userData?.isCustomXrayFrame);
+        obj.castShadow = !isFurShell && !isXray;
+        obj.receiveShadow = !isFurShell && !isXray;
+
+        if (obj.userData?.isCustomEyeNeutral) eyesNeutral.push(obj);
+        if (obj.userData?.isCustomEyeDazed) {
+          obj.visible = false;
+          eyesDazed.push(obj);
+        }
+        if (obj.userData?.isCustomEyeSquint) {
+          obj.visible = false;
+          eyesSquint.push(obj);
+        }
+        if (isXray) {
+          obj.visible = false;
+          xrayMeshes.push(obj);
+        }
+        if (isFurShell) {
+          furShellMeshes.push(obj);
+        }
+        if (obj.userData?.isCustomCoatMesh) {
+          coatMeshes.push(obj);
+        }
+
+        const cloneMat = (mat: THREE.Material): THREE.Material => {
+          const cloned = mat.clone();
+          cloned.userData = { ...(mat.userData ?? {}) };
+          if (
+            cloned instanceof THREE.MeshPhysicalMaterial &&
+            cloned.userData.furShellSpec
+          ) {
+            attachFurShellShader(cloned, cloned.userData.furShellSpec as FurShellMaterialSpec);
+          }
+          return cloned;
+        };
+
         if (Array.isArray(obj.material)) {
-          obj.material = obj.material.map((mat) => {
-            const cloned = mat.clone();
-            cloned.userData = { ...(mat.userData ?? {}) };
-            return cloned;
-          });
+          obj.material = obj.material.map(cloneMat);
         } else if (obj.material) {
-          const cloned = obj.material.clone();
-          cloned.userData = { ...(obj.material.userData ?? {}) };
-          obj.material = cloned;
+          obj.material = cloneMat(obj.material);
         }
       }
     });
+
+    let extras: CustomRigExtras | null = null;
+    if (cached.hasSkeleton && primarySkeleton) {
+      group.updateMatrixWorld(true);
+      const bones = new Map<string, CustomBoneBinding>();
+      const skel: THREE.Skeleton = primarySkeleton;
+      for (const bone of skel.bones) {
+        if (!bone?.name) continue;
+        const restWorldQuat = new THREE.Quaternion();
+        bone.getWorldQuaternion(restWorldQuat);
+        bones.set(bone.name, {
+          bone,
+          restLocalQuat: bone.quaternion.clone(),
+          restWorldQuat,
+          restPos: bone.position.clone(),
+        });
+      }
+      extras = {
+        bones,
+        eyesNeutral,
+        eyesDazed,
+        eyesSquint,
+        xrayMeshes,
+        furShellMeshes,
+        coatMeshes,
+        hasSkeleton: true,
+      };
+    }
 
     let mixer: THREE.AnimationMixer | null = null;
     if (cached.animations.length > 0) {
@@ -208,7 +434,7 @@ export class CustomModelLoader {
         mixer.clipAction(preferred).play();
       }
     }
-    return { group, mixer, fit: { ...cached.fit } };
+    return { group, mixer, fit: { ...cached.fit }, extras };
   }
 
   public dispose(): void {
@@ -216,21 +442,88 @@ export class CustomModelLoader {
       this.disposeTemplate(cached.template);
     }
     this.cache.clear();
+    for (const tex of this.sharedExtraTextures.values()) {
+      tex.dispose();
+    }
+    this.sharedExtraTextures.clear();
   }
 
   public registerParsedGltf(
     animal: AnimalId,
     rawScene: THREE.Object3D,
-    animations: THREE.AnimationClip[] = []
+    animations: THREE.AnimationClip[] = [],
+    extraScenes?: {
+      eyesDazed?: THREE.Object3D | null;
+      eyesSquint?: THREE.Object3D | null;
+      xrayFrame?: THREE.Object3D | null;
+      furMaskTex?: THREE.Texture | null;
+      furStrandsTex?: THREE.Texture | null;
+    }
   ): void {
     this.clearCustomModel(animal);
 
+    // Clean FK reparenting for skinned rigs whose forearm/tibia/thorax sit as siblings
+    rawScene.updateMatrixWorld(true);
+    const namedNodes = new Map<string, THREE.Object3D>();
+    let primarySkinned: THREE.SkinnedMesh | null = null;
+    let rigRoot: THREE.Object3D | null = null;
+    rawScene.traverse((obj) => {
+      if (obj.name) namedNodes.set(obj.name, obj);
+      if (obj.name === 'rig_root') rigRoot = obj;
+      if (obj instanceof THREE.SkinnedMesh && !primarySkinned && obj.skeleton) {
+        primarySkinned = obj;
+      }
+    });
+
+    const primarySkeleton = primarySkinned
+      ? (primarySkinned as THREE.SkinnedMesh).skeleton
+      : null;
+    const hasSkeleton = Boolean(primarySkeleton && primarySkeleton.bones.length > 0);
+
+    if (hasSkeleton) {
+      for (const [parentName, childName] of RIG_FK_REPARENTS) {
+        const p = namedNodes.get(parentName);
+        const c = namedNodes.get(childName);
+        if (p && c && c.parent !== p) {
+          p.attach(c);
+        }
+      }
+      rawScene.updateMatrixWorld(true);
+    }
+
+    // Rebind optional modular rigged parts (dazed eyes, squint eyes, X-ray endoskeleton) onto primarySkeleton
+    if (primarySkeleton && extraScenes) {
+      const attachTarget = rigRoot ?? (primarySkinned as THREE.Object3D | null)?.parent ?? rawScene;
+      const attachExtraPart = (
+        partScene: THREE.Object3D | null | undefined,
+        flagKey: 'isCustomEyeDazed' | 'isCustomEyeSquint' | 'isCustomXrayFrame'
+      ): void => {
+        if (!partScene) return;
+        const skinnedParts: THREE.SkinnedMesh[] = [];
+        partScene.traverse((o) => {
+          if (o instanceof THREE.SkinnedMesh) skinnedParts.push(o);
+        });
+        for (const sm of skinnedParts) {
+          sm.userData = { ...(sm.userData ?? {}), [flagKey]: true };
+          sm.visible = false;
+          attachTarget.add(sm);
+          sm.bind(primarySkeleton, sm.bindMatrix.clone());
+        }
+      };
+      attachExtraPart(extraScenes.eyesDazed, 'isCustomEyeDazed');
+      attachExtraPart(extraScenes.eyesSquint, 'isCustomEyeSquint');
+      attachExtraPart(extraScenes.xrayFrame, 'isCustomXrayFrame');
+    }
+
     const eyeMeshes: THREE.Mesh[] = [];
+    const coatSkinnedMeshes: THREE.SkinnedMesh[] = [];
+    const hasAltEyes = Boolean(extraScenes?.eyesDazed || extraScenes?.eyesSquint);
 
     rawScene.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
-      obj.castShadow = true;
-      obj.receiveShadow = true;
+      const isXrayFrame = Boolean(obj.userData?.isCustomXrayFrame);
+      obj.castShadow = !isXrayFrame;
+      obj.receiveShadow = !isXrayFrame;
       if (obj.geometry) {
         sanitizeGlbGeometry(obj.geometry);
         obj.geometry.userData = { ...(obj.geometry.userData ?? {}), sharedCustomGlb: true };
@@ -248,6 +541,7 @@ export class CustomModelLoader {
       const origList = Array.isArray(obj.material) ? obj.material : [obj.material];
       const upgradedList: THREE.Material[] = [];
       let meshHasEyeMat = false;
+      let meshIsCoat = false;
 
       for (const orig of origList) {
         if (!orig) continue;
@@ -264,13 +558,15 @@ export class CustomModelLoader {
         tagSharedGlbTexture(std.aoMap, false, 2);
 
         const isGlossyEye =
-          origRough <= 0.25 ||
-          /^(Corgi7|Croc8|Croc10|Dino0|Otter4|Golden7|Husky8)$/i.test(meshName) ||
-          /^(Corgi7|Croc8|Croc10|Dino0|Otter4|Golden7|Husky8)$/i.test(matName) ||
-          /eye|pupil|cornea|iris/i.test(meshName) ||
-          /eye|pupil|cornea|iris/i.test(matName);
+          !isXrayFrame &&
+          (origRough <= 0.25 ||
+            /^(Corgi7|Croc8|Croc10|Dino0|Otter4|Golden7|Husky8)$/i.test(meshName) ||
+            /^(Corgi7|Croc8|Croc10|Dino0|Otter4|Golden7|Husky8)$/i.test(matName) ||
+            /eye|pupil|cornea|iris|optics/i.test(meshName) ||
+            /eye|pupil|cornea|iris|optics/i.test(matName));
 
         const isPlushNose =
+          !isXrayFrame &&
           !isGlossyEye &&
           (/^(Corgi6|Otter3|Golden6|Husky7)$/i.test(meshName) ||
             /^(Corgi6|Otter3|Golden6|Husky7)$/i.test(matName) ||
@@ -278,6 +574,7 @@ export class CustomModelLoader {
             /nose|nostril/i.test(matName));
 
         const isClawOrTooth =
+          !isXrayFrame &&
           !isGlossyEye &&
           !isPlushNose &&
           (/^(Croc2|Croc3|Croc5|Dino3|Dino4|Dino5)$/i.test(meshName) ||
@@ -286,6 +583,7 @@ export class CustomModelLoader {
             /tooth|teeth|claw|fang/i.test(matName));
 
         const isCollarHardware =
+          !isXrayFrame &&
           !isGlossyEye &&
           !isPlushNose &&
           !isClawOrTooth &&
@@ -296,20 +594,34 @@ export class CustomModelLoader {
 
         if (isGlossyEye) {
           meshHasEyeMat = true;
+        } else if (!isXrayFrame && !isPlushNose && !isClawOrTooth && !isCollarHardware) {
+          meshIsCoat = true;
         }
 
-        let roughness = Math.max(origRough, 0.84);
+        let roughness = std.roughnessMap ? Math.max(origRough, 0.88) : Math.max(origRough, 0.84);
         let metalness = 0.0;
         let envMapIntensity = 0.62;
         let clearcoat = 0.0;
         let clearcoatRoughness = 0.35;
-        let sheen = 0.76;
-        let sheenRoughness = 0.38;
+        let sheen = 0.78;
+        let sheenRoughness = 0.4;
         let ior = 1.5;
         let reflectivity = 0.5;
         let side: THREE.Side = std.side ?? THREE.FrontSide;
+        let alphaTest = typeof std.alphaTest === 'number' ? std.alphaTest : 0;
+        let emissive = std.emissive ? std.emissive.clone() : new THREE.Color(0x000000);
+        let emissiveIntensity = typeof std.emissiveIntensity === 'number' ? std.emissiveIntensity : 1;
 
-        if (isGlossyEye) {
+        if (isXrayFrame) {
+          roughness = 0.36;
+          metalness = 0.08;
+          envMapIntensity = 1.1;
+          clearcoat = 0.25;
+          clearcoatRoughness = 0.24;
+          sheen = 0.0;
+          emissive = new THREE.Color(0x38bdf8);
+          emissiveIntensity = 0.72;
+        } else if (isGlossyEye) {
           // Rich wet-glass Pixar acrylic eye finish (roughness <= 0.08, crisp clearcoat catchlight)
           roughness = Math.min(origRough, 0.045);
           metalness = Math.min(origMetal, 0.03);
@@ -319,6 +631,9 @@ export class CustomModelLoader {
           clearcoat = 1.0;
           clearcoatRoughness = 0.02;
           sheen = 0.0;
+          if (alphaTest > 0.38) {
+            alphaTest = 0.36;
+          }
         } else if (isPlushNose) {
           // Soft satin-leathery Pixar plush button nose
           roughness = 0.26;
@@ -338,13 +653,14 @@ export class CustomModelLoader {
           sheen = 0.18;
           sheenRoughness = 0.45;
         } else if (isCollarHardware) {
-          // Clean satin collar strap & brushed charm tag (DoubleSide prevents minor inward-wound tag facets)
-          roughness = isMetalCollarCharm ? 0.38 : 0.56;
-          metalness = isMetalCollarCharm ? 0.36 : Math.min(origMetal, 0.06);
-          envMapIntensity = isMetalCollarCharm ? 0.88 : 0.7;
-          clearcoat = isMetalCollarCharm ? 0.36 : 0.08;
+          // Clean satin collar strap & brushed charm tag (preserve metalnessMap when shipped in GLB!)
+          const hasMrMap = Boolean(std.metalnessMap);
+          roughness = hasMrMap ? Math.max(origRough, 0.82) : isMetalCollarCharm ? 0.38 : 0.56;
+          metalness = hasMrMap ? origMetal : isMetalCollarCharm ? 0.36 : Math.min(origMetal, 0.06);
+          envMapIntensity = isMetalCollarCharm || hasMrMap ? 0.95 : 0.7;
+          clearcoat = isMetalCollarCharm ? 0.36 : 0.1;
           clearcoatRoughness = 0.24;
-          sheen = isMetalCollarCharm ? 0.12 : 0.32;
+          sheen = isMetalCollarCharm ? 0.12 : 0.28;
           sheenRoughness = 0.44;
           side = THREE.DoubleSide;
         }
@@ -358,13 +674,13 @@ export class CustomModelLoader {
           roughnessMap: std.roughnessMap ?? null,
           metalnessMap: std.metalnessMap ?? null,
           aoMap: std.aoMap ?? null,
-          emissive: std.emissive ? std.emissive.clone() : new THREE.Color(0x000000),
+          emissive,
           emissiveMap: std.emissiveMap ?? null,
-          emissiveIntensity: typeof std.emissiveIntensity === 'number' ? std.emissiveIntensity : 1,
+          emissiveIntensity,
           vertexColors: Boolean(std.vertexColors),
           transparent: Boolean(std.transparent),
           opacity: typeof std.opacity === 'number' ? std.opacity : 1,
-          alphaTest: typeof std.alphaTest === 'number' ? std.alphaTest : 0,
+          alphaTest,
           side,
           ior,
           reflectivity,
@@ -378,7 +694,7 @@ export class CustomModelLoader {
           sheenColor: new THREE.Color(0xfff5e6),
         });
 
-        if (isGlossyEye || isPlushNose || isClawOrTooth || isCollarHardware) {
+        if (isXrayFrame || isGlossyEye || isPlushNose || isClawOrTooth || isCollarHardware) {
           phys.userData.noSkin = true;
         } else if (phys.map || phys.vertexColors) {
           phys.userData.isMultiToneVertexFur = true;
@@ -391,7 +707,18 @@ export class CustomModelLoader {
       }
 
       if (meshHasEyeMat) {
-        eyeMeshes.push(obj);
+        if (!obj.userData?.isCustomEyeDazed && !obj.userData?.isCustomEyeSquint) {
+          eyeMeshes.push(obj);
+          if (hasAltEyes) {
+            obj.userData = { ...(obj.userData ?? {}), isCustomEyeNeutral: true };
+          }
+        }
+      }
+      if (meshIsCoat) {
+        obj.userData = { ...(obj.userData ?? {}), isCustomCoatMesh: true };
+        if (obj instanceof THREE.SkinnedMesh) {
+          coatSkinnedMeshes.push(obj);
+        }
       }
       obj.material = Array.isArray(obj.material) ? upgradedList : upgradedList[0];
     });
@@ -427,10 +754,65 @@ export class CustomModelLoader {
     const fit = this.computeGlbFitMeta(wrapper, normBox, eyeMeshes);
     wrapper.userData.glbFit = fit;
 
+    // Optional soft plush fur shells using pack_01 coat_fur_layer_a & coat_fur_strands
+    if (
+      primarySkeleton &&
+      coatSkinnedMeshes.length > 0 &&
+      extraScenes?.furMaskTex &&
+      extraScenes?.furStrandsTex
+    ) {
+      const baseCoat = coatSkinnedMeshes[0];
+      const baseMat = (
+        Array.isArray(baseCoat.material) ? baseCoat.material[0] : baseCoat.material
+      ) as THREE.MeshPhysicalMaterial | undefined;
+      if (baseMat) {
+        const attachTarget = rigRoot ?? baseCoat.parent ?? rawScene;
+        const furLayers = [
+          { layer: 0.28, offset: 0.009 },
+          { layer: 0.56, offset: 0.018 },
+          { layer: 0.84, offset: 0.027 },
+        ];
+        for (let i = 0; i < furLayers.length; i++) {
+          const spec = furLayers[i];
+          const shellMat = new THREE.MeshPhysicalMaterial({
+            name: `fur_shell_${i}`,
+            color: baseMat.color.clone(),
+            map: baseMat.map ?? null,
+            roughness: 0.92,
+            metalness: 0.0,
+            sheen: 0.92,
+            sheenRoughness: 0.44,
+            sheenColor: new THREE.Color(0xfff5e6),
+            transparent: true,
+            opacity: 0.72,
+            depthWrite: false,
+            envMapIntensity: 0.55,
+          });
+          shellMat.userData = { isMultiToneVertexFur: true };
+          attachFurShellShader(shellMat, {
+            furMaskTex: extraScenes.furMaskTex,
+            furStrandsTex: extraScenes.furStrandsTex,
+            offset: spec.offset,
+            layer: spec.layer,
+          });
+
+          const shellMesh = new THREE.SkinnedMesh(baseCoat.geometry, shellMat);
+          shellMesh.name = `fur_shell_${i}`;
+          shellMesh.castShadow = false;
+          shellMesh.receiveShadow = false;
+          shellMesh.frustumCulled = false;
+          shellMesh.userData = { isCustomFurShell: true };
+          attachTarget.add(shellMesh);
+          shellMesh.bind(primarySkeleton, baseCoat.bindMatrix.clone());
+        }
+      }
+    }
+
     this.cache.set(animal, {
       template: wrapper,
       animations,
       fit,
+      hasSkeleton,
     });
   }
 

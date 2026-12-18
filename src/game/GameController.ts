@@ -45,6 +45,7 @@ import type {
   LobbyState,
   MapChoice,
   MapId,
+  MenuStageTheme,
   RosterEntry,
   SkinId,
   SoloMode,
@@ -178,6 +179,7 @@ export class GameController {
   private polaroidDataUrl: string | null = null;
   private graphicsQuality: GraphicsQuality = this.loadGraphicsQuality();
   private snowfallEnabled = this.loadSnowfallPref();
+  private menuStageTheme: MenuStageTheme = this.loadMenuStagePref();
   private photoModeActive = false;
   private pausedByPhotoMode = false;
   private suppressPhotoKeyExitThisTurn = false;
@@ -345,6 +347,7 @@ export class GameController {
     this.scene = new SceneManager(canvasHost);
     this.scene.setGraphicsQuality(this.graphicsQuality);
     this.scene.setSnowfallEnabled(this.snowfallEnabled);
+    this.scene.setMenuStageTheme(this.menuStageTheme);
     this.sound = new SoundManager();
     this.syncBgmTheme(null);
     this.input = new InputManager(this.scene.getCanvas());
@@ -432,6 +435,7 @@ export class GameController {
       onSnapPhoto: () => this.snapPhotoModePolaroid(),
       onAdjustPhotoZoom: (delta) => this.adjustPhotoModeZoom(delta),
       onToggleSnowfall: () => this.toggleSnowfall(),
+      onToggleMenuStage: () => this.toggleMenuStageTheme(),
       onSaveKeybinds: (cfg) => this.handleSaveKeybinds(cfg),
       onResetKeybinds: () => this.handleResetKeybinds(),
       onSelectControlPreset: (preset) => this.handleSelectControlPreset(preset),
@@ -485,6 +489,7 @@ export class GameController {
       bgmEnabled: this.sound.isBgmEnabled(),
       quality: this.graphicsQuality,
       snowfallEnabled: this.snowfallEnabled,
+      menuStageTheme: this.menuStageTheme,
     });
 
     void this.prefetchLanInfo();
@@ -2471,6 +2476,7 @@ export class GameController {
       bgmEnabled: this.sound.isBgmEnabled(),
       quality: this.graphicsQuality,
       snowfallEnabled: this.snowfallEnabled,
+      menuStageTheme: this.menuStageTheme,
     });
   }
 
@@ -2976,13 +2982,20 @@ export class GameController {
                                           sleighZ: r2(snap.hazard.sleighZ),
                                           hearthRadius: r2(snap.hazard.hearthRadius),
                                         }
-                                      : {
-                                          ...snap.hazard,
-                                          windX: r2(snap.hazard.windX),
-                                          windZ: r2(snap.hazard.windZ),
-                                          windStrength: r2(snap.hazard.windStrength),
-                                          planeTiltZ: r2(snap.hazard.planeTiltZ),
-                                        };
+                                      : snap.hazard.map === 'studio'
+                                        ? {
+                                            ...snap.hazard,
+                                            time: r2(snap.hazard.time),
+                                            spotlightAngle: r2(snap.hazard.spotlightAngle),
+                                            flashPulse: r2(snap.hazard.flashPulse),
+                                          }
+                                        : {
+                                            ...snap.hazard,
+                                            windX: r2(snap.hazard.windX),
+                                            windZ: r2(snap.hazard.windZ),
+                                            windStrength: r2(snap.hazard.windStrength),
+                                            planeTiltZ: r2(snap.hazard.planeTiltZ),
+                                          };
 
     return {
       ...snap,
@@ -3327,6 +3340,32 @@ export class GameController {
     this.ui.syncSnowfallButton(this.snowfallEnabled);
     this.ui.showInfoToast(
       this.snowfallEnabled ? '❄️ Hiệu ứng tuyết rơi: BẬT' : '❄️ Hiệu ứng tuyết rơi: TẮT'
+    );
+  }
+
+  private loadMenuStagePref(): MenuStageTheme {
+    try {
+      return window.localStorage?.getItem('fb_menu_stage') === 'studio' ? 'studio' : 'christmas';
+    } catch {
+      return 'christmas';
+    }
+  }
+
+  private toggleMenuStageTheme(): void {
+    this.sound.unlock();
+    this.sound.playUiClick();
+    this.menuStageTheme = this.menuStageTheme === 'studio' ? 'christmas' : 'studio';
+    try {
+      window.localStorage?.setItem('fb_menu_stage', this.menuStageTheme);
+    } catch {
+      // ignore storage failure
+    }
+    this.scene.setMenuStageTheme(this.menuStageTheme);
+    this.ui.syncMenuStageButton(this.menuStageTheme);
+    this.ui.showInfoToast(
+      this.menuStageTheme === 'studio'
+        ? '🎬 Đã đổi nền Menu: Phim Trường Studio!'
+        : '🎄 Đã đổi nền Menu: Vườn Tuyết Giáng Sinh!'
     );
   }
 

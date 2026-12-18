@@ -197,6 +197,14 @@ function compactHazard(h: HazardSnapshot): HazardSnapshot {
       hearthRadius: r2(h.hearthRadius),
     };
   }
+  if (h.map === 'studio') {
+    return {
+      ...h,
+      time: r2(h.time),
+      spotlightAngle: r2(h.spotlightAngle),
+      flashPulse: r2(h.flashPulse),
+    };
+  }
   return {
     ...h,
     windX: r2(h.windX),

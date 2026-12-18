@@ -447,6 +447,7 @@ function verifyMapSimulation(mapId: MapId): void {
   let sawBlackholePull = false;
   let sawCandyBelt = false;
   let sawNorthPoleBelt = false;
+  let sawStudioFlash = false;
   let sawGauntletActive = false;
   let sawSkyTowerTiles = false;
   let sawElimination = false;
@@ -517,6 +518,8 @@ function verifyMapSimulation(mapId: MapId): void {
       if (Math.abs(snap.hazard.beltOffset) > 0.1) sawCandyBelt = true;
     } else if (snap.hazard.map === 'north_pole') {
       if (Math.abs(snap.hazard.beltOffset) > 0.1) sawNorthPoleBelt = true;
+    } else if (snap.hazard.map === 'studio') {
+      if (snap.hazard.phase === 'flash' && snap.hazard.flashPulse > 0.1) sawStudioFlash = true;
     } else if (snap.hazard.map === 'gauntlet') {
       if (Math.abs(snap.hazard.sweeperAngle1) > 0.1 && Math.abs(snap.hazard.beltOffset) > 0.05) {
         sawGauntletActive = true;
@@ -544,6 +547,7 @@ function verifyMapSimulation(mapId: MapId): void {
       if (mapId === 'pirate' && sawPirateWave) break;
       if (mapId === 'blackhole' && sawBlackholePull) break;
       if (mapId === 'candy_factory' && sawCandyBelt) break;
+      if (mapId === 'studio' && sawStudioFlash) break;
     }
     if (tick >= 600 && (mapId === 'stadium' || mapId === 'ice_rink')) break;
   }
@@ -686,6 +690,8 @@ function verifyMapSimulation(mapId: MapId): void {
     assert.ok(sawCandyBelt, 'candy_factory: beltOffset should scroll continuously');
   } else if (mapId === 'north_pole') {
     assert.ok(sawNorthPoleBelt, 'north_pole: beltOffset should scroll continuously');
+  } else if (mapId === 'studio') {
+    assert.ok(sawStudioFlash, 'studio: spotlight flash hazard should trigger');
   } else if (mapId === 'gauntlet') {
     assert.ok(sawGauntletActive, 'gauntlet: sweepers and conveyor belt should animate');
   } else if (mapId === 'sky_tower') {
@@ -3067,10 +3073,10 @@ function verifyWave8BNorthPoleAndAwards(): void {
 
 function verifyWave10B10PlayerAndControls(): void {
   console.log(
-    '2i. Verifying Wave 10B (16x10=160 spawns over solid ground, 10P stress across 5 arenas + 5v5 teams + Boss HP scaling + buffers/turnaround/auto-aim)...',
+    '2i. Verifying Wave 10B (17x10=170 spawns over solid ground, 10P stress across 5 arenas + 5v5 teams + Boss HP scaling + buffers/turnaround/auto-aim)...',
   );
 
-  // 1) Verify ALL 16 x 10 = 160 spawn points land cleanly over solid ArenaBuilder ground
+  // 1) Verify ALL 17 x 10 = 170 spawn points land cleanly over solid ArenaBuilder ground
   let verifiedSpawns = 0;
   for (const mapId of Object.keys(MAPS) as MapId[]) {
     const meta = MAPS[mapId];
@@ -3091,7 +3097,7 @@ function verifyWave10B10PlayerAndControls(): void {
     });
     arena.dispose();
   }
-  assert.equal(verifiedSpawns, 160, 'Expected 160 validated spawn points across 16 maps');
+  assert.equal(verifiedSpawns, 170, 'Expected 170 validated spawn points across 17 maps');
 
   // 2) 10-Fighter Stress Simulation Test across north_pole, pirate, submarine, stadium (5v5), and plaza for 320 ticks
   const stressMaps: Array<{ map: MapId; gameMode: 'brawl' | 'teams' | 'plaza' }> = [
@@ -3280,7 +3286,7 @@ function verifyWave10B10PlayerAndControls(): void {
   feelSim.dispose();
 
   console.log(
-    '   ✓ Wave 10B (160 spawns, 10P stress x 5 arenas, 5v5 teams, Boss HP scale, buffers, 1.42x turnaround & +/-22deg auto-aim) verified.',
+    '   ✓ Wave 10B (170 spawns, 10P stress x 5 arenas, 5v5 teams, Boss HP scale, buffers, 1.42x turnaround & +/-22deg auto-aim) verified.',
   );
 }
 
@@ -4163,8 +4169,8 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
 async function main(): Promise<void> {
   assert.equal(ANIMAL_IDS.length, 14, 'Expected 14 animals in ANIMAL_IDS');
   assert.equal(Object.keys(ULTIMATES).length, 14, 'Expected 14 animals in ULTIMATES');
-  assert.equal(MAP_IDS.length, 14, 'Expected 14 maps in MAP_IDS');
-  assert.equal(Object.keys(MAPS).length, 16, 'Expected 16 total maps in MAPS');
+  assert.equal(MAP_IDS.length, 15, 'Expected 15 maps in MAP_IDS');
+  assert.equal(Object.keys(MAPS).length, 17, 'Expected 17 total maps in MAPS');
   assert.equal(WEAPON_TYPES.length, 13, 'Expected 13 weapon types in WEAPON_TYPES');
   verifyScriptedCombatAndWeapons();
   for (const mapId of MAP_IDS) {

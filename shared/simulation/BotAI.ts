@@ -556,6 +556,18 @@ export class BotAI {
           }
         }
       }
+    } else if (snapshot.hazard.map === 'studio') {
+      if (snapshot.hazard.phase !== 'calm' && Math.hypot(bot.x, bot.z) < 4.8 && bot.y < 0.45) {
+        hazardUrgent = true;
+        const targetX = bot.x >= 0 ? 6.8 : -6.8;
+        const targetZ = -3.8;
+        const dx = targetX - bot.x;
+        const dz = targetZ - bot.z;
+        const d = Math.hypot(dx, dz) || 1;
+        moveX = dx / d;
+        moveZ = dz / d;
+        sprint = bot.stamina > 12 && !bot.exhausted;
+      }
     } else if (snapshot.hazard.map === 'north_pole') {
       const np = snapshot.hazard;
       if (np.blizzardActive && (bot.chillProgress ?? 0) > 0.35) {
@@ -1394,6 +1406,12 @@ export class BotAI {
       return { x: 0, z: 0 };
     }
     if (snapshot.hazard.map === 'candy_factory' || snapshot.hazard.map === 'ice_rink' || snapshot.hazard.map === 'plaza') {
+      return { x: 0, z: 0 };
+    }
+    if (snapshot.hazard.map === 'studio') {
+      if (snapshot.hazard.phase !== 'calm') {
+        return bot.x >= 0 ? { x: 6.8, z: -3.8 } : { x: -6.8, z: -3.8 };
+      }
       return { x: 0, z: 0 };
     }
     if (snapshot.hazard.map === 'north_pole') {

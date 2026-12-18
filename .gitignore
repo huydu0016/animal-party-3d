@@ -2,5 +2,8 @@ node_modules/
 dist/
 .share-url.json
 package-lock.json
+3d_assets_pack/
+extracted_models/
+models_dl/
 .DS_Store
 *.log

@@ -61,6 +61,7 @@ import type {
   MapChoice,
   MapId,
   MapVoteSnapshot,
+  MenuStageTheme,
   PublicRoomInfo,
   SessionLeaderEntry,
   SkinId,
@@ -234,6 +235,7 @@ export interface UIManagerCallbacks {
   onSnapPhoto?: () => void;
   onAdjustPhotoZoom?: (delta: number) => void;
   onToggleSnowfall?: () => void;
+  onToggleMenuStage?: () => void;
   onSaveKeybinds?: (cfg: KeybindConfig) => void;
   onResetKeybinds?: () => KeybindConfig;
   onSelectControlPreset?: (preset: ControlPresetId) => KeybindConfig;
@@ -286,6 +288,7 @@ const MAP_EMOJI: Record<MapId, string> = {
   candy_factory: '🍬',
   ice_rink: '🏒',
   north_pole: '🎅',
+  studio: '🎬',
   gauntlet: '🏃',
   sky_tower: '🗼',
   plaza: '🎡',
@@ -337,6 +340,7 @@ export class UIManager {
   private muted = false;
   private bgmEnabled = true;
   private snowfallEnabled = true;
+  private menuStageTheme: MenuStageTheme = 'christmas';
   private photoModeActive = false;
   private quality: GraphicsQuality = 'high';
   private controlsCollapsed = false;
@@ -356,6 +360,8 @@ export class UIManager {
   private menuMuteBtn: HTMLButtonElement | null = null;
   private menuBgmBtn: HTMLButtonElement | null = null;
   private menuSnowBtn: HTMLButtonElement | null = null;
+  private menuStageBtn: HTMLButtonElement | null = null;
+  private menuSeasonPillEl: HTMLElement | null = null;
   private menuQualityBtn: HTMLButtonElement | null = null;
   private menuTaglineEl: HTMLElement | null = null;
   private menuGlbResetBtn: HTMLButtonElement | null = null;
@@ -530,6 +536,7 @@ export class UIManager {
     bgmEnabled: boolean;
     quality?: GraphicsQuality;
     snowfallEnabled?: boolean;
+    menuStageTheme?: MenuStageTheme;
   }): void {
     this.screenMode = 'menu';
     this.lobbyPlazaWalkActive = false;
@@ -588,6 +595,9 @@ export class UIManager {
     if (opts.snowfallEnabled !== undefined) {
       this.snowfallEnabled = opts.snowfallEnabled;
     }
+    if (opts.menuStageTheme !== undefined) {
+      this.menuStageTheme = opts.menuStageTheme;
+    }
     if (opts.quality !== undefined) {
       this.quality = opts.quality;
     }
@@ -613,7 +623,9 @@ export class UIManager {
     logo.textContent = '🐾 FLUFFY BRAWL';
     const seasonPill = document.createElement('span');
     seasonPill.className = 'ap-season-pill';
-    seasonPill.textContent = '🎄 Giáng Sinh Ấm Cúng';
+    seasonPill.textContent =
+      this.menuStageTheme === 'studio' ? '🎬 Phim Trường Studio' : '🎄 Giáng Sinh Ấm Cúng';
+    this.menuSeasonPillEl = seasonPill;
     logoRow.append(logo, seasonPill);
     const subRow = document.createElement('div');
     subRow.className = 'ap-sub-row';
@@ -658,6 +670,16 @@ export class UIManager {
     snowBtn.className = `ap-btn ap-btn-xs ap-snow-btn${this.snowfallEnabled ? ' is-active' : ''}`;
     this.menuSnowBtn = snowBtn;
 
+    const stageBtn = this.makeIconBtn(
+      this.menuStageTheme === 'studio' ? '🎬' : '🎄',
+      this.menuStageTheme === 'studio'
+        ? 'Nền Menu: Phim Trường Studio (nhấn để đổi Vườn Tuyết)'
+        : 'Nền Menu: Vườn Tuyết Noel (nhấn để đổi Phim Trường Studio)',
+      () => this.callbacks.onToggleMenuStage?.()
+    );
+    stageBtn.className = `ap-btn ap-btn-xs${this.menuStageTheme === 'studio' ? ' is-active' : ''}`;
+    this.menuStageBtn = stageBtn;
+
     this.menuQualityBtn = this.makeQualityBtn((btn) => {
       btn.blur();
       this.callbacks.onToggleQuality();
@@ -676,6 +698,7 @@ export class UIManager {
       rewardsBtn,
       albumBtn,
       keysBtn,
+      stageBtn,
       snowBtn,
       this.menuQualityBtn,
       this.menuMuteBtn,
@@ -2984,6 +3007,22 @@ export class UIManager {
       this.menuSnowBtn.textContent = enabled ? '❄️' : '🌨️';
       this.menuSnowBtn.classList.toggle('is-active', enabled);
       this.menuSnowBtn.title = enabled ? 'Tuyết rơi: BẬT' : 'Tuyết rơi: TẮT';
+    }
+  }
+
+  syncMenuStageButton(theme: MenuStageTheme): void {
+    this.menuStageTheme = theme;
+    if (this.menuStageBtn) {
+      this.menuStageBtn.textContent = theme === 'studio' ? '🎬' : '🎄';
+      this.menuStageBtn.classList.toggle('is-active', theme === 'studio');
+      this.menuStageBtn.title =
+        theme === 'studio'
+          ? 'Nền Menu: Phim Trường Studio (nhấn để đổi Vườn Tuyết)'
+          : 'Nền Menu: Vườn Tuyết Noel (nhấn để đổi Phim Trường Studio)';
+    }
+    if (this.menuSeasonPillEl) {
+      this.menuSeasonPillEl.textContent =
+        theme === 'studio' ? '🎬 Phim Trường Studio' : '🎄 Giáng Sinh Ấm Cúng';
     }
   }
 
@@ -5788,6 +5827,8 @@ export class UIManager {
     this.menuMuteBtn = null;
     this.menuBgmBtn = null;
     this.menuSnowBtn = null;
+    this.menuStageBtn = null;
+    this.menuSeasonPillEl = null;
     this.menuQualityBtn = null;
     this.menuTaglineEl = null;
     this.menuGlbResetBtn = null;

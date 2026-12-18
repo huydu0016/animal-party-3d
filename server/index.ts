@@ -119,7 +119,11 @@ function sendFile(res: http.ServerResponse, filePath: string): void {
   const ext = path.extname(filePath).toLowerCase();
   const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
   const headers: Record<string, string> = { 'Content-Type': contentType };
-  if (ext === '.html') {
+  if (
+    ext === '.html' ||
+    /[\\/]models[\\/]/.test(filePath) ||
+    /(?:^|[\\/])(sw\.js|manifest\.webmanifest)$/.test(filePath)
+  ) {
     headers['Cache-Control'] = 'no-cache, no-store, must-revalidate';
   } else if (/[\\/]assets[\\/]/.test(filePath)) {
     headers['Cache-Control'] = 'public, max-age=31536000, immutable';

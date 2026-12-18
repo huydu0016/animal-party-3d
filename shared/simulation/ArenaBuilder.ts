@@ -2316,6 +2316,157 @@ export function buildArena(
     };
   }
 
+  if (mapId === 'studio') {
+    // Main polished studio floor: x in [-11, 11], z in [-8, 8], top y = 0
+    arenaBodies.push(createStaticBox(world, arenaMaterial, 22.0, 1.4, 16.0, 0, -0.7, 0));
+    // Rear elevated Director Plinth: x in [-3.4, 3.4], z in [-6.9, -4.3], top y = 1.15
+    arenaBodies.push(createStaticBox(world, arenaMaterial, 6.8, 1.15, 2.6, 0, 0.575, -5.6));
+    // Left & Right raised Studio Blocks: top y = 0.75
+    arenaBodies.push(createStaticBox(world, arenaMaterial, 3.6, 0.75, 3.6, -6.8, 0.375, -3.8));
+    arenaBodies.push(createStaticBox(world, arenaMaterial, 3.6, 0.75, 3.6, 6.8, 0.375, -3.8));
+    // Left & Right front low step blocks: top y = 0.45
+    arenaBodies.push(createStaticBox(world, arenaMaterial, 2.8, 0.45, 2.4, -5.4, 0.225, 4.2));
+    arenaBodies.push(createStaticBox(world, arenaMaterial, 2.8, 0.45, 2.4, 5.4, 0.225, 4.2));
+
+    let time = 0;
+    let cycleTimer = 0;
+    let phase: 'calm' | 'warning' | 'flash' = 'calm';
+    let flashPulse = 0;
+    let flashHitIds = new Set<string>();
+    let warning: string | null = null;
+    const pendingEvents: ArenaHazardEvent[] = [];
+
+    const getSurfaceY = (x: number, z: number): number | null => {
+      if (Math.abs(x) <= 3.4 && z >= -6.9 && z <= -4.3) return 1.15;
+      if (Math.abs(Math.abs(x) - 6.8) <= 1.8 && z >= -5.6 && z <= -2.0) return 0.75;
+      if (Math.abs(Math.abs(x) - 5.4) <= 1.4 && z >= 3.0 && z <= 5.4) return 0.45;
+      if (Math.abs(x) <= 11.0 && Math.abs(z) <= 8.0) return 0.0;
+      return null;
+    };
+
+    const isOverSafeGround = (x: number, z: number, margin = 0): boolean =>
+      isPointInBox2D(x, z, 0, 0, 11.0, 8.0, margin);
+
+    const getSafeDropPoint = (rng: () => number = Math.random) => {
+      const x = (rng() * 2 - 1) * 8.6;
+      const z = (rng() * 2 - 1) * 6.0;
+      return {
+        x,
+        y: getSurfaceY(x, z) ?? 0,
+        z,
+      };
+    };
+
+    return {
+      map: mapId,
+      arenaMaterial,
+      arenaBodies,
+      isOverSafeGround,
+      getSafeDropPoint,
+      getSurfaceY,
+      getKothCenter: () => ({ x: 0, y: 0, z: 0 }),
+      getInitialMapProps: (): MapPropSnapshot[] => [
+        { id: 'pad_studio_l', kind: 'jump_pad', x: -9.0, y: 0, z: 0, rotY: 0, cooldown: 0, activeTimer: 0 },
+        { id: 'pad_studio_r', kind: 'jump_pad', x: 9.0, y: 0, z: 0, rotY: 0, cooldown: 0, activeTimer: 0 },
+        { id: 'btn_studio', kind: 'hazard_button', x: 0, y: 1.15, z: -5.6, rotY: 0, cooldown: 0, activeTimer: 0 },
+      ],
+      triggerHazardSurge() {
+        if (phase === 'calm') {
+          phase = 'warning';
+          cycleTimer = 1.1;
+          warning = '🎬 Đèn Flash Studio Bùng Nổ! Nhảy Lên Bục Cao!';
+        }
+      },
+      updateHazard(dt: number, _roundTimer: number, suddenDeath: boolean) {
+        time += dt;
+        if (phase === 'calm') {
+          flashPulse = Math.max(0, flashPulse - dt * 2.5);
+          cycleTimer += dt;
+          const period = suddenDeath ? 7.5 : 11.5;
+          if (cycleTimer >= period) {
+            cycleTimer = 2.2;
+            phase = 'warning';
+            warning = '🎬 Đèn Flash Sân Khấu Sắp Bùng Nổ! Lên Bục!';
+          }
+        } else if (phase === 'warning') {
+          cycleTimer -= dt;
+          if (cycleTimer <= 0) {
+            phase = 'flash';
+            cycleTimer = 0.75;
+            flashPulse = 1.0;
+            flashHitIds = new Set<string>();
+            warning = '⚡ BÙNG NỔ ÁNH SÁNG STUDIO!';
+            pendingEvents.push({
+              type: 'explosion',
+              x: 0,
+              y: 0.3,
+              z: 0,
+              text: 'FLASH!',
+              intensity: 1.1,
+            });
+          }
+        } else {
+          cycleTimer -= dt;
+          flashPulse = Math.max(0, cycleTimer / 0.75);
+          if (cycleTimer <= 0) {
+            phase = 'calm';
+            cycleTimer = 0;
+            flashPulse = 0;
+            warning = null;
+          }
+        }
+      },
+      getHazardSnapshot(): HazardSnapshot {
+        return {
+          map: 'studio',
+          time,
+          spotlightAngle: time * 0.85,
+          phase,
+          flashPulse,
+          warning,
+        };
+      },
+      getEliminationType(y: number) {
+        return y < MAPS.studio.killY ? 'fallout' : null;
+      },
+      getWindForce() {
+        return { fx: 0, fz: 0 };
+      },
+      getFighterHazardForces(fighters) {
+        if (phase !== 'flash') return [];
+        const forces: ArenaHazardForce[] = [];
+        for (const f of fighters) {
+          if (!f.alive || flashHitIds.has(f.id) || f.y >= 0.35) continue;
+          const distXZ = Math.hypot(f.x, f.z);
+          if (distXZ > 4.6) continue;
+          flashHitIds.add(f.id);
+          const dirX = distXZ > 0.05 ? f.x / distXZ : 0;
+          const dirZ = distXZ > 0.05 ? f.z / distXZ : 1;
+          forces.push({
+            id: f.id,
+            impulseX: dirX * 14.5,
+            impulseY: 9.5,
+            impulseZ: dirZ * 14.5,
+            damage: 12,
+            hitText: 'CHÓI MẮT!',
+          });
+        }
+        return forces;
+      },
+      consumeHazardEvents() {
+        if (pendingEvents.length === 0) return [];
+        return pendingEvents.splice(0, pendingEvents.length);
+      },
+      dispose() {
+        for (const body of arenaBodies) {
+          if (body.world) world.removeBody(body);
+        }
+        world.removeContactMaterial(fighterGroundContact);
+        world.removeContactMaterial(weaponGroundContact);
+      },
+    };
+  }
+
   if (mapId === 'candy_factory') {
     arenaBodies.push(createStaticBox(world, arenaMaterial, 24.0, 1.4, 16.0, 0, -0.7, 0));
 

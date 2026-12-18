@@ -1,4 +1,4 @@
-const CACHE_NAME = 'fluffy-brawl-static-v1';
+const CACHE_NAME = 'fluffy-brawl-static-v2';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(self.skipWaiting());
