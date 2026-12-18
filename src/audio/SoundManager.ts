@@ -216,6 +216,57 @@ export class SoundManager {
     this.bgmTheme = theme;
   }
 
+  public playMenuPreviewMove(
+    move: 'idle' | 'celebrate' | 'punch_combo' | 'dropkick' | 'roundhouse' | 'sprint',
+    animal: AnimalId
+  ): void {
+    if (this.disposed || move === 'idle') return;
+    const ctx = this.readySfxContext();
+    if (!ctx) return;
+
+    const t = ctx.currentTime;
+    switch (move) {
+      case 'celebrate': {
+        this.playAnimalVoice(animal);
+        this.tone(ctx, t + 0.04, 'triangle', 659.25, 659.25, 0.1, 0.12);
+        this.tone(ctx, t + 0.12, 'triangle', 880, 880, 0.12, 0.13);
+        this.tone(ctx, t + 0.21, 'sine', 1174.66, 1318.5, 0.18, 0.12);
+        break;
+      }
+      case 'punch_combo': {
+        this.playJabHit(ctx, 0.85, t + 0.14);
+        this.playCrossPunchHit(ctx, 0.96, t + 0.48);
+        this.playUppercutHit(ctx, 1.08, t + 0.86);
+        break;
+      }
+      case 'dropkick': {
+        this.playAnimalVoice(animal);
+        this.playSongPhiLaunch(ctx, 1.12, t + 0.08);
+        this.playSongPhiImpact(ctx, 1.08, t + 0.34);
+        // Playful bouncy plushie landing thud
+        this.tone(ctx, t + 0.84, 'sine', 148, 62, 0.11, 0.18);
+        this.noiseBurst(ctx, t + 0.84, 0.06, 720, 'lowpass', 0.1, 280);
+        break;
+      }
+      case 'roundhouse': {
+        this.noiseBurst(ctx, t + 0.05, 0.14, 980, 'bandpass', 0.12, 1650);
+        this.playRoundhouseKick(ctx, 1.08, t + 0.18);
+        this.playRoundhouseImpact(ctx, 0.92, t + 0.28);
+        break;
+      }
+      case 'sprint': {
+        const steps = 6;
+        for (let i = 0; i < steps; i++) {
+          const st = t + 0.08 + i * 0.25;
+          const pitch = i % 2 === 0 ? 156 : 138;
+          this.tone(ctx, st, 'sine', pitch, pitch * 0.56, 0.055, 0.1);
+          this.noiseBurst(ctx, st, 0.04, 1150 + (i % 2) * 240, 'bandpass', 0.065, 520);
+        }
+        break;
+      }
+    }
+  }
+
   public playFootstep(map: MapId): void {
     const now = performance.now();
     if (now - this.lastFootstepMs < 190) return;
@@ -536,8 +587,27 @@ export class SoundManager {
         case 'hit': {
           if (ev.text === 'BOING!') {
             this.playBoing(ctx, intensity);
+          } else if (!ev.weaponType && ev.text === 'SONG PHI CƯỚC!') {
+            this.playSongPhiImpact(ctx, intensity);
+          } else if (!ev.weaponType && ev.text === 'ĐÁ XOAY!') {
+            this.playRoundhouseImpact(ctx, intensity);
+          } else if (!ev.weaponType && ev.text === 'ĐÁ THẲNG!') {
+            this.playSnapKickImpact(ctx, intensity);
+          } else if (
+            !ev.weaponType &&
+            (ev.moveVariant === 2 || ev.text === 'MÓC HÀM!' || ev.text === 'MEGA POW!')
+          ) {
+            this.playUppercutHit(ctx, intensity);
+          } else if (!ev.weaponType && (ev.moveVariant === 1 || ev.text === 'CHÁT!')) {
+            this.playCrossPunchHit(ctx, intensity);
+          } else if (!ev.weaponType && (ev.moveVariant === 0 || ev.text === 'BỐP!')) {
+            this.playJabHit(ctx, intensity);
           } else {
             this.playHitWeapon(ctx, ev.weaponType, intensity);
+            if (ev.weaponType && ev.moveVariant === 2) {
+              // Crisp combo finisher accent for 3rd consecutive weapon swing
+              this.noiseBurst(ctx, ctx.currentTime + 0.015, 0.055, 2500, 'bandpass', 0.14 * intensity, 1100);
+            }
           }
           break;
         }
@@ -546,7 +616,20 @@ export class SoundManager {
           break;
         }
         case 'dropkick': {
-          this.playDropkick(ctx, intensity);
+          const kickVariant =
+            ev.moveVariant ??
+            (ev.text === 'SONG PHI CƯỚC!' || intensity >= 1.3
+              ? 2
+              : ev.text === 'ĐÁ XOAY!'
+              ? 1
+              : 0);
+          if (kickVariant === 2) {
+            this.playSongPhiLaunch(ctx, intensity);
+          } else if (kickVariant === 1) {
+            this.playRoundhouseKick(ctx, intensity);
+          } else {
+            this.playSnapKick(ctx, intensity);
+          }
           break;
         }
         case 'grab': {
@@ -1246,11 +1329,102 @@ export class SoundManager {
     this.noiseBurst(ctx, t, 0.045, 900, 'bandpass', 0.15 * intensity);
   }
 
-  private playDropkick(ctx: AudioContext, intensity: number): void {
-    const t = ctx.currentTime;
-    // Fast wind-whoosh sweep
-    this.noiseBurst(ctx, t, 0.22, 1600, 'bandpass', 0.26 * intensity, 420);
-    this.tone(ctx, t, 'sine', 340, 740, 0.14, 0.16 * intensity);
+  private playJabHit(ctx: AudioContext, intensity: number, startTime = ctx.currentTime): void {
+    const t = startTime;
+    // Fast crisp barehand left-jab pop
+    this.tone(ctx, t, 'sine', 230, 82, 0.09, 0.28 * intensity);
+    this.tone(ctx, t, 'triangle', 460, 195, 0.055, 0.16 * intensity);
+    this.noiseBurst(ctx, t, 0.036, 1550, 'bandpass', 0.19 * intensity, 900);
+  }
+
+  private playCrossPunchHit(ctx: AudioContext, intensity: number, startTime = ctx.currentTime): void {
+    const t = startTime;
+    // Snappy right power cross crack + meaty mid thump
+    this.tone(ctx, t, 'sine', 195, 56, 0.135, 0.36 * intensity);
+    this.tone(ctx, t, 'triangle', 390, 130, 0.085, 0.22 * intensity);
+    this.noiseBurst(ctx, t, 0.048, 1950, 'bandpass', 0.26 * intensity, 950);
+  }
+
+  private playUppercutHit(ctx: AudioContext, intensity: number, startTime = ctx.currentTime): void {
+    const t = startTime;
+    // Rising martial-arts uppercut: upward whoosh + deep sub-thump + bright launcher crack
+    this.noiseBurst(ctx, t, 0.12, 900, 'bandpass', 0.22 * intensity, 2600);
+    this.tone(ctx, t, 'sine', 170, 44, 0.2, 0.42 * intensity);
+    this.tone(ctx, t + 0.01, 'triangle', 280, 740, 0.14, 0.2 * intensity);
+    this.noiseBurst(ctx, t + 0.015, 0.055, 2400, 'bandpass', 0.28 * intensity, 1200);
+    this.tone(ctx, t + 0.03, 'sine', 820, 1280, 0.11, 0.12 * intensity);
+  }
+
+  private playSnapKick(ctx: AudioContext, intensity: number, startTime = ctx.currentTime): void {
+    const t = startTime;
+    // Tight crisp front snap-kick cloth whip
+    this.noiseBurst(ctx, t, 0.14, 1850, 'bandpass', 0.24 * intensity, 680);
+    this.tone(ctx, t, 'triangle', 310, 560, 0.09, 0.14 * intensity);
+  }
+
+  private playSnapKickImpact(ctx: AudioContext, intensity: number, startTime = ctx.currentTime): void {
+    const t = startTime;
+    this.tone(ctx, t, 'sine', 205, 62, 0.13, 0.34 * intensity);
+    this.noiseBurst(ctx, t, 0.05, 1700, 'bandpass', 0.24 * intensity, 760);
+    this.tone(ctx, t + 0.01, 'triangle', 480, 210, 0.075, 0.18 * intensity);
+  }
+
+  private playRoundhouseKick(ctx: AudioContext, intensity: number, startTime = ctx.currentTime): void {
+    const t = startTime;
+    // Wide 360° Doppler whirlwind sweep + whipping leg snap
+    this.noiseBurst(ctx, t, 0.24, 920, 'bandpass', 0.28 * intensity, 2350);
+    this.noiseBurst(ctx, t + 0.08, 0.16, 2200, 'bandpass', 0.22 * intensity, 720);
+    this.tonePitchCurve(
+      ctx,
+      t,
+      'sine',
+      [
+        [0, 260],
+        [0.09, 640],
+        [0.2, 340],
+      ],
+      0.22,
+      0.16 * intensity
+    );
+  }
+
+  private playRoundhouseImpact(ctx: AudioContext, intensity: number, startTime = ctx.currentTime): void {
+    const t = startTime;
+    // Crisp spinning heel-crack + punchy wind thud
+    this.tone(ctx, t, 'sine', 180, 50, 0.17, 0.4 * intensity);
+    this.noiseBurst(ctx, t, 0.065, 2250, 'bandpass', 0.3 * intensity, 880);
+    this.tone(ctx, t + 0.012, 'triangle', 620, 240, 0.1, 0.2 * intensity);
+  }
+
+  private playSongPhiLaunch(ctx: AudioContext, intensity: number, startTime = ctx.currentTime): void {
+    const t = startTime;
+    // Iconic SONG PHI CƯỚC aerial launch: rising jet whistle + twin kinetic whoosh!
+    this.noiseBurst(ctx, t, 0.28, 1200, 'bandpass', 0.32 * intensity, 3100);
+    this.noiseBurst(ctx, t + 0.06, 0.22, 2400, 'bandpass', 0.24 * intensity, 680);
+    this.tonePitchCurve(
+      ctx,
+      t,
+      'sine',
+      [
+        [0, 320],
+        [0.09, 860],
+        [0.2, 1180],
+        [0.28, 560],
+      ],
+      0.29,
+      0.2 * intensity
+    );
+    this.tone(ctx, t + 0.03, 'triangle', 210, 95, 0.14, 0.22 * intensity);
+  }
+
+  private playSongPhiImpact(ctx: AudioContext, intensity: number, startTime = ctx.currentTime): void {
+    const t = startTime;
+    // Explosive double-leg Song Phi Cuoc slam: twin layered cracks + heroic sub-boom + comic shimmer
+    this.tone(ctx, t, 'sine', 165, 38, 0.24, 0.46 * intensity);
+    this.noiseBurst(ctx, t, 0.05, 2400, 'bandpass', 0.32 * intensity, 1100);
+    this.noiseBurst(ctx, t + 0.032, 0.065, 2850, 'bandpass', 0.3 * intensity, 1250);
+    this.tone(ctx, t + 0.01, 'triangle', 540, 175, 0.13, 0.24 * intensity);
+    this.tone(ctx, t + 0.035, 'sine', 920, 1420, 0.12, 0.13 * intensity);
   }
 
   private playGrab(ctx: AudioContext): void {

@@ -19,6 +19,8 @@ interface BotMemory {
   guardHoldTimer: number;
   grabHoldTimer: number;
   koMashTimer: number;
+  comboFollowups: number;
+  comboMode: 'punch' | 'kick';
   strafeSign: number;
   rngState: number;
   lastEnemyStates: Map<string, { alive: boolean; action: string }>;
@@ -31,6 +33,7 @@ interface DifficultyTuning {
   attackRange: number;
   dropkickCd: number;
   dropkickChance: number;
+  comboChainChance: number;
   headbuttChance: number;
   koMashInterval: number;
   koHuntRange: number;
@@ -51,8 +54,9 @@ const DIFFICULTY_TUNING: Record<BotDifficulty, DifficultyTuning> = {
     decisionRange: 0.75,
     attackMin: 1.75,
     attackRange: 0.85,
-    dropkickCd: 10.5,
-    dropkickChance: 0.02,
+    dropkickCd: 8.5,
+    dropkickChance: 0.04,
+    comboChainChance: 0.0,
     headbuttChance: 0.07,
     koMashInterval: 0.55,
     koHuntRange: 2.2,
@@ -71,8 +75,9 @@ const DIFFICULTY_TUNING: Record<BotDifficulty, DifficultyTuning> = {
     decisionRange: 0.55,
     attackMin: 1.15,
     attackRange: 0.6,
-    dropkickCd: 7.2,
-    dropkickChance: 0.04,
+    dropkickCd: 4.4,
+    dropkickChance: 0.16,
+    comboChainChance: 0.45,
     headbuttChance: 0.14,
     koMashInterval: 0.34,
     koHuntRange: 3.4,
@@ -91,8 +96,9 @@ const DIFFICULTY_TUNING: Record<BotDifficulty, DifficultyTuning> = {
     decisionRange: 0.34,
     attackMin: 0.66,
     attackRange: 0.36,
-    dropkickCd: 4.2,
-    dropkickChance: 0.1,
+    dropkickCd: 2.8,
+    dropkickChance: 0.25,
+    comboChainChance: 0.68,
     headbuttChance: 0.24,
     koMashInterval: 0.19,
     koHuntRange: 4.8,
@@ -111,8 +117,9 @@ const DIFFICULTY_TUNING: Record<BotDifficulty, DifficultyTuning> = {
     decisionRange: 0.16,
     attackMin: 0.34,
     attackRange: 0.18,
-    dropkickCd: 2.3,
-    dropkickChance: 0.18,
+    dropkickCd: 1.8,
+    dropkickChance: 0.34,
+    comboChainChance: 0.85,
     headbuttChance: 0.34,
     koMashInterval: 0.1,
     koHuntRange: 6.2,
@@ -153,6 +160,8 @@ export class BotAI {
         guardHoldTimer: 0,
         grabHoldTimer: 0,
         koMashTimer: 0,
+        comboFollowups: 0,
+        comboMode: 'punch',
         strafeSign: (seed & 1) === 0 ? 1 : -1,
         rngState: (seed >>> 0) || 123456789,
         lastEnemyStates: new Map(),
@@ -1142,12 +1151,37 @@ export class BotAI {
                 : tuning.dropkickCd;
 
             if (bot.weaponType === 'banana' && enemyDist <= 3.6) {
+              mem.comboFollowups = 0;
               if (this.nextRand(mem) >= tuning.missChance) {
                 punch = true;
               }
               mem.actionCooldown = Math.max(0.75, tuning.attackMin) + this.nextRand(mem) * 0.45;
             } else if (enemyDist <= attackRange && aligned) {
-              if (tuning.missChance > 0 && this.nextRand(mem) < tuning.missChance) {
+              if (!bot.weaponType && mem.comboFollowups > 0) {
+                const wantsKickChain = mem.comboMode === 'kick';
+                const safeForFinisher =
+                  !wantsKickChain ||
+                  mem.comboFollowups > 1 ||
+                  arena.isOverSafeGround(bot.x + fx * 4.4, bot.z + fz * 4.4, 0.55);
+                mem.comboFollowups -= 1;
+                if (wantsKickChain && safeForFinisher) {
+                  dropkick = true;
+                  if (mem.comboFollowups > 0) {
+                    sprint = false;
+                    mem.actionCooldown = 0.56;
+                  } else {
+                    mem.actionCooldown = tuning.attackMin + 0.38;
+                    mem.dropkickCooldown = dropkickReset;
+                  }
+                } else {
+                  punch = true;
+                  mem.actionCooldown =
+                    mem.comboFollowups > 0
+                      ? 0.48
+                      : tuning.attackMin + this.nextRand(mem) * tuning.attackRange;
+                }
+              } else if (tuning.missChance > 0 && this.nextRand(mem) < tuning.missChance) {
+                mem.comboFollowups = 0;
                 mem.actionCooldown = tuning.attackMin + this.nextRand(mem) * tuning.attackRange;
               } else {
                 const roll = this.nextRand(mem);
@@ -1158,39 +1192,60 @@ export class BotAI {
 
                 if (wantsHeadbutt) {
                   headbutt = true;
+                  mem.comboFollowups = 0;
                   mem.actionCooldown = tuning.attackMin + 0.32;
-                } else if (bot.weaponType || roll < 1 - dropkickWeight || mem.dropkickCooldown > 0) {
-                  punch = true;
-                  mem.actionCooldown = tuning.attackMin + this.nextRand(mem) * tuning.attackRange;
                 } else if (
-                  bot.stamina > 32 &&
-                  arena.isOverSafeGround(bot.x + fx * 4.4, bot.z + fz * 4.4, 0.55)
+                  !bot.weaponType &&
+                  mem.dropkickCooldown <= 0 &&
+                  roll >= 1 - dropkickWeight &&
+                  arena.isOverSafeGround(bot.x + fx * 2.2, bot.z + fz * 2.2, 0.4)
                 ) {
+                  // Close-range grounded kick (Front Snap Kick -> Roundhouse -> Song Phi Cuoc chain!)
                   dropkick = true;
-                  mem.actionCooldown = tuning.attackMin + 0.45;
-                  mem.dropkickCooldown = dropkickReset;
+                  sprint = false;
+                  if (this.nextRand(mem) < tuning.comboChainChance) {
+                    mem.comboMode = 'kick';
+                    mem.comboFollowups = this.nextRand(mem) < 0.6 ? 2 : 1;
+                    mem.actionCooldown = 0.52;
+                  } else {
+                    mem.comboFollowups = 0;
+                    mem.actionCooldown = tuning.attackMin + 0.32;
+                    mem.dropkickCooldown = dropkickReset * 0.7;
+                  }
                 } else {
                   punch = true;
-                  mem.actionCooldown = tuning.attackMin + 0.1;
+                  if (!bot.weaponType && this.nextRand(mem) < tuning.comboChainChance) {
+                    mem.comboMode = 'punch';
+                    mem.comboFollowups = this.nextRand(mem) < 0.65 ? 2 : 1;
+                    mem.actionCooldown = 0.48;
+                  } else {
+                    mem.comboFollowups = 0;
+                    mem.actionCooldown = tuning.attackMin + this.nextRand(mem) * tuning.attackRange;
+                  }
                 }
               }
             } else if (
               !bot.weaponType &&
               mem.dropkickCooldown <= 0 &&
-              enemyDist > 2.3 &&
-              enemyDist < 3.6 &&
+              enemyDist > 2.2 &&
+              enemyDist < 4.5 &&
               aligned &&
-              bot.stamina > 35 &&
-              arena.isOverSafeGround(bot.x + fx * 4.5, bot.z + fz * 4.5, 0.55) &&
+              bot.stamina > 28 &&
+              arena.isOverSafeGround(bot.x + fx * 4.6, bot.z + fz * 4.6, 0.55) &&
               this.nextRand(mem) < dropkickWeight
             ) {
+              mem.comboFollowups = 0;
               if (tuning.missChance > 0 && this.nextRand(mem) < tuning.missChance) {
                 mem.actionCooldown = tuning.attackMin + 0.3;
               } else {
+                // Mid-range explosive Flying Song Phi Cuoc dropkick!
+                sprint = true;
                 dropkick = true;
                 mem.actionCooldown = tuning.attackMin + 0.45;
                 mem.dropkickCooldown = dropkickReset;
               }
+            } else {
+              mem.comboFollowups = 0;
             }
           }
         } else {

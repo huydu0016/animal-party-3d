@@ -12,9 +12,21 @@ export type SwingArcStyle =
   | 'mallet'
   | 'haymaker'
   | 'punch'
+  | 'uppercut'
+  | 'kick'
+  | 'roundhouse'
   | 'dropkick'
   | 'charge'
   | 'ultimate';
+
+export type MenuMoveVfxCue =
+  | 'celebrate'
+  | 'punch_jab'
+  | 'punch_cross'
+  | 'punch_uppercut'
+  | 'dropkick'
+  | 'roundhouse'
+  | 'sprint_step';
 
 interface ActorPoseHint {
   x: number;
@@ -164,6 +176,8 @@ interface SwingArcItem {
   edgeGlowMat: THREE.MeshBasicMaterial;
   style: SwingArcStyle;
   baseYaw: number;
+  scaleMul: number;
+  opacityMul: number;
   life: number;
   maxLife: number;
   active: boolean;
@@ -738,6 +752,8 @@ export class VfxManager {
         edgeGlowMat,
         style: 'bat',
         baseYaw: 0,
+        scaleMul: 1,
+        opacityMul: 1,
         life: 0,
         maxLife: 0.22,
         active: false,
@@ -978,14 +994,27 @@ export class VfxManager {
 
       switch (ev.type) {
         case 'hit': {
+          const isHaymaker = ev.text === 'MEGA POW!';
+          const isSongPhiHit = !ev.weaponType && ev.text === 'SONG PHI CƯỚC!';
+          const isRoundhouseHit = !ev.weaponType && ev.text === 'ĐÁ XOAY!';
+          const isSnapKickHit = !ev.weaponType && ev.text === 'ĐÁ THẲNG!';
+          const isKickHit = isSongPhiHit || isRoundhouseHit || isSnapKickHit;
+          const isUppercut =
+            !ev.weaponType && !isKickHit && (ev.moveVariant === 2 || ev.text === 'MÓC HÀM!');
+          const isPowerCross =
+            !ev.weaponType && !isKickHit && (ev.moveVariant === 1 || ev.text === 'CHÁT!');
+          const isWeaponFinisher = Boolean(ev.weaponType) && ev.moveVariant === 2;
           const isHeavy =
             ev.weaponType === 'pan' ||
             ev.weaponType === 'mallet' ||
             ev.weaponType === 'bat' ||
             ev.weaponType === 'shovel' ||
             ev.weaponType === 'nunchucks' ||
-            ev.text === 'MEGA POW!';
-          const isHaymaker = ev.text === 'MEGA POW!';
+            isHaymaker ||
+            isUppercut ||
+            isSongPhiHit ||
+            isRoundhouseHit ||
+            isWeaponFinisher;
 
           // Derive impact direction from attacker -> hit position when available
           let dirX = 0;
@@ -1011,14 +1040,20 @@ export class VfxManager {
             ev.weaponType === 'taser' ||
             ev.weaponType === 'mallet' ||
             isHaymaker;
-          const sparkColors = isHaymaker
-            ? [0xffffff, 0xffd13b, 0xff7b00]
+          const sparkColors = isSongPhiHit
+            ? [0xffffff, 0x38e8ff, 0xffd13b, 0xff9f1c]
+            : isRoundhouseHit || isSnapKickHit
+            ? [0xffffff, 0x72efdd, 0x38e8ff, 0xffe066]
+            : isHaymaker || isUppercut
+            ? [0xffffff, 0xffd13b, 0xff7b00, 0xff595e]
             : ev.weaponType === 'pan' || ev.weaponType === 'shovel'
             ? [0xffffff, 0xffe49c, 0xff9f1c]
             : ev.weaponType === 'taser'
             ? [0xe0f8ff, 0x38e8ff, 0xffd13b]
             : ev.weaponType === 'mallet'
             ? [0xffffff, 0xff5ca8, 0xffd13b]
+            : isPowerCross
+            ? [0xffffff, 0xffe066, 0xff9f1c]
             : [0xffffff, 0xffd13b, 0xff7b00];
           this.spawnDirectionalSparks(
             ev.x,
@@ -1026,11 +1061,36 @@ export class VfxManager {
             ev.z,
             dirX,
             dirZ,
-            isHeavy ? 14 : 9,
+            isSongPhiHit ? 18 : isHeavy ? 14 : 9,
             sparkColors,
-            7.8 * intensity,
+            (isSongPhiHit ? 9.4 : 7.8) * intensity,
             0.34
           );
+          if (isUppercut) {
+            // Rising golden spark fountain for combo uppercut finisher
+            for (let u = 0; u < 7; u++) {
+              const ang = (u / 7) * Math.PI * 2 + Math.random() * 0.4;
+              const hSpd = 1.4 + Math.random() * 2.2;
+              this.spawnSingleParticle({
+                x: ev.x + Math.cos(ang) * 0.16,
+                y: ev.y + 0.24,
+                z: ev.z + Math.sin(ang) * 0.16,
+                vx: Math.cos(ang) * hSpd + dirX * 1.4,
+                vy: 5.4 + Math.random() * 4.2,
+                vz: Math.sin(ang) * hSpd + dirZ * 1.4,
+                color: u % 2 === 0 ? 0xffd13b : 0xff7b00,
+                maxLife: 0.36 + Math.random() * 0.1,
+                delay: 0,
+                gravity: -12.5,
+                drag: 1.6,
+                startScale: 0.92,
+                endScale: 0.12,
+                baseOpacity: 0.96,
+                shape: u % 3 === 0 ? 'streak' : 'spark',
+                alignToVel: u % 3 === 0,
+              });
+            }
+          }
           if (isMetallicHit) {
             this.spawnMetallicSparkShower(
               ev.x,
@@ -1052,7 +1112,7 @@ export class VfxManager {
             ev.y + 0.28,
             ev.z,
             isHeavy ? 7 : 5,
-            [0xffffff, 0xfff3d6],
+            isKickHit ? [0xffffff, 0xe0fbfc] : [0xffffff, 0xfff3d6],
             3.8 * intensity,
             0.38,
             -3,
@@ -1061,52 +1121,99 @@ export class VfxManager {
           );
 
           // Crisp horizontal + angled impact shockwave rings
-          const ringColor = isHaymaker
+          const ringColor = isSongPhiHit
+            ? 0x38e8ff
+            : isRoundhouseHit || isSnapKickHit
+            ? 0x72efdd
+            : isHaymaker || isUppercut
             ? 0xff9f1c
             : ev.weaponType === 'mallet'
             ? 0xff5ca8
             : ev.weaponType === 'pan'
             ? 0x90e0ef
-            : isHeavy
+            : isHeavy || isPowerCross
             ? 0xffd13b
             : 0xffffff;
-          this.spawnRing(ev.x, ev.y + 0.14, ev.z, ringColor, 0.36, 2.35 * intensity, 0.3);
+          this.spawnRing(
+            ev.x,
+            ev.y + 0.14,
+            ev.z,
+            ringColor,
+            0.36,
+            (isSongPhiHit ? 3.1 : 2.35) * intensity,
+            0.3
+          );
           const impactYaw = dirX !== 0 || dirZ !== 0 ? Math.atan2(dirX, dirZ) : Math.random() * Math.PI;
           this.spawnRing(
             ev.x,
             ev.y + 0.36,
             ev.z,
-            0xffffff,
+            isSongPhiHit ? 0xffd13b : isUppercut ? 0xffd13b : 0xffffff,
             0.25,
-            1.85 * intensity,
+            (isSongPhiHit ? 2.8 : isUppercut ? 2.25 : 1.85) * intensity,
             0.24,
-            0.88,
+            0.9,
             0,
-            Math.PI * 0.44,
-            impactYaw
+            isUppercut ? Math.PI * 0.28 : Math.PI * 0.44,
+            impactYaw,
+            isUppercut ? 1.8 : 0
           );
 
           // Comic star burst on heavy/finisher strikes
-          if (isFinisher) {
+          if (isFinisher || isSongPhiHit) {
             this.spawnFinisherStars(ev.x, ev.y + 0.48, ev.z);
           } else if (isHeavy) {
-            this.spawnStarBurst(ev.x, ev.y + 0.42, ev.z, 5, [0xffd13b, 0xffffff], 5.6, 0.38, 1.0);
+            this.spawnStarBurst(
+              ev.x,
+              ev.y + 0.42,
+              ev.z,
+              isUppercut || isRoundhouseHit ? 7 : 5,
+              isRoundhouseHit
+                ? [0x72efdd, 0x38e8ff, 0xffffff]
+                : isUppercut
+                ? [0xff9f1c, 0xffd13b, 0xffffff]
+                : [0xffd13b, 0xffffff],
+              isUppercut || isRoundhouseHit ? 6.4 : 5.6,
+              0.4,
+              isUppercut || isRoundhouseHit ? 1.15 : 1.0
+            );
           }
 
           if (!ev.weaponType && !isHaymaker && actor?.facing !== undefined) {
-            this.spawnSwingArc(
-              actor.x + Math.sin(actor.facing) * 0.22,
-              ev.y + 0.3,
-              actor.z + Math.cos(actor.facing) * 0.22,
-              actor.facing,
-              isFinisher ? 0xff9f1c : 0xffe066,
-              'punch'
-            );
+            if (isSongPhiHit) {
+              this.spawnSwingArc(ev.x, ev.y + 0.32, ev.z, actor.facing, 0xffd13b, 'dropkick');
+            } else if (isRoundhouseHit) {
+              this.spawnSwingArc(ev.x, ev.y + 0.32, ev.z, actor.facing, 0x72efdd, 'roundhouse');
+            } else if (isSnapKickHit) {
+              this.spawnSwingArc(ev.x, ev.y + 0.3, ev.z, actor.facing, 0x72efdd, 'kick');
+            } else if (isUppercut) {
+              this.spawnSwingArc(
+                actor.x + Math.sin(actor.facing) * 0.24,
+                ev.y + 0.22,
+                actor.z + Math.cos(actor.facing) * 0.24,
+                actor.facing,
+                0xff9f1c,
+                'uppercut'
+              );
+            } else {
+              this.spawnSwingArc(
+                actor.x + Math.sin(actor.facing) * 0.22,
+                ev.y + 0.3,
+                actor.z + Math.cos(actor.facing) * 0.22,
+                actor.facing,
+                isFinisher ? 0xff9f1c : isPowerCross ? 0xffd13b : 0xfff3b0,
+                'punch'
+              );
+            }
           }
 
           const defaultText =
             isFinisher || isHaymaker
               ? '💥 CHÍ MẠNG!'
+              : isUppercut
+              ? 'MÓC HÀM!'
+              : isPowerCross
+              ? 'CHÁT!'
               : ev.weaponType === 'pan'
               ? 'BONK!'
               : ev.weaponType === 'bat'
@@ -1114,13 +1221,24 @@ export class VfxManager {
               : ev.weaponType === 'mallet'
               ? 'SQUEAK!'
               : 'POW!';
+          const popupColor = isSongPhiHit
+            ? '#38e8ff'
+            : isRoundhouseHit
+            ? '#72efdd'
+            : isSnapKickHit
+            ? '#90e0ef'
+            : isHaymaker || isUppercut
+            ? '#ff9f1c'
+            : isHeavy || isFinisher || isPowerCross
+            ? '#ffd23f'
+            : '#ffffff';
           this.spawnPopup(
             ev.x,
-            ev.y + 1.02,
+            ev.y + (isSongPhiHit ? 1.18 : 1.02),
             ev.z,
             ev.text ?? defaultText,
-            isHaymaker ? '#ff9f1c' : isHeavy || isFinisher ? '#ffd23f' : '#ffffff',
-            isFinisher || isHaymaker
+            popupColor,
+            isFinisher || isHaymaker || isUppercut || isSongPhiHit || isRoundhouseHit
           );
           break;
         }
@@ -1135,10 +1253,151 @@ export class VfxManager {
         case 'dropkick': {
           const dkActor = ev.actorId && actorPositions ? actorPositions.get(ev.actorId) : undefined;
           const dkYaw = dkActor?.facing ?? Math.atan2(ev.x, ev.z);
-          this.spawnSwingArc(ev.x, ev.y + 0.32, ev.z, dkYaw, 0x38e8ff, 'dropkick');
-          this.spawnDirectionalSparks(ev.x, ev.y + 0.3, ev.z, 0, 0, 12, [0x72efdd, 0xffffff, 0x38e8ff], 6.8, 0.32);
-          this.spawnBurst(ev.x, ev.y + 0.25, ev.z, 6, [0xe0fbfc, 0x72efdd], 4.2, 0.34, -4, 0.95, 'puff');
-          this.spawnRing(ev.x, ev.y + 0.2, ev.z, 0x4cc9f0, 0.3, 2.0, 0.28);
+          const fwdX = Math.sin(dkYaw);
+          const fwdZ = Math.cos(dkYaw);
+          const kickVariant =
+            ev.moveVariant ??
+            (ev.text === 'SONG PHI CƯỚC!' || intensity >= 1.3
+              ? 2
+              : ev.text === 'ĐÁ XOAY!'
+              ? 1
+              : 0);
+
+          if (kickVariant === 2) {
+            // SONG PHI CƯỚC! — Blazing twin cyan+gold flying double-leg dropkick
+            this.spawnSwingArc(ev.x, ev.y + 0.34, ev.z, dkYaw, 0x38e8ff, 'dropkick');
+            this.spawnSwingArc(
+              ev.x + fwdX * 0.24,
+              ev.y + 0.42,
+              ev.z + fwdZ * 0.24,
+              dkYaw,
+              0xffd13b,
+              'dropkick'
+            );
+            this.spawnDirectionalSparks(
+              ev.x,
+              ev.y + 0.34,
+              ev.z,
+              fwdX,
+              fwdZ,
+              16,
+              [0xffffff, 0x38e8ff, 0xffd13b, 0xff9f1c],
+              9.8 * intensity,
+              0.38
+            );
+            this.spawnStarBurst(
+              ev.x + fwdX * 0.22,
+              ev.y + 0.44,
+              ev.z + fwdZ * 0.22,
+              7,
+              [0x38e8ff, 0xffd13b, 0xffffff],
+              6.8,
+              0.42,
+              1.18
+            );
+            this.spawnBurst(
+              ev.x - fwdX * 0.18,
+              ev.y + 0.24,
+              ev.z - fwdZ * 0.18,
+              8,
+              [0xe0fbfc, 0x72efdd, 0xffffff],
+              4.8 * intensity,
+              0.38,
+              -3.5,
+              1.08,
+              'puff'
+            );
+            this.spawnDust(ev.x, ev.y + 0.04, ev.z, dkYaw);
+            // Tilted forward sonic boom ring + golden kinetic shockwave
+            this.spawnRing(
+              ev.x + fwdX * 0.3,
+              ev.y + 0.42,
+              ev.z + fwdZ * 0.3,
+              0x38e8ff,
+              0.36,
+              3.35 * intensity,
+              0.34,
+              0.94,
+              0,
+              Math.PI * 0.48,
+              dkYaw
+            );
+            this.spawnRing(
+              ev.x,
+              ev.y + 0.18,
+              ev.z,
+              0xffd13b,
+              0.38,
+              3.0 * intensity,
+              0.32,
+              0.86,
+              0.03
+            );
+            this.spawnPopup(
+              ev.x,
+              ev.y + 1.24,
+              ev.z,
+              ev.text ?? 'SONG PHI CƯỚC!',
+              '#38e8ff',
+              true
+            );
+          } else if (kickVariant === 1) {
+            // ĐÁ XOAY! — Wide 360° spinning roundhouse whirlwind
+            this.spawnSwingArc(ev.x, ev.y + 0.34, ev.z, dkYaw, 0x4cc9f0, 'roundhouse');
+            this.spawnDirectionalSparks(
+              ev.x,
+              ev.y + 0.34,
+              ev.z,
+              fwdX,
+              fwdZ,
+              13,
+              [0x72efdd, 0xffffff, 0xffe066],
+              8.0 * intensity,
+              0.34
+            );
+            this.spawnBurst(
+              ev.x,
+              ev.y + 0.26,
+              ev.z,
+              7,
+              [0xe0fbfc, 0x72efdd, 0xffffff],
+              4.4 * intensity,
+              0.36,
+              -3,
+              1.0,
+              'puff'
+            );
+            this.spawnRing(ev.x, ev.y + 0.36, ev.z, 0x72efdd, 0.42, 3.05 * intensity, 0.32, 0.92);
+            this.spawnRing(ev.x, ev.y + 0.14, ev.z, 0xe0fbfc, 0.32, 2.35 * intensity, 0.26, 0.72, 0.02);
+          } else {
+            // ĐÁ THẲNG! — Crisp front snap kick
+            this.spawnSwingArc(ev.x, ev.y + 0.3, ev.z, dkYaw, 0x72efdd, 'kick');
+            this.spawnDirectionalSparks(
+              ev.x,
+              ev.y + 0.3,
+              ev.z,
+              fwdX,
+              fwdZ,
+              10,
+              [0xffffff, 0x72efdd, 0x38e8ff],
+              7.2 * intensity,
+              0.3
+            );
+            this.spawnBurst(ev.x, ev.y + 0.24, ev.z, 5, [0xe0fbfc, 0x72efdd], 3.8, 0.32, -4, 0.9, 'puff');
+            this.spawnRing(
+              ev.x + fwdX * 0.22,
+              ev.y + 0.34,
+              ev.z + fwdZ * 0.22,
+              0x4cc9f0,
+              0.26,
+              2.05 * intensity,
+              0.26,
+              0.86,
+              0,
+              Math.PI * 0.42,
+              dkYaw
+            );
+          }
           break;
         }
 
@@ -2105,21 +2364,30 @@ export class VfxManager {
     z: number,
     facing: number,
     colorHex: number,
-    style: SwingArcStyle = 'bat'
+    style: SwingArcStyle = 'bat',
+    options?: { scaleMul?: number; opacityMul?: number; streakMul?: number }
   ): void {
+    const scaleMul = options?.scaleMul ?? 1;
+    const opacityMul = options?.opacityMul ?? 1;
+    const streakMul = options?.streakMul ?? 1;
+
     for (const arc of this.swingArcs) {
       if (arc.active) continue;
       arc.active = true;
       arc.life = 0;
       arc.style = style;
       arc.baseYaw = facing;
+      arc.scaleMul = scaleMul;
+      arc.opacityMul = opacityMul;
 
       arc.outerMat.color.setHex(colorHex);
-      arc.outerMat.opacity = 0.95;
-      arc.coreMat.color.setHex(0xffffff).lerp(arc.outerMat.color, 0.22);
-      arc.coreMat.opacity = 0.96;
-      arc.edgeGlowMat.color.setHex(colorHex).lerp(SWING_EDGE_WARM_TINT, 0.35);
-      arc.edgeGlowMat.opacity = 0.7;
+      arc.outerMat.opacity = 0.95 * opacityMul;
+      arc.coreMat.color
+        .setHex(opacityMul < 0.85 ? colorHex : 0xffffff)
+        .lerp(arc.outerMat.color, opacityMul < 0.85 ? 0.65 : 0.22);
+      arc.coreMat.opacity = (opacityMul < 0.85 ? 0.68 : 0.96) * opacityMul;
+      arc.edgeGlowMat.color.setHex(colorHex).lerp(SWING_EDGE_WARM_TINT, opacityMul < 0.85 ? 0.15 : 0.35);
+      arc.edgeGlowMat.opacity = 0.7 * opacityMul;
       arc.edgeGlowMesh.rotation.set(0, -0.18, 0);
 
       if (style === 'bat') {
@@ -2129,7 +2397,7 @@ export class VfxManager {
         arc.maxLife = 0.25;
         arc.group.position.set(x, y + 0.08, z);
         arc.group.rotation.set(0.06, facing - 1.15, 0);
-        arc.group.scale.setScalar(0.96);
+        arc.group.scale.setScalar(0.96 * scaleMul);
       } else if (style === 'pan') {
         arc.outerMesh.geometry = this.swingArcGeo;
         arc.coreMesh.geometry = this.swingCoreGeo;
@@ -2137,7 +2405,7 @@ export class VfxManager {
         arc.maxLife = 0.22;
         arc.group.position.set(x + Math.sin(facing) * 0.18, y + 0.24, z + Math.cos(facing) * 0.18);
         arc.group.rotation.set(-0.95, facing, Math.PI / 2);
-        arc.group.scale.setScalar(0.92);
+        arc.group.scale.setScalar(0.92 * scaleMul);
       } else if (style === 'mallet') {
         arc.outerMesh.geometry = this.batArcGeo;
         arc.coreMesh.geometry = this.batCoreGeo;
@@ -2145,7 +2413,7 @@ export class VfxManager {
         arc.maxLife = 0.26;
         arc.group.position.set(x + Math.sin(facing) * 0.24, y + 0.26, z + Math.cos(facing) * 0.24);
         arc.group.rotation.set(-1.05, facing, Math.PI / 2);
-        arc.group.scale.setScalar(1.06);
+        arc.group.scale.setScalar(1.06 * scaleMul);
       } else if (style === 'punch') {
         arc.outerMesh.geometry = this.swingArcGeo;
         arc.coreMesh.geometry = this.swingCoreGeo;
@@ -2153,15 +2421,39 @@ export class VfxManager {
         arc.maxLife = 0.18;
         arc.group.position.set(x + Math.sin(facing) * 0.14, y + 0.06, z + Math.cos(facing) * 0.14);
         arc.group.rotation.set(0.24, facing - 0.65, 0.22);
-        arc.group.scale.setScalar(0.76);
-      } else if (style === 'dropkick') {
+        arc.group.scale.setScalar(0.76 * scaleMul);
+      } else if (style === 'uppercut') {
         arc.outerMesh.geometry = this.batArcGeo;
         arc.coreMesh.geometry = this.batCoreGeo;
         arc.edgeGlowMesh.geometry = this.trailRibGeo;
         arc.maxLife = 0.24;
-        arc.group.position.set(x + Math.sin(facing) * 0.18, y + 0.12, z + Math.cos(facing) * 0.18);
-        arc.group.rotation.set(-0.52, facing - 0.35, 0.35);
-        arc.group.scale.setScalar(0.95);
+        arc.group.position.set(x + Math.sin(facing) * 0.2, y + 0.14, z + Math.cos(facing) * 0.2);
+        arc.group.rotation.set(0.85, facing, Math.PI * 0.44);
+        arc.group.scale.setScalar(0.94 * scaleMul);
+      } else if (style === 'kick') {
+        arc.outerMesh.geometry = this.swingArcGeo;
+        arc.coreMesh.geometry = this.swingCoreGeo;
+        arc.edgeGlowMesh.geometry = this.trailRibGeo;
+        arc.maxLife = 0.2;
+        arc.group.position.set(x + Math.sin(facing) * 0.2, y + 0.08, z + Math.cos(facing) * 0.2);
+        arc.group.rotation.set(-0.28, facing - 0.35, 0.52);
+        arc.group.scale.setScalar(0.88 * scaleMul);
+      } else if (style === 'roundhouse') {
+        arc.outerMesh.geometry = this.batArcGeo;
+        arc.coreMesh.geometry = this.batCoreGeo;
+        arc.edgeGlowMesh.geometry = this.trailRibGeo;
+        arc.maxLife = 0.28;
+        arc.group.position.set(x, y + 0.12, z);
+        arc.group.rotation.set(0.08, facing - 1.55, 0.06);
+        arc.group.scale.setScalar(1.14 * scaleMul);
+      } else if (style === 'dropkick') {
+        arc.outerMesh.geometry = this.batArcGeo;
+        arc.coreMesh.geometry = this.batCoreGeo;
+        arc.edgeGlowMesh.geometry = this.trailRibGeo;
+        arc.maxLife = 0.28;
+        arc.group.position.set(x + Math.sin(facing) * 0.22, y + 0.14, z + Math.cos(facing) * 0.22);
+        arc.group.rotation.set(-0.56, facing - 0.35, 0.24);
+        arc.group.scale.setScalar(1.12 * scaleMul);
       } else if (style === 'charge' || style === 'ultimate') {
         arc.outerMesh.geometry = this.batArcGeo;
         arc.coreMesh.geometry = this.batCoreGeo;
@@ -2169,7 +2461,7 @@ export class VfxManager {
         arc.maxLife = style === 'ultimate' ? 0.32 : 0.28;
         arc.group.position.set(x + Math.sin(facing) * 0.2, y + 0.12, z + Math.cos(facing) * 0.2);
         arc.group.rotation.set(style === 'ultimate' ? 0.38 : 0.18, facing - 1.25, style === 'ultimate' ? 0.42 : 0.12);
-        arc.group.scale.setScalar(style === 'ultimate' ? 1.25 : 1.12);
+        arc.group.scale.setScalar((style === 'ultimate' ? 1.25 : 1.12) * scaleMul);
       } else {
         arc.outerMesh.geometry = this.batArcGeo;
         arc.coreMesh.geometry = this.batCoreGeo;
@@ -2177,29 +2469,50 @@ export class VfxManager {
         arc.maxLife = 0.24;
         arc.group.position.set(x + Math.sin(facing) * 0.15, y + 0.06, z + Math.cos(facing) * 0.15);
         arc.group.rotation.set(0.55, facing - 0.75, 0.58);
-        arc.group.scale.setScalar(0.94);
+        arc.group.scale.setScalar(0.94 * scaleMul);
       }
 
       // Swept anime motion-trail speed streaks along the arc fan
-      const streakCount = style === 'punch' ? 4 : style === 'ultimate' || style === 'charge' ? 8 : 6;
+      const rawStreakCount =
+        style === 'punch' || style === 'kick'
+          ? 4
+          : style === 'ultimate' || style === 'charge' || style === 'dropkick' || style === 'roundhouse'
+          ? 8
+          : 6;
+      const streakCount = Math.max(2, Math.round(rawStreakCount * streakMul));
+      const fanSpread = style === 'roundhouse' ? 2.45 : style === 'dropkick' ? 1.15 : 1.4;
       for (let s = 0; s < streakCount; s++) {
-        const fan = facing + ((s / Math.max(1, streakCount - 1)) - 0.5) * 1.4;
-        const spd = (style === 'punch' ? 5.2 : 7.8) + Math.random() * 2.8;
+        const fan = facing + ((s / Math.max(1, streakCount - 1)) - 0.5) * fanSpread;
+        const baseSpd =
+          style === 'punch'
+            ? 5.2
+            : style === 'dropkick'
+            ? 9.2
+            : style === 'roundhouse'
+            ? 8.4
+            : 7.8;
+        const spd = (baseSpd + Math.random() * 2.8) * (opacityMul < 0.85 ? 0.62 : 1);
+        const streakVy =
+          style === 'uppercut'
+            ? (3.4 + Math.random() * 2.6) * (opacityMul < 0.85 ? 0.68 : 1)
+            : style === 'kick'
+            ? 1.4 + Math.random() * 1.4
+            : 0.45 + Math.random() * 1.1;
         this.spawnSingleParticle({
-          x: x + Math.sin(fan) * 0.65,
+          x: x + Math.sin(fan) * 0.65 * scaleMul,
           y: y + 0.16 + Math.random() * 0.22,
-          z: z + Math.cos(fan) * 0.65,
+          z: z + Math.cos(fan) * 0.65 * scaleMul,
           vx: Math.sin(fan) * spd,
-          vy: 0.45 + Math.random() * 1.1,
+          vy: streakVy,
           vz: Math.cos(fan) * spd,
-          color: s % 2 === 0 ? 0xffffff : colorHex,
+          color: opacityMul < 0.85 ? colorHex : s % 2 === 0 ? 0xffffff : colorHex,
           maxLife: 0.22,
           delay: 0,
-          gravity: -2.0,
+          gravity: style === 'uppercut' ? -3.5 : -2.0,
           drag: 3.5,
-          startScale: 0.85,
-          endScale: 0.12,
-          baseOpacity: 0.88,
+          startScale: (style === 'dropkick' || style === 'roundhouse' ? 0.95 : 0.85) * scaleMul,
+          endScale: 0.12 * scaleMul,
+          baseOpacity: 0.88 * opacityMul,
           shape: 'streak',
           alignToVel: true,
         });
@@ -2207,6 +2520,233 @@ export class VfxManager {
 
       arc.group.visible = true;
       break;
+    }
+  }
+
+  private spawnMenuShowcaseSparks(
+    x: number,
+    y: number,
+    z: number,
+    dirX: number,
+    dirZ: number,
+    count: number,
+    colors: number[],
+    speed: number,
+    maxLife: number,
+    upBias = 0.9
+  ): void {
+    const hasDir = dirX !== 0 || dirZ !== 0;
+    const baseYaw = hasDir ? Math.atan2(dirZ, dirX) : 0;
+    for (let i = 0; i < count; i++) {
+      const spread =
+        hasDir && i < Math.ceil(count * 0.72)
+          ? (Math.random() - 0.5) * 1.25
+          : (Math.random() - 0.5) * Math.PI * 2;
+      const theta = baseYaw + spread;
+      const elev = (Math.random() * 0.65 + 0.08) * Math.PI * 0.42;
+      const spd = speed * (0.58 + Math.random() * 0.5);
+      this.spawnSingleParticle({
+        x: x + Math.cos(theta) * 0.14,
+        y,
+        z: z + Math.sin(theta) * 0.14,
+        vx: Math.cos(theta) * Math.cos(elev) * spd,
+        vy: Math.sin(elev) * spd + upBias,
+        vz: Math.sin(theta) * Math.cos(elev) * spd,
+        color: colors[i % colors.length],
+        maxLife: maxLife * (0.78 + Math.random() * 0.35),
+        delay: 0,
+        gravity: -11.5,
+        drag: 2.2,
+        startScale: 0.42 + Math.random() * 0.16,
+        endScale: 0.08,
+        baseOpacity: 0.58,
+        shape: i % 2 === 0 ? 'streak' : 'spark',
+        alignToVel: i % 2 === 0,
+      });
+    }
+  }
+
+  private spawnMenuShowcasePopup(
+    x: number,
+    y: number,
+    z: number,
+    text: string,
+    color: string,
+    priority: boolean
+  ): void {
+    this.spawnPopup(x, y, z, text, color, priority, {
+      baseScale: text.length > 7 ? 1.22 : 1.0,
+      velY: 0.25,
+      maxLife: priority ? 0.86 : 0.72,
+      jitter: 0.04,
+      yOffset: 0,
+    });
+  }
+
+  public spawnCombatMoveShowcase(
+    x: number,
+    y: number,
+    z: number,
+    facing: number,
+    cue: MenuMoveVfxCue
+  ): void {
+    const fwdX = Math.sin(facing);
+    const fwdZ = Math.cos(facing);
+
+    switch (cue) {
+      case 'celebrate': {
+        this.spawnMenuShowcaseSparks(
+          x,
+          y + 0.42,
+          z,
+          0,
+          0,
+          10,
+          [0xffd13b, 0xff9f1c, 0x38bdf8, 0xff5ca8],
+          3.4,
+          0.55,
+          1.4
+        );
+        this.spawnRing(x, y + 0.08, z, 0xffd13b, 0.32, 1.55, 0.36, 0.46);
+        break;
+      }
+      case 'punch_jab': {
+        this.spawnSwingArc(x + fwdX * 0.24, y + 0.34, z + fwdZ * 0.24, facing, 0xffe066, 'punch', {
+          scaleMul: 0.64,
+          opacityMul: 0.5,
+          streakMul: 0.5,
+        });
+        this.spawnMenuShowcaseSparks(
+          x + fwdX * 0.4,
+          y + 0.38,
+          z + fwdZ * 0.4,
+          fwdX,
+          fwdZ,
+          5,
+          [0xffe066, 0xffb703],
+          3.4,
+          0.26
+        );
+        this.spawnMenuShowcasePopup(x - 0.14, y + 0.78, z, 'BỐP!', '#ffffff', false);
+        break;
+      }
+      case 'punch_cross': {
+        this.spawnSwingArc(x + fwdX * 0.26, y + 0.36, z + fwdZ * 0.26, facing, 0xffc300, 'punch', {
+          scaleMul: 0.68,
+          opacityMul: 0.52,
+          streakMul: 0.5,
+        });
+        this.spawnMenuShowcaseSparks(
+          x + fwdX * 0.44,
+          y + 0.4,
+          z + fwdZ * 0.44,
+          fwdX,
+          fwdZ,
+          6,
+          [0xffd13b, 0xff9f1c],
+          4.0,
+          0.28
+        );
+        this.spawnRing(
+          x + fwdX * 0.42,
+          y + 0.38,
+          z + fwdZ * 0.42,
+          0xffd13b,
+          0.22,
+          1.22,
+          0.22,
+          0.44,
+          0,
+          Math.PI * 0.44,
+          facing
+        );
+        this.spawnMenuShowcasePopup(x + 0.14, y + 0.8, z, 'CHÁT!', '#ffe066', false);
+        break;
+      }
+      case 'punch_uppercut': {
+        this.spawnSwingArc(x + fwdX * 0.26, y + 0.26, z + fwdZ * 0.26, facing, 0xe88a18, 'uppercut', {
+          scaleMul: 0.62,
+          opacityMul: 0.5,
+          streakMul: 0.5,
+        });
+        this.spawnMenuShowcaseSparks(
+          x + fwdX * 0.38,
+          y + 0.48,
+          z + fwdZ * 0.38,
+          fwdX,
+          fwdZ,
+          7,
+          [0xffb703, 0xff7b00, 0xff595e],
+          4.2,
+          0.34,
+          2.1
+        );
+        this.spawnRing(x, y + 0.3, z, 0xff9f1c, 0.28, 1.45, 0.28, 0.44, 0, Math.PI * 0.22, facing, 1.1);
+        this.spawnMenuShowcasePopup(x, y + 0.84, z, 'MÓC HÀM!', '#ff9f1c', true);
+        break;
+      }
+      case 'dropkick': {
+        // Single sleek cyan kinetic arc offset cleanly ahead of kicking feet — zero Studio Ultra bloom washout
+        this.spawnSwingArc(x + fwdX * 0.34, y + 0.4, z + fwdZ * 0.34, facing, 0x22c8e8, 'dropkick', {
+          scaleMul: 0.62,
+          opacityMul: 0.48,
+          streakMul: 0.5,
+        });
+        this.spawnMenuShowcaseSparks(
+          x + fwdX * 0.48,
+          y + 0.42,
+          z + fwdZ * 0.48,
+          fwdX,
+          fwdZ,
+          7,
+          [0x38e8ff, 0xffb703, 0x0ea5e9],
+          4.6,
+          0.34,
+          0.6
+        );
+        this.spawnRing(
+          x + fwdX * 0.44,
+          y + 0.42,
+          z + fwdZ * 0.44,
+          0x22c8e8,
+          0.26,
+          1.54,
+          0.3,
+          0.44,
+          0,
+          Math.PI * 0.48,
+          facing
+        );
+        this.spawnRing(x, y + 0.08, z, 0xe8a820, 0.3, 1.48, 0.28, 0.34, 0.03);
+        this.spawnMenuShowcasePopup(x, y + 0.84, z, 'SONG PHI CƯỚC!', '#38e8ff', true);
+        break;
+      }
+      case 'roundhouse': {
+        this.spawnSwingArc(x, y + 0.38, z, facing, 0x2ec4b6, 'roundhouse', {
+          scaleMul: 0.64,
+          opacityMul: 0.48,
+          streakMul: 0.5,
+        });
+        this.spawnMenuShowcaseSparks(
+          x + fwdX * 0.34,
+          y + 0.4,
+          z + fwdZ * 0.34,
+          fwdX,
+          fwdZ,
+          6,
+          [0x72efdd, 0x38bdf8, 0xffd13b],
+          4.0,
+          0.32
+        );
+        this.spawnRing(x, y + 0.38, z, 0x4cc9f0, 0.32, 1.58, 0.3, 0.42);
+        this.spawnBurst(x, y + 0.12, z, 4, [0xe0fbfc, 0x72efdd], 2.6, 0.28, -2.5, 0.68, 'puff');
+        this.spawnMenuShowcasePopup(x, y + 0.82, z, 'ĐÁ XOAY!', '#72efdd', true);
+        break;
+      }
+      case 'sprint_step': {
+        this.spawnDust(x - fwdX * 0.24, y + 0.06, z - fwdZ * 0.24, facing);
+        break;
+      }
     }
   }
 
@@ -3248,35 +3788,53 @@ export class VfxManager {
         continue;
       }
       const t = arc.life / arc.maxLife;
+      const sm = arc.scaleMul;
+      const om = arc.opacityMul;
       if (arc.style === 'bat') {
         arc.group.rotation.y = arc.baseYaw - 1.15 + t * 2.15;
-        arc.group.scale.setScalar(THREE.MathUtils.lerp(0.96, 1.44, t));
+        arc.group.scale.setScalar(THREE.MathUtils.lerp(0.96, 1.44, t) * sm);
       } else if (arc.style === 'pan') {
         arc.group.rotation.x = THREE.MathUtils.lerp(-0.95, 0.42, t);
-        arc.group.scale.setScalar(THREE.MathUtils.lerp(0.92, 1.28, t));
+        arc.group.scale.setScalar(THREE.MathUtils.lerp(0.92, 1.28, t) * sm);
       } else if (arc.style === 'mallet') {
         arc.group.rotation.x = THREE.MathUtils.lerp(-1.05, 0.48, t);
-        arc.group.scale.setScalar(THREE.MathUtils.lerp(1.06, 1.46, t));
+        arc.group.scale.setScalar(THREE.MathUtils.lerp(1.06, 1.46, t) * sm);
       } else if (arc.style === 'punch') {
         arc.group.rotation.y = arc.baseYaw - 0.65 + t * 1.45;
-        arc.group.scale.setScalar(THREE.MathUtils.lerp(0.76, 1.18, t));
+        arc.group.scale.setScalar(THREE.MathUtils.lerp(0.76, 1.18, t) * sm);
+      } else if (arc.style === 'uppercut') {
+        arc.group.rotation.x = THREE.MathUtils.lerp(0.85, -0.78, t);
+        arc.group.scale.setScalar(THREE.MathUtils.lerp(0.94, 1.48, t) * sm);
+      } else if (arc.style === 'kick') {
+        arc.group.rotation.x = THREE.MathUtils.lerp(-0.28, -0.82, t);
+        arc.group.rotation.y = arc.baseYaw - 0.35 + t * 0.95;
+        arc.group.scale.setScalar(THREE.MathUtils.lerp(0.88, 1.26, t) * sm);
+      } else if (arc.style === 'roundhouse') {
+        arc.group.rotation.y = arc.baseYaw - 1.55 + t * 3.45;
+        arc.group.scale.setScalar(THREE.MathUtils.lerp(1.14, 1.68, t) * sm);
       } else if (arc.style === 'dropkick') {
-        arc.group.rotation.x = THREE.MathUtils.lerp(-0.52, 0.36, t);
-        arc.group.rotation.y = arc.baseYaw - 0.35 + t * 1.2;
-        arc.group.scale.setScalar(THREE.MathUtils.lerp(0.95, 1.38, t));
+        arc.group.rotation.x = THREE.MathUtils.lerp(-0.56, 0.32, t);
+        arc.group.rotation.y = arc.baseYaw - 0.35 + t * 1.15;
+        arc.group.scale.setScalar(THREE.MathUtils.lerp(1.12, 1.62, t) * sm);
       } else if (arc.style === 'charge' || arc.style === 'ultimate') {
         arc.group.rotation.y = arc.baseYaw - 1.25 + t * 2.45;
-        arc.group.scale.setScalar(THREE.MathUtils.lerp(arc.style === 'ultimate' ? 1.25 : 1.12, arc.style === 'ultimate' ? 1.85 : 1.62, t));
+        arc.group.scale.setScalar(
+          THREE.MathUtils.lerp(
+            arc.style === 'ultimate' ? 1.25 : 1.12,
+            arc.style === 'ultimate' ? 1.85 : 1.62,
+            t
+          ) * sm
+        );
       } else {
         arc.group.rotation.y = arc.baseYaw - 0.75 + t * 1.65;
         arc.group.rotation.x = THREE.MathUtils.lerp(0.55, -0.45, t);
-        arc.group.scale.setScalar(THREE.MathUtils.lerp(0.94, 1.42, t));
+        arc.group.scale.setScalar(THREE.MathUtils.lerp(0.94, 1.42, t) * sm);
       }
       arc.edgeGlowMesh.rotation.y = -0.18 - t * 0.28;
       const fade = Math.pow(1 - t, 1.25);
-      arc.outerMat.opacity = fade * 0.94;
-      arc.coreMat.opacity = fade * 0.98;
-      arc.edgeGlowMat.opacity = Math.pow(1 - t, 1.55) * 0.7;
+      arc.outerMat.opacity = fade * 0.94 * om;
+      arc.coreMat.opacity = fade * (om < 0.85 ? 0.68 : 0.98) * om;
+      arc.edgeGlowMat.opacity = Math.pow(1 - t, 1.55) * 0.7 * om;
     }
 
     for (const st of this.finisherStars) {
@@ -4120,15 +4678,25 @@ export class VfxManager {
     z: number,
     text: string,
     color: string,
-    priority: boolean
+    priority: boolean,
+    options?: {
+      baseScale?: number;
+      velY?: number;
+      maxLife?: number;
+      jitter?: number;
+      yOffset?: number;
+    }
   ): void {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const cellKey = `${Math.round(x * 0.8)}:${Math.round(z * 0.8)}`;
     const lastAt = this.popupThrottle.get(cellKey) ?? -Infinity;
-    if (!priority && now - lastAt < 110) {
+    if (!priority && !options && now - lastAt < 110) {
       return;
     }
     this.popupThrottle.set(cellKey, now);
+
+    const jitter = options?.jitter ?? 0.75;
+    const yOffset = options?.yOffset ?? (priority ? 0.28 : 0.04);
 
     for (const pop of this.popups) {
       if (pop.active) continue;
@@ -4139,15 +4707,15 @@ export class VfxManager {
       pop.mat.needsUpdate = true;
       pop.active = true;
       pop.life = 0;
-      pop.maxLife = priority ? 0.95 : 0.82;
-      pop.velY = priority ? 1.72 : 1.45;
-      pop.baseScale = text.length > 7 ? 3.05 : 2.52;
-      pop.tilt = (Math.random() - 0.5) * (priority ? 0.16 : 0.08);
+      pop.maxLife = options?.maxLife ?? (priority ? 0.95 : 0.82);
+      pop.velY = options?.velY ?? (priority ? 1.72 : 1.45);
+      pop.baseScale = options?.baseScale ?? (text.length > 7 ? 3.05 : 2.52);
+      pop.tilt = (Math.random() - 0.5) * (options ? 0.05 : priority ? 0.16 : 0.08);
       pop.isPriority = priority;
       pop.sprite.position.set(
-        x + (Math.random() - 0.5) * 0.75,
-        y + (priority ? 0.28 : 0.04),
-        z + (Math.random() - 0.5) * 0.75
+        x + (Math.random() - 0.5) * jitter,
+        y + yOffset,
+        z + (Math.random() - 0.5) * jitter
       );
       pop.sprite.scale.set(0.01, 0.01, 1);
       pop.sprite.visible = true;
@@ -4235,7 +4803,8 @@ export class VfxManager {
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate(-0.04);
-    ctx.font = '900 54px "Baloo 2", "Be Vietnam Pro", system-ui, sans-serif';
+    const fontSize = text.length >= 13 ? 44 : text.length >= 10 ? 48 : 54;
+    ctx.font = `900 ${fontSize}px "Baloo 2", "Be Vietnam Pro", system-ui, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';

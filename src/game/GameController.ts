@@ -58,6 +58,7 @@ import type {
   TransportMode,
   WeaponType,
 } from '../../shared/types';
+import type { MenuPreviewMove } from './AnimalMeshFactory';
 import { GameSimulation } from '../../shared/simulation/GameSimulation';
 import { SoundManager, type BgmTheme } from '../audio/SoundManager';
 import { LocalGameClient, type IGameSession } from '../net/LocalGameClient';
@@ -300,16 +301,28 @@ export class GameController {
     this.pointerDownPos = null;
   };
 
+  private static readonly MENU_PREVIEW_CYCLE: ReadonlyArray<Exclude<MenuPreviewMove, 'idle'>> = [
+    'dropkick',
+    'punch_combo',
+    'roundhouse',
+    'sprint',
+    'celebrate',
+  ];
+  private menuPreviewCycleIdx = 0;
+
   private readonly handleCanvasClick = (): void => {
     this.sound.unlock();
     const wasDragged = this.pointerDragged;
     this.pointerDragged = false;
     this.pointerDownPos = null;
     if (this.screen === 'menu' && !wasDragged) {
-      this.scene.setMenuAnimal(this.selectedAnimal, true, this.selectedAccessory);
-      this.scene.setMenuLoadout(this.selectedLoadout);
-      this.setMenuSkinIfAvailable(this.selectedSkin);
-      this.sound.playAnimalVoice(this.selectedAnimal);
+      const move =
+        GameController.MENU_PREVIEW_CYCLE[
+          this.menuPreviewCycleIdx % GameController.MENU_PREVIEW_CYCLE.length
+        ];
+      this.menuPreviewCycleIdx =
+        (this.menuPreviewCycleIdx + 1) % GameController.MENU_PREVIEW_CYCLE.length;
+      this.handlePreviewMenuMove(move);
     }
   };
 
@@ -438,6 +451,7 @@ export class GameController {
       onAdjustPhotoZoom: (delta) => this.adjustPhotoModeZoom(delta),
       onToggleSnowfall: () => this.toggleSnowfall(),
       onToggleMenuStage: () => this.toggleMenuStageTheme(),
+      onPreviewMenuMove: (move) => this.handlePreviewMenuMove(move),
       onSaveKeybinds: (cfg) => this.handleSaveKeybinds(cfg),
       onResetKeybinds: () => this.handleResetKeybinds(),
       onSelectControlPreset: (preset) => this.handleSelectControlPreset(preset),
@@ -463,6 +477,9 @@ export class GameController {
     });
 
     const prefilledRoom = this.readRoomParam();
+    this.scene.setOnMenuPreviewEnd(() => {
+      this.ui.syncMenuPreviewMove('idle');
+    });
     this.scene.setModeMenu(this.selectedAnimal, this.selectedAccessory);
     this.scene.setMenuLoadout(this.selectedLoadout);
     this.setMenuSkinIfAvailable(this.selectedSkin);
@@ -669,10 +686,19 @@ export class GameController {
     this.scene.setMenuAnimal(safeAnimal, true, this.selectedAccessory);
     this.scene.setMenuLoadout(this.selectedLoadout);
     this.setMenuSkinIfAvailable(this.selectedSkin);
+    this.ui.syncMenuPreviewMove('idle');
     this.ui.setMenuModelLoading(
       !this.scene.hasAnimalModel(safeAnimal) && !this.scene.isManifestSettled()
     );
     this.ui.setCustomModelActive(safeAnimal, this.scene.hasUserAnimalGlbOverride(safeAnimal));
+  }
+
+  private handlePreviewMenuMove(move: MenuPreviewMove): void {
+    this.sound.unlock();
+    if (this.screen !== 'menu') return;
+    this.scene.triggerMenuPreviewMove(move);
+    this.sound.playMenuPreviewMove(move, this.selectedAnimal);
+    this.ui.syncMenuPreviewMove(move);
   }
 
   private handleSelectMenuAccessory(accessory: AccessoryId): void {
@@ -1614,7 +1640,35 @@ export class GameController {
           break;
         case 'hit':
           if (isLocalEvent) {
-            this.input.rumbleGamepad(0.32, 0.52, 85, 0);
+            if (!ev.weaponType && ev.text === 'SONG PHI CƯỚC!') {
+              this.input.rumbleGamepad(0.76, 0.88, 150, 0);
+              this.sound.playCrowdCheer(0.88);
+            } else if (
+              !ev.weaponType &&
+              (ev.text === 'ĐÁ XOAY!' || ev.text === 'MÓC HÀM!' || ev.moveVariant === 2)
+            ) {
+              this.input.rumbleGamepad(0.56, 0.74, 115, 0);
+            } else {
+              this.input.rumbleGamepad(0.32, 0.52, 85, 0);
+            }
+          }
+          break;
+        case 'dropkick':
+          if (isLocalEvent) {
+            const kickVariant =
+              ev.moveVariant ??
+              (ev.text === 'SONG PHI CƯỚC!' || (ev.intensity ?? 1) >= 1.3
+                ? 2
+                : ev.text === 'ĐÁ XOAY!'
+                ? 1
+                : 0);
+            if (kickVariant === 2) {
+              this.input.rumbleGamepad(0.52, 0.72, 120, 0);
+            } else if (kickVariant === 1) {
+              this.input.rumbleGamepad(0.34, 0.48, 85, 0);
+            } else {
+              this.input.rumbleGamepad(0.22, 0.34, 60, 0);
+            }
           }
           break;
         case 'chargeHit':

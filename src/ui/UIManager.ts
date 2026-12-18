@@ -74,6 +74,7 @@ import type {
   TransportMode,
   WeaponType,
 } from '../../shared/types';
+import type { MenuPreviewMove } from '../game/AnimalMeshFactory';
 import type { ActionKey } from '../game/InputManager';
 import type { SoloStats } from '../net/LocalGameClient';
 import {
@@ -229,6 +230,7 @@ export interface UIManagerCallbacks {
   onAdjustPhotoZoom?: (delta: number) => void;
   onToggleSnowfall?: () => void;
   onToggleMenuStage?: () => void;
+  onPreviewMenuMove?: (move: MenuPreviewMove) => void;
   onSaveKeybinds?: (cfg: KeybindConfig) => void;
   onResetKeybinds?: () => KeybindConfig;
   onSelectControlPreset?: (preset: ControlPresetId) => KeybindConfig;
@@ -361,6 +363,8 @@ export class UIManager {
   private menuGlbStatusEl: HTMLElement | null = null;
   private menuModelLoadingEl: HTMLElement | null = null;
   private menuModelLoading = false;
+  private menuMoveButtons = new Map<MenuPreviewMove, HTMLButtonElement>();
+  private activeMenuPreviewMove: MenuPreviewMove = 'idle';
   private soloBotCountPillsEl: HTMLElement | null = null;
   private soloBossBadgeEl: HTMLElement | null = null;
   private soloBossRowEl: HTMLElement | null = null;
@@ -535,6 +539,7 @@ export class UIManager {
     menuStageTheme?: MenuStageTheme;
   }): void {
     this.screenMode = 'menu';
+    this.activeMenuPreviewMove = 'idle';
     this.lobbyPlazaWalkActive = false;
     this.closeModal();
     this.playerName = opts.name || 'Người Chơi';
@@ -1250,13 +1255,57 @@ export class UIManager {
     loadingPill.textContent = '⏳ Đang tải thú bông 3D...';
     this.menuModelLoadingEl = loadingPill;
 
+    // Compact 360° combat move preview bar over bottom-right turntable canvas
+    this.menuMoveButtons.clear();
+    const moveBar = document.createElement('div');
+    moveBar.className = 'ap-menu-move-bar';
+    moveBar.setAttribute('role', 'group');
+    moveBar.setAttribute('aria-label', 'Xem thử chiêu thức thú bông');
+    const previewMoves: Array<{
+      id: Exclude<MenuPreviewMove, 'idle'>;
+      label: string;
+      title: string;
+      signature?: boolean;
+    }> = [
+      { id: 'celebrate', label: '🎉 Ăn mừng', title: 'Xem động tác ăn mừng' },
+      { id: 'punch_combo', label: '🥊 Combo', title: 'Xem chuỗi 3 đấm Bốp · Chát · Móc Hàm' },
+      {
+        id: 'dropkick',
+        label: '🦶 Song Phi Cước',
+        title: 'Xem tuyệt kỹ bay Song Phi Cước!',
+        signature: true,
+      },
+      { id: 'roundhouse', label: '🌪️ Đá Xoay', title: 'Xem cú Đá Xoay 360°' },
+      { id: 'sprint', label: '🏃 Chạy', title: 'Xem dáng chạy hai chân tăng tốc' },
+    ];
+    for (const item of previewMoves) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `ap-menu-move-btn${item.signature ? ' is-signature' : ''}`;
+      btn.textContent = item.label;
+      btn.title = item.title;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.callbacks.onPreviewMenuMove?.(item.id);
+      });
+      this.menuMoveButtons.set(item.id, btn);
+      moveBar.appendChild(btn);
+    }
+
     // Hint on preview side
     const previewHint = document.createElement('div');
     previewHint.className = 'ap-menu-preview-hint';
-    previewHint.textContent = '👆 Kéo ngang xoay 360° · Nhấn để thú bông nhảy!';
+    previewHint.textContent = '👆 Kéo xoay 360° · Nhấn thú bông xem Song Phi Cước & combo!';
 
-    wrapper.append(dock, loadingPill, previewHint);
+    wrapper.append(dock, loadingPill, moveBar, previewHint);
     this.screenEl.appendChild(wrapper);
+  }
+
+  syncMenuPreviewMove(move: MenuPreviewMove): void {
+    this.activeMenuPreviewMove = move;
+    for (const [id, btn] of this.menuMoveButtons.entries()) {
+      btn.classList.toggle('is-active', id === move);
+    }
   }
 
   setMenuModelLoading(loading: boolean): void {
@@ -1292,6 +1341,8 @@ export class UIManager {
     plazaWalkActive?: boolean
   ): void {
     this.screenMode = 'lobby';
+    this.menuMoveButtons.clear();
+    this.activeMenuPreviewMove = 'idle';
     if (chatMessages) {
       this.lobbyChatMessages = [...chatMessages];
     }
@@ -1331,6 +1382,8 @@ export class UIManager {
     quality: GraphicsQuality;
   }): void {
     this.screenMode = 'editor';
+    this.menuMoveButtons.clear();
+    this.activeMenuPreviewMove = 'idle';
     this.lobbyPlazaWalkActive = false;
     this.closeModal();
     this.clearMatchRefs();
@@ -1848,6 +1901,8 @@ export class UIManager {
     cameraZoomPreset?: CameraZoomPreset;
   }): void {
     this.screenMode = 'match';
+    this.menuMoveButtons.clear();
+    this.activeMenuPreviewMove = 'idle';
     this.localPlayerId = opts.localPlayerId;
     this.isMultiplayerMatch = opts.isMultiplayer;
     if (this.touchManualOverride === null) {
@@ -3175,6 +3230,8 @@ export class UIManager {
 
   private renderLobby(lobby: LobbyState, localPlayerId: string, lanInfo: LanInfo | null): void {
     this.screenMode = 'lobby';
+    this.menuMoveButtons.clear();
+    this.activeMenuPreviewMove = 'idle';
     const isHost = lobby.hostId === localPlayerId;
     const localPlayer = lobby.players.find((p) => p.id === localPlayerId);
     const localAnimal = normalizeAnimalId(localPlayer?.animal ?? this.selectedAnimal);
@@ -4847,7 +4904,7 @@ export class UIManager {
         { key: 'jump', label: 'Nhảy / Bám mép' },
         { key: 'punch', label: 'Đấm / Giữ Tụ lực' },
         { key: 'grab', label: 'Túm / Nhặt / Bám cột' },
-        { key: 'dropkick', label: 'Đá bay' },
+        { key: 'dropkick', label: 'Đá / Song Phi Cước' },
         { key: 'headbutt', label: 'Húc đầu' },
         { key: 'dodge', label: 'Né nhanh' },
         { key: 'guard', label: 'Khiên / Phản đòn' },
@@ -5535,7 +5592,7 @@ export class UIManager {
     this.touchPunchBtn = punchBtn;
     const grabBtn = makeActionBtn('grab', '✋', 'Túm / Nhặt / Bám mép', 'btn-grab');
     const jumpBtn = makeActionBtn('jump', '⬆️', 'Nhảy', 'btn-jump');
-    const kickBtn = makeActionBtn('dropkick', '🦶', 'Đá bay', 'btn-kick');
+    const kickBtn = makeActionBtn('dropkick', '🦶', 'Đá / Song Phi Cước', 'btn-kick');
     const headBtn = makeActionBtn('headbutt', '💥', 'Húc đầu', 'btn-head');
     const dodgeBtn = makeActionBtn('dodge', '⚡', 'Né nhanh', 'btn-dodge');
     const guardBtn = makeActionBtn('guard', '🛡️', 'Khiên / Phản đòn', 'btn-guard');

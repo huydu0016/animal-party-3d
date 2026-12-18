@@ -333,6 +333,7 @@ interface AutoRigAnatomySpec {
   legX: number;
   hipY: number;
   kneeY: number;
+  crotchY: number;
   legZ: number;
   // Tail
   tailStartZ: number;
@@ -385,9 +386,10 @@ const AUTO_RIG_SPECS: Partial<Record<AnimalId, AutoRigAnatomySpec>> = {
     armTipX: 0.765,
     armRadius: 0.145,
     legX: 0.15,
-    hipY: -0.36,
-    kneeY: -0.45,
-    legZ: -0.03,
+    hipY: -0.38,
+    kneeY: -0.46,
+    crotchY: -0.465,
+    legZ: -0.01,
     tailStartZ: -0.17,
     tailMidZ: -0.31,
     tailTipZ: -0.45,
@@ -421,9 +423,10 @@ const AUTO_RIG_SPECS: Partial<Record<AnimalId, AutoRigAnatomySpec>> = {
     armTipX: 0.725,
     armRadius: 0.135,
     legX: 0.135,
-    hipY: -0.35,
-    kneeY: -0.45,
-    legZ: 0.07,
+    hipY: -0.385,
+    kneeY: -0.46,
+    crotchY: -0.485,
+    legZ: 0.10,
     tailStartZ: -0.13,
     tailMidZ: -0.28,
     tailTipZ: -0.43,
@@ -466,9 +469,10 @@ const AUTO_RIG_SPECS: Partial<Record<AnimalId, AutoRigAnatomySpec>> = {
     armTipX: 0.715,
     armRadius: 0.135,
     legX: 0.145,
-    hipY: -0.35,
-    kneeY: -0.45,
-    legZ: 0.02,
+    hipY: -0.385,
+    kneeY: -0.46,
+    crotchY: -0.485,
+    legZ: 0.04,
     tailStartZ: -0.17,
     tailMidZ: -0.35,
     tailTipZ: -0.53,
@@ -501,9 +505,10 @@ const AUTO_RIG_SPECS: Partial<Record<AnimalId, AutoRigAnatomySpec>> = {
     armTipX: 0.725,
     armRadius: 0.135,
     legX: 0.135,
-    hipY: -0.35,
-    kneeY: -0.45,
-    legZ: 0.04,
+    hipY: -0.385,
+    kneeY: -0.46,
+    crotchY: -0.485,
+    legZ: 0.06,
     tailStartZ: -0.16,
     tailMidZ: -0.29,
     tailTipZ: -0.41,
@@ -547,9 +552,10 @@ const AUTO_RIG_SPECS: Partial<Record<AnimalId, AutoRigAnatomySpec>> = {
     armTipX: 0.665,
     armRadius: 0.13,
     legX: 0.125,
-    hipY: -0.35,
-    kneeY: -0.45,
-    legZ: 0.04,
+    hipY: -0.385,
+    kneeY: -0.46,
+    crotchY: -0.485,
+    legZ: 0.06,
     tailStartZ: -0.15,
     tailMidZ: -0.26,
     tailTipZ: -0.37,
@@ -829,8 +835,21 @@ function computeAnatomicalSkinAttributes(
       continue;
     }
     if (role === 'footClaw') {
-      skinIndices[off] = x >= 0 ? BONE_TIBIA_L : BONE_TIBIA_R;
-      skinWeights[off] = 1;
+      // Match foot-skin pelvis-bridge & knee blend exactly so inner/outer toe claws never drift
+      const clawAbsX = Math.abs(x);
+      const centerBridge = smoothstep01(0.032, 0.15, clawAbsX);
+      const footBridge = smoothstep01(0.032, 0.118, clawAbsX);
+      const crotchBlend = smoothstep01(spec.crotchY + 0.035, spec.crotchY - 0.03, y);
+      const legShare = centerBridge + (footBridge - centerBridge) * crotchBlend;
+      const kneeBlend = smoothstep01(spec.kneeY + 0.035, spec.kneeY - 0.035, y);
+      const bFem = x >= 0 ? BONE_FEMUR_L : BONE_FEMUR_R;
+      const bTib = x >= 0 ? BONE_TIBIA_L : BONE_TIBIA_R;
+      skinIndices[off] = bTib;
+      skinIndices[off + 1] = bFem;
+      skinIndices[off + 2] = BONE_PELVIS;
+      skinWeights[off] = legShare * kneeBlend;
+      skinWeights[off + 1] = legShare * (1 - kneeBlend);
+      skinWeights[off + 2] = Math.max(0, 1 - legShare);
       continue;
     }
     if (role === 'collarCharm') {
@@ -912,19 +931,32 @@ function computeAnatomicalSkinAttributes(
     }
 
     // 3. Leg weight (ONLY on 'body', forward of tail and below hipY)
+    // Uses Corgi's pelvis-bridge principle: the solid front belly/crotch centerline (|x| ~ 0 above
+    // crotchY) stays anchored to rig_pelvis while protruding legs/feet get full crisp femur+tibia
+    // motion, eliminating scissor-tearing during ±1.05 rad sprint strides and -1.45 rad Song Phi Cuoc!
     let legW = 0;
-    if (role === 'body' && y < spec.hipY + 0.09) {
-      legW = smoothstep01(spec.hipY + 0.075, spec.hipY - 0.055, y) * (1 - tailW) * (1 - armW);
+    if (role === 'body' && y < spec.hipY + 0.05) {
+      const legYMask = smoothstep01(spec.hipY + 0.045, spec.hipY - 0.075, y);
+      const centerBridge = smoothstep01(0.032, 0.15, absX);
+      const footBridge = smoothstep01(0.032, 0.118, absX);
+      const crotchBlend = smoothstep01(spec.crotchY + 0.035, spec.crotchY - 0.03, y);
+      const xLegGate = centerBridge + (footBridge - centerBridge) * crotchBlend;
+      // Keep upper round belly bulge smooth on rig_pelvis while full lower leg/foot swings freely
+      const bellyProtect =
+        1 -
+        smoothstep01(spec.hipY - 0.06, spec.hipY + 0.01, y) *
+          smoothstep01(spec.legZ + 0.09, spec.legZ + 0.21, z) *
+          0.65;
+      legW = legYMask * xLegGate * bellyProtect * (1 - tailW) * (1 - armW);
       if (legW > 1e-4) {
-        // Crotch-safe smooth L/R split across x = 0 (0.5/0.5 at seam prevents tearing)
-        const leftFrac = smoothstep01(-0.042, 0.042, x);
-        const rightFrac = 1 - leftFrac;
-        const kneeBlend = smoothstep01(spec.kneeY + 0.045, spec.kneeY - 0.045, y);
-
-        accum[BONE_FEMUR_L] += legW * leftFrac * (1 - kneeBlend);
-        accum[BONE_TIBIA_L] += legW * leftFrac * kneeBlend;
-        accum[BONE_FEMUR_R] += legW * rightFrac * (1 - kneeBlend);
-        accum[BONE_TIBIA_R] += legW * rightFrac * kneeBlend;
+        const kneeBlend = smoothstep01(spec.kneeY + 0.035, spec.kneeY - 0.035, y);
+        if (x >= 0) {
+          accum[BONE_FEMUR_L] += legW * (1 - kneeBlend);
+          accum[BONE_TIBIA_L] += legW * kneeBlend;
+        } else {
+          accum[BONE_FEMUR_R] += legW * (1 - kneeBlend);
+          accum[BONE_TIBIA_R] += legW * kneeBlend;
+        }
       }
     }
 

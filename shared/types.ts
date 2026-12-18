@@ -42,6 +42,8 @@ export type WeaponType =
   | 'sticky_bomb'
   | 'leaf_blower';
 
+export type CombatMoveVariant = 0 | 1 | 2;
+
 export type FighterAction =
   | 'idle'
   | 'run'
@@ -489,6 +491,7 @@ export interface FighterSnapshot {
   action: FighterAction;
   actionTimer: number;
   punchHand: 'left' | 'right';
+  moveVariant?: CombatMoveVariant;
   grabTargetId: string | null;
   grabbedById: string | null;
   weaponId: string | null;
@@ -754,6 +757,7 @@ export interface GameEvent {
   targetId?: string;
   weaponType?: WeaponType;
   animal?: AnimalId;
+  moveVariant?: CombatMoveVariant;
   text?: string;
   intensity?: number;
 }

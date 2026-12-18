@@ -10,6 +10,7 @@ import type {
   BotPersonality,
   CandySnapshot,
   ChaosMutatorId,
+  CombatMoveVariant,
   CrateSnapshot,
   CustomMapDefinition,
   CustomMatchRules,
@@ -108,6 +109,7 @@ interface FighterState {
   action: FighterAction;
   actionTimer: number;
   punchHand: 'left' | 'right';
+  moveVariant: CombatMoveVariant;
   grabTargetId: string | null;
   grabbedById: string | null;
   carriedCrateId: string | null;
@@ -161,6 +163,10 @@ interface FighterState {
   swingConsumedDurability: boolean;
   comboStep: 0 | 1 | 2 | 3;
   comboWindowTimer: number;
+  kickComboStep: 0 | 1 | 2;
+  kickComboWindowTimer: number;
+  weaponSwingStep: CombatMoveVariant;
+  weaponSwingWindowTimer: number;
   sprintPunchBoost: boolean;
   throwFollowThrough: boolean;
   malletAoeDone: boolean;
@@ -1064,6 +1070,7 @@ export class GameSimulation {
         action: 'idle',
         actionTimer: 0,
         punchHand: 'left',
+        moveVariant: 0,
         grabTargetId: null,
         grabbedById: null,
         carriedCrateId: null,
@@ -1114,6 +1121,10 @@ export class GameSimulation {
         swingConsumedDurability: false,
         comboStep: 0,
         comboWindowTimer: 0,
+        kickComboStep: 0,
+        kickComboWindowTimer: 0,
+        weaponSwingStep: 0,
+        weaponSwingWindowTimer: 0,
         sprintPunchBoost: false,
         throwFollowThrough: false,
         malletAoeDone: false,
@@ -1696,6 +1707,10 @@ export class GameSimulation {
     f.grabBufferTimer = Math.max(0, f.grabBufferTimer - dt);
     f.dodgeBufferTimer = Math.max(0, f.dodgeBufferTimer - dt);
     f.comboWindowTimer = Math.max(0, f.comboWindowTimer - dt);
+    f.kickComboWindowTimer = Math.max(0, f.kickComboWindowTimer - dt);
+    if (f.kickComboWindowTimer <= 0) f.kickComboStep = 0;
+    f.weaponSwingWindowTimer = Math.max(0, f.weaponSwingWindowTimer - dt);
+    if (f.weaponSwingWindowTimer <= 0) f.weaponSwingStep = 0;
     f.ledgeCooldown = Math.max(0, f.ledgeCooldown - dt);
     f.dodgeTimer = Math.max(0, f.dodgeTimer - dt);
     f.dodgeCooldown = Math.max(0, f.dodgeCooldown - dt);
@@ -2499,27 +2514,90 @@ export class GameSimulation {
     let fx = Math.sin(f.facing);
     let fz = Math.cos(f.facing);
 
-    const dropkickTrigger =
-      (input.dropkick && !prev.dropkick) ||
-      (!f.grounded && input.jump && input.punch && !prev.punch);
+    const jumpPunchAirDropkick = !f.grounded && input.jump && input.punch && !prev.punch;
+    const dropkickTrigger = (input.dropkick && !prev.dropkick) || jumpPunchAirDropkick;
 
     if (dropkickTrigger && f.attackCooldown <= 0 && f.action !== 'dropkick' && f.action !== 'headbutt') {
+      this.applyMeleeAutoAim(f, hasMove, mx, mz);
+      fx = Math.sin(f.facing);
+      fz = Math.cos(f.facing);
+      const horizSpeed = Math.hypot(f.body.velocity.x, f.body.velocity.z);
+      const isSongPhi =
+        jumpPunchAirDropkick ||
+        !f.grounded ||
+        input.sprint ||
+        horizSpeed >= 4.0 ||
+        (f.kickComboWindowTimer > 0 && f.kickComboStep >= 2);
+
+      let kickVariant: CombatMoveVariant;
+      if (isSongPhi) {
+        kickVariant = 2;
+        f.kickComboStep = 0;
+        f.kickComboWindowTimer = 0;
+      } else if (f.kickComboWindowTimer > 0 && f.kickComboStep === 1) {
+        kickVariant = 1;
+        f.kickComboStep = 2;
+        f.kickComboWindowTimer = 1.15;
+      } else {
+        kickVariant = 0;
+        f.kickComboStep = 1;
+        f.kickComboWindowTimer = 1.05;
+      }
+
       f.punchBufferTimer = 0;
       f.chargeTime = 0;
       f.chargeRatio = 0;
+      f.throwFollowThrough = false;
       f.action = 'dropkick';
-      f.actionTimer = 0.55;
-      f.attackCooldown = 1.1;
+      f.moveVariant = kickVariant;
       f.attackHitIds.clear();
-      f.body.velocity.x = fx * 13.0 + f.body.velocity.x * 0.2;
-      f.body.velocity.z = fz * 13.0 + f.body.velocity.z * 0.2;
-      f.body.velocity.y = Math.max(f.body.velocity.y, 0) + (f.grounded ? 6.6 : 3.2);
-      f.grounded = false;
-      f.coyoteTimer = 0;
-      this.emitEvent('dropkick', f.body.position.x, f.body.position.y, f.body.position.z, {
-        actorId: f.id,
-        animal: f.animal,
-      });
+
+      if (kickVariant === 2) {
+        // Iconic Party Animals Flying Double-Leg Dropkick ("SONG PHI CƯỚC!")
+        f.actionTimer = 0.62;
+        f.attackCooldown = 1.05;
+        f.body.velocity.x = fx * 13.8 + f.body.velocity.x * 0.22;
+        f.body.velocity.z = fz * 13.8 + f.body.velocity.z * 0.22;
+        f.body.velocity.y = Math.max(f.body.velocity.y, 0) + (f.grounded ? 6.8 : 3.6);
+        f.grounded = false;
+        f.coyoteTimer = 0;
+        this.emitEvent('dropkick', f.body.position.x, f.body.position.y, f.body.position.z, {
+          actorId: f.id,
+          animal: f.animal,
+          moveVariant: 2,
+          text: 'SONG PHI CƯỚC!',
+          intensity: 1.45,
+        });
+      } else if (kickVariant === 1) {
+        // Spinning Roundhouse Kick ("ĐÁ XOAY!")
+        f.actionTimer = 0.38;
+        f.attackCooldown = 0.58;
+        f.body.velocity.x = f.body.velocity.x * 0.4 + fx * 5.2;
+        f.body.velocity.z = f.body.velocity.z * 0.4 + fz * 5.2;
+        if (f.grounded) {
+          f.body.velocity.y = Math.max(f.body.velocity.y, 1.5);
+        }
+        this.emitEvent('dropkick', f.body.position.x, f.body.position.y, f.body.position.z, {
+          actorId: f.id,
+          animal: f.animal,
+          moveVariant: 1,
+          text: 'ĐÁ XOAY!',
+          intensity: 1.2,
+        });
+      } else {
+        // Grounded Front Snap Kick ("ĐÁ THẲNG!")
+        f.actionTimer = 0.3;
+        f.attackCooldown = 0.48;
+        f.body.velocity.x = f.body.velocity.x * 0.45 + fx * 4.4;
+        f.body.velocity.z = f.body.velocity.z * 0.45 + fz * 4.4;
+        this.emitEvent('dropkick', f.body.position.x, f.body.position.y, f.body.position.z, {
+          actorId: f.id,
+          animal: f.animal,
+          moveVariant: 0,
+          text: 'ĐÁ THẲNG!',
+          intensity: 1.0,
+        });
+      }
       return;
     }
 
@@ -2551,6 +2629,7 @@ export class GameSimulation {
       if (this.tryActivateInteractiveProp(f)) {
         f.punchBufferTimer = 0;
         f.action = 'punch';
+        f.moveVariant = 0;
         f.actionTimer = 0.24;
         f.attackCooldown = 0.41;
         f.throwFollowThrough = true;
@@ -2567,6 +2646,7 @@ export class GameSimulation {
         } else {
           this.throwHeldWeapon(f, 13.5, 6.2);
           f.action = 'punch';
+          f.moveVariant = 0;
           f.actionTimer = 0.24;
           f.attackCooldown = 0.45;
           f.throwFollowThrough = true;
@@ -2721,23 +2801,40 @@ export class GameSimulation {
 
     if (!f.weaponType) {
       f.comboStep = (f.comboWindowTimer > 0 && f.comboStep < 3 ? f.comboStep + 1 : 1) as 1 | 2 | 3;
-      f.comboWindowTimer = f.comboStep === 3 ? 0 : 0.9;
+      f.comboWindowTimer = f.comboStep === 3 ? 0 : 0.95;
       if (f.comboStep === 1) {
         f.punchHand = 'left';
+        f.moveVariant = 0;
         f.actionTimer = 0.26;
         f.attackCooldown = 0.46;
       } else if (f.comboStep === 2) {
         f.punchHand = 'right';
+        f.moveVariant = 1;
         f.actionTimer = 0.26;
         f.attackCooldown = 0.46;
+        if (f.grounded) {
+          f.body.velocity.x += fx * 2.2;
+          f.body.velocity.z += fz * 2.2;
+        }
       } else {
         f.punchHand = 'right';
+        f.moveVariant = 2;
         f.actionTimer = 0.34;
-        f.attackCooldown = 0.62;
+        f.attackCooldown = 0.6;
+        if (f.grounded) {
+          f.body.velocity.x += fx * 3.0;
+          f.body.velocity.z += fz * 3.0;
+          f.body.velocity.y = Math.max(f.body.velocity.y, 2.0);
+        }
       }
     } else {
       f.comboStep = 0;
       f.comboWindowTimer = 0;
+      f.weaponSwingStep = (
+        f.weaponSwingWindowTimer > 0 ? (f.weaponSwingStep + 1) % 3 : 0
+      ) as CombatMoveVariant;
+      f.weaponSwingWindowTimer = 0.95;
+      f.moveVariant = f.weaponSwingStep;
       f.punchHand = 'right';
       f.actionTimer =
         f.weaponType === 'mallet'
@@ -2776,7 +2873,9 @@ export class GameSimulation {
       const lunge = 4.5 + 5.0 * chargeRatio;
       f.body.velocity.x += fx * lunge;
       f.body.velocity.z += fz * lunge;
-      f.actionTimer = Math.max(f.actionTimer, 0.34);
+      f.moveVariant = 2;
+      f.punchHand = 'right';
+      f.actionTimer = Math.max(f.actionTimer, 0.36);
     } else if (sprintingInput && f.stamina > 6) {
       f.sprintPunchBoost = true;
       f.body.velocity.x += fx * 5.8;
@@ -2897,14 +2996,14 @@ export class GameSimulation {
       this.resolveHeadbuttHits(f);
     } else if (f.action === 'dropkick' && f.actionTimer > 0.08) {
       this.resolveDropkickHits(f);
-      // Tumble/recovery upon landing during dropkick
-      if (f.grounded && !wasGrounded && f.actionTimer < 0.44) {
+      // Brief comedic landing bounce & recovery upon landing from Flying Song Phi Cuoc (variant 2)
+      if (f.moveVariant === 2 && f.grounded && !wasGrounded && f.actionTimer < 0.48) {
         const dropTileBrks = this.arena.damageTileAt?.(
           f.body.position.x,
           f.body.position.y - 0.55,
           f.body.position.z,
-          1.4,
-          35,
+          1.5,
+          38,
         );
         if (dropTileBrks) {
           for (const te of dropTileBrks) {
@@ -2913,9 +3012,11 @@ export class GameSimulation {
         }
         f.action = 'idle';
         f.actionTimer = 0;
-        f.attackCooldown = Math.max(f.attackCooldown, 0.32);
-        f.body.velocity.x *= 0.5;
-        f.body.velocity.z *= 0.5;
+        f.attackCooldown = Math.max(f.attackCooldown, 0.34);
+        f.stumbleTimer = Math.max(f.stumbleTimer, 0.24);
+        f.body.velocity.x *= 0.48;
+        f.body.velocity.z *= 0.48;
+        f.body.velocity.y = Math.max(f.body.velocity.y, 1.8);
       }
     }
 
@@ -3009,9 +3110,22 @@ export class GameSimulation {
         f.tiltZ = 0;
         f.spinY = 0;
       } else if (f.action === 'dropkick') {
-        f.tiltX = 1.3;
-        f.tiltZ = 0;
-        f.spinY += dt * 4.5;
+        if (f.moveVariant === 2) {
+          // Straight horizontal Song Phi Cuoc flying double-leg missile
+          f.tiltX = -1.15;
+          f.tiltZ = 0;
+          f.spinY = 0;
+        } else if (f.moveVariant === 1) {
+          // Acrobatic 360° Spinning Roundhouse Kick
+          f.tiltX = 0.08;
+          f.tiltZ = 0.14;
+          f.spinY += dt * 16.5;
+        } else {
+          // Upright Front Snap Kick
+          f.tiltX = -0.18;
+          f.tiltZ = 0;
+          f.spinY = 0;
+        }
       } else if (f.action === 'headbutt') {
         f.tiltX = 0.55;
         f.tiltZ = 0;
@@ -3365,6 +3479,7 @@ export class GameSimulation {
       f.grabTargetId = null;
       target.grabbedById = null;
       f.action = 'punch';
+      f.moveVariant = 0;
       f.actionTimer = 0.22;
       f.attackCooldown = 0.45;
       f.grabCooldown = 0.42;
@@ -3650,6 +3765,7 @@ export class GameSimulation {
     f.comboWindowTimer = 0;
     f.punchHand = 'right';
     f.action = 'punch';
+    f.moveVariant = 0;
     f.actionTimer = 0.28;
     f.attackCooldown = WEAPONS[wType].cooldown;
     f.throwFollowThrough = true;
@@ -4078,15 +4194,16 @@ export class GameSimulation {
 
   private resolvePunchHits(f: FighterState): void {
     const wMeta = f.weaponType ? WEAPONS[f.weaponType] : null;
-    const isHaymaker = !f.weaponType && f.comboStep === 3;
+    const isCross = !f.weaponType && f.comboStep === 2;
+    const isUppercut = !f.weaponType && f.comboStep === 3;
     const chargeMult = f.pendingChargeMult || 1.0;
     const giantMult = this.activeMutator?.id === 'giant' ? 1.35 : 1.0;
-    const range = (wMeta ? wMeta.range : 1.65) * (giantMult > 1 ? 1.18 : 1.0);
-    const baseDmg = (wMeta ? wMeta.damage : isHaymaker ? 18 : 14) * chargeMult;
+    const range = (wMeta ? wMeta.range : isUppercut ? 1.78 : 1.65) * (giantMult > 1 ? 1.18 : 1.0);
+    const baseDmg = (wMeta ? wMeta.damage : isUppercut ? 19 : isCross ? 15 : 14) * chargeMult;
     const exhaustKnockMult = f.exhausted ? 0.55 : 1.0;
-    const baseKb = (wMeta ? wMeta.knockback : 9.5) * chargeMult * giantMult * exhaustKnockMult;
+    const baseKb = (wMeta ? wMeta.knockback : isUppercut ? 12.8 : isCross ? 10.5 : 9.5) * chargeMult * giantMult * exhaustKnockMult;
     const mult = f.powerTimer > 0 ? 1.65 : 1.0;
-    const stepKnockMult = isHaymaker ? 1.35 : 1.0;
+    const stepKnockMult = isUppercut ? 1.12 : 1.0;
     const sprintKnockMult = f.sprintPunchBoost ? 1.15 : 1.0;
     const isCharged = chargeMult > 1.15;
 
@@ -4102,12 +4219,14 @@ export class GameSimulation {
               ? 'CHẠC!'
               : f.weaponType === 'shovel'
                 ? 'HẤT TUNG!'
-                : isHaymaker
-                  ? 'MEGA POW!'
-                  : 'BỐP!';
+                : isUppercut
+                  ? 'MÓC HÀM!'
+                  : isCross
+                    ? 'CHÁT!'
+                    : 'BỐP!';
 
-    let hitIntensity = mult > 1 || isCharged ? 1.4 : 1.0;
-    if (isHaymaker) {
+    let hitIntensity = mult > 1 || isCharged ? 1.4 : isCross ? 1.08 : 1.0;
+    if (isUppercut) {
       hitIntensity = Math.min(1.45, 1.35 * (mult > 1 ? 1.1 : 1));
     }
     if (f.sprintPunchBoost) {
@@ -4161,7 +4280,7 @@ export class GameSimulation {
       const upLift =
         f.weaponType === 'shovel'
           ? 13.5 * shovelKoMult * (f.powerTimer > 0 ? 1.25 : 1.0)
-          : (2.4 + baseKb * 0.14 * mult) * stepKnockMult;
+          : (2.4 + baseKb * 0.14 * mult) * (isUppercut ? 1.38 : stepKnockMult);
 
       this.applyHitToTarget(
         f,
@@ -4173,6 +4292,8 @@ export class GameSimulation {
         comicText,
         f.weaponType ?? undefined,
         hitIntensity,
+        false,
+        f.moveVariant,
       );
 
       if (isCharged) {
@@ -4186,6 +4307,7 @@ export class GameSimulation {
             actorId: f.id,
             targetId: target.id,
             weaponType: f.weaponType ?? undefined,
+            moveVariant: 2,
             text: '💥 TỤ LỰC!',
             intensity: 1.45,
           },
@@ -4281,7 +4403,7 @@ export class GameSimulation {
     this.tryKickSoccerBall(
       f,
       range,
-      13.5 + (wMeta ? wMeta.knockback * 0.35 : isHaymaker ? 4 : 0),
+      13.5 + (wMeta ? wMeta.knockback * 0.35 : isUppercut ? 4 : 0),
       4.4,
     );
 
@@ -4293,7 +4415,7 @@ export class GameSimulation {
     ) {
       f.attackHitIds.add('__boss__');
       hitAny = true;
-      const bossDmg = (wMeta ? wMeta.damage * 1.65 : isHaymaker ? 42 : 28) * chargeMult * mult;
+      const bossDmg = (wMeta ? wMeta.damage * 1.65 : isUppercut ? 42 : 28) * chargeMult * mult;
       this.damageBoss(bossDmg, f.id, f.weaponType ?? undefined, false, isCharged ? 1.0 : 0);
     }
 
@@ -4390,6 +4512,15 @@ export class GameSimulation {
     const fz = Math.cos(f.facing);
     const pos = f.body.position;
     const mult = (f.powerTimer > 0 ? 1.65 : 1.0) * (this.activeMutator?.id === 'giant' ? 1.3 : 1.0);
+    const variant = f.moveVariant;
+    const isSongPhi = variant === 2;
+    const isRoundhouse = variant === 1;
+
+    const hitDamage = (isSongPhi ? 30 : isRoundhouse ? 22 : 18) * mult;
+    const hitKb = (isSongPhi ? 10.8 : isRoundhouse ? 9.5 : 8.0) * mult;
+    const hitUp = (isSongPhi ? 6.2 : isRoundhouse ? 5.0 : 4.2) * mult;
+    const hitText = isSongPhi ? 'SONG PHI CƯỚC!' : isRoundhouse ? 'ĐÁ XOAY!' : 'ĐÁ THẲNG!';
+    const hitIntensity = isSongPhi ? 1.45 : isRoundhouse ? 1.25 : 1.1;
 
     for (const target of this.fighters) {
       if (
@@ -4407,27 +4538,41 @@ export class GameSimulation {
       const dx = target.body.position.x - pos.x;
       const dy = target.body.position.y - pos.y;
       const dz = target.body.position.z - pos.z;
-      const dist = Math.hypot(dx, dy, dz);
-      if (dist > 1.65) continue;
-
       const distXZ = Math.hypot(dx, dz);
+
+      if (isSongPhi) {
+        if (Math.hypot(dx, dy, dz) > 1.85 && !(distXZ <= 1.95 && Math.abs(dy) <= 1.55)) continue;
+      } else if (isRoundhouse) {
+        // Wider horizontal sweep arc for 360° Spinning Roundhouse Kick
+        if (distXZ > 2.15 || Math.abs(dy) > 1.55) continue;
+        const dot = distXZ > 0.01 ? (dx * fx + dz * fz) / distXZ : 1;
+        if (distXZ > 1.05 && dot < -0.35) continue;
+      } else {
+        // Crisp forward cone for Front Snap Kick
+        if (distXZ > 1.95 || Math.abs(dy) > 1.5) continue;
+        const dot = distXZ > 0.01 ? (dx * fx + dz * fz) / distXZ : 1;
+        if (distXZ > 0.85 && dot < 0.22) continue;
+      }
+
       const dirX = distXZ > 0.01 ? dx / distXZ : fx;
       const dirZ = distXZ > 0.01 ? dz / distXZ : fz;
       if (this.tryResolveClash(f, target, dirX, dirZ)) continue;
 
       f.attackHitIds.add(target.id);
-      if (this.tryResolveGuardOrParry(f, target, 28 * mult, dirX, dirZ)) continue;
+      if (this.tryResolveGuardOrParry(f, target, hitDamage, dirX, dirZ)) continue;
 
       this.applyHitToTarget(
         f,
         target,
-        28 * mult,
-        dirX * 8.2 * mult,
-        5.3 * mult,
-        dirZ * 8.2 * mult,
-        'SONG PHI!',
+        hitDamage,
+        dirX * hitKb,
+        hitUp,
+        dirZ * hitKb,
+        hitText,
         undefined,
-        1.35,
+        hitIntensity,
+        false,
+        variant,
       );
     }
 
@@ -4436,23 +4581,30 @@ export class GameSimulation {
       const dx = crate.body.position.x - pos.x;
       const dy = crate.body.position.y - pos.y;
       const dz = crate.body.position.z - pos.z;
-      if (Math.hypot(dx, dy, dz) > 1.95) continue;
+      const crateRange = isRoundhouse ? 2.25 : 2.0;
+      if (Math.hypot(dx, dy, dz) > crateRange) continue;
       f.attackHitIds.add(crate.id);
       const distXZ = Math.hypot(dx, dz);
       const dirX = distXZ > 0.01 ? dx / distXZ : fx;
       const dirZ = distXZ > 0.01 ? dz / distXZ : fz;
-      this.damageCrate(crate, 28 * mult, dirX * 12, dirZ * 12, f.id);
+      this.damageCrate(crate, (isSongPhi ? 32 : isRoundhouse ? 25 : 22) * mult, dirX * 12, dirZ * 12, f.id);
     }
 
-    this.tryKickSoccerBall(f, 1.7, 19.5, 6.2, -0.2);
+    this.tryKickSoccerBall(
+      f,
+      isRoundhouse ? 2.0 : 1.75,
+      isSongPhi ? 21.0 : isRoundhouse ? 17.5 : 15.5,
+      isSongPhi ? 6.6 : isRoundhouse ? 5.4 : 5.0,
+      isSongPhi ? -0.2 : 0.05,
+    );
     if (
       this.bossState &&
       this.bossState.hp > 0 &&
       !f.attackHitIds.has('__boss__') &&
-      Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 3.8
+      Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 3.9
     ) {
       f.attackHitIds.add('__boss__');
-      this.damageBoss(48 * mult, f.id);
+      this.damageBoss((isSongPhi ? 52 : isRoundhouse ? 38 : 32) * mult, f.id);
     }
   }
 
@@ -4467,6 +4619,7 @@ export class GameSimulation {
     weaponType?: WeaponType,
     intensity = 1.0,
     isUltDamage = false,
+    moveVariant?: CombatMoveVariant,
   ): void {
     this.releaseGrab(target);
     target.ledgeGrabbing = false;
@@ -4525,6 +4678,7 @@ export class GameSimulation {
         actorId: attacker?.id,
         targetId: target.id,
         weaponType,
+        moveVariant,
         text,
         intensity,
       },
@@ -4907,7 +5061,7 @@ export class GameSimulation {
   private applyWallBounces(): void {
     for (const f of this.fighters) {
       if (!f.alive || f.ledgeGrabbing || f.wallBounceCd > 0) continue;
-      if (f.knockbackTimer <= 0 && f.action !== 'dropkick') continue;
+      if (f.knockbackTimer <= 0 && !(f.action === 'dropkick' && f.moveVariant === 2)) continue;
 
       for (const c of this.world.contacts) {
         let nx = 0;
@@ -6511,6 +6665,7 @@ export class GameSimulation {
       action: f.action,
       actionTimer: f.actionTimer,
       punchHand: f.punchHand,
+      moveVariant: f.moveVariant,
       grabTargetId: f.grabTargetId,
       grabbedById: f.grabbedById,
       weaponId: f.weaponId,
@@ -7577,6 +7732,7 @@ export class GameSimulation {
         action: 'idle',
         actionTimer: 0,
         punchHand: 'left',
+        moveVariant: 0,
         grabTargetId: null,
         grabbedById: null,
         carriedCrateId: null,
@@ -7627,6 +7783,10 @@ export class GameSimulation {
         swingConsumedDurability: false,
         comboStep: 0,
         comboWindowTimer: 0,
+        kickComboStep: 0,
+        kickComboWindowTimer: 0,
+        weaponSwingStep: 0,
+        weaponSwingWindowTimer: 0,
         sprintPunchBoost: false,
         throwFollowThrough: false,
         malletAoeDone: false,

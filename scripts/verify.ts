@@ -3536,6 +3536,227 @@ function verifyStudioFlashAndAnimalNormalization(): void {
   );
 }
 
+function verifyCombatCombosAndSongPhiCuoc(): void {
+  console.log(
+    '2k. Verifying Punch Combo (0/1/2), Kick Combo (Front Snap -> Roundhouse -> Song Phi Cuoc), Sprinting/Airborne Song Phi Cuoc knockback, and BotAI combos...',
+  );
+
+  // 1) Barehand 3-Hit Punch Combo cycling (0=Left Jab, 1=Right Cross, 2=Rising Uppercut)
+  const punchSim = new GameSimulation({
+    map: 'stadium',
+    targetScore: 3,
+    roster: [
+      { id: 'hero', name: 'ComboHero', animal: 'corgi', isBot: false, color: '#ff595e' },
+      { id: 'target', name: 'Target', animal: 'croc', isBot: false, color: '#1982c4' },
+    ],
+    customRules: { ...DEFAULT_CUSTOM_RULES, weaponRate: 'off', enableChaos: false, enablePoisonFog: false },
+  });
+  for (let i = 0; i < 45; i++) punchSim.step(PHYSICS.FIXED_DT);
+
+  const punchVariantsSeen: number[] = [];
+  const punchHitTexts = new Set<string>();
+  let punchPressTicks = 0;
+  for (let t = 0; t < 240 && punchVariantsSeen.length < 3; t++) {
+    const cur = punchSim.getSnapshot();
+    const h = cur.fighters[0];
+    const tgt = cur.fighters[1];
+    const dx = tgt.x - h.x;
+    const dz = tgt.z - h.z;
+    const d = Math.hypot(dx, dz) || 1;
+    const close = d <= 1.55;
+    if (close) punchPressTicks++;
+    // Fire quick tap punches every 32 ticks (~0.53s, inside 0.95s combo window & past 0.46s cooldown)
+    const tapPunch = close && punchPressTicks % 32 === 1;
+    punchSim.setInput(
+      'hero',
+      makeInput({
+        moveX: d > 1.05 ? dx / d : (dx / d) * 0.25,
+        moveZ: d > 1.05 ? dz / d : (dz / d) * 0.25,
+        punch: tapPunch,
+      }),
+    );
+    punchSim.setInput('target', makeInput());
+    punchSim.step(PHYSICS.FIXED_DT);
+    const out = punchSim.flushSnapshot();
+    assertFiniteSnapshot(out, `punch-combo@${t}`);
+    const hAfter = out.fighters[0];
+    if (hAfter.action === 'punch' && hAfter.moveVariant !== undefined) {
+      if (punchVariantsSeen[punchVariantsSeen.length - 1] !== hAfter.moveVariant) {
+        punchVariantsSeen.push(hAfter.moveVariant);
+      }
+    }
+    for (const ev of out.events) {
+      if (ev.type === 'hit' && ev.actorId === 'hero' && ev.text) {
+        punchHitTexts.add(ev.text);
+      }
+    }
+  }
+  punchSim.dispose();
+  assert.deepEqual(
+    punchVariantsSeen,
+    [0, 1, 2],
+    `Expected barehand punch combo to cycle moveVariant [0, 1, 2], got [${punchVariantsSeen.join(', ')}]`,
+  );
+  assert.ok(
+    punchHitTexts.has('BỐP!') && punchHitTexts.has('CHÁT!') && punchHitTexts.has('MÓC HÀM!'),
+    `Expected punch combo hit callouts BỐP!/CHÁT!/MÓC HÀM!, got ${[...punchHitTexts].join(', ')}`,
+  );
+
+  // 2) Grounded 3-Hit Kick Combo: 0 (Front Snap) -> 1 (Spinning Roundhouse) -> 2 (Song Phi Cuoc!)
+  const kickSim = new GameSimulation({
+    map: 'stadium',
+    targetScore: 3,
+    roster: [
+      { id: 'kicker', name: 'KickHero', animal: 'husky', isBot: false, color: '#ff595e' },
+      { id: 'dummy', name: 'StandDummy', animal: 'otter', isBot: false, color: '#1982c4' },
+    ],
+    customRules: { ...DEFAULT_CUSTOM_RULES, weaponRate: 'off', enableChaos: false, enablePoisonFog: false },
+  });
+  for (let i = 0; i < 45; i++) kickSim.step(PHYSICS.FIXED_DT);
+
+  const kickVariants: number[] = [];
+  const kickEventTexts: string[] = [];
+  let sawRoundhouseSpin = false;
+  let sawSongPhiAirborne = false;
+
+  // Trigger standing kicks at ticks 0, 38 (~0.63s, past 0.48s cd, inside 1.05s window), 80 (~0.70s later, past 0.58s cd, inside 1.15s window)
+  for (let t = 0; t < 160; t++) {
+    const pressKick = t === 0 || t === 38 || t === 80;
+    kickSim.setInput('kicker', makeInput({ dropkick: pressKick }));
+    kickSim.setInput('dummy', makeInput());
+    kickSim.step(PHYSICS.FIXED_DT);
+    const out = kickSim.flushSnapshot();
+    assertFiniteSnapshot(out, `kick-combo@${t}`);
+    const kf = out.fighters[0];
+    if (kf.action === 'dropkick' && kf.moveVariant === 1 && kf.spinY > 0.2) {
+      sawRoundhouseSpin = true;
+    }
+    if (kf.action === 'dropkick' && kf.moveVariant === 2 && !kf.grounded && kf.vy > 2.5 && kf.tiltX < -0.8) {
+      sawSongPhiAirborne = true;
+    }
+    for (const ev of out.events) {
+      if (ev.type === 'dropkick' && ev.actorId === 'kicker') {
+        kickVariants.push(ev.moveVariant ?? -1);
+        if (ev.text) kickEventTexts.push(ev.text);
+      }
+    }
+  }
+  assert.deepEqual(
+    kickVariants,
+    [0, 1, 2],
+    `Expected grounded 3-kick combo variants [0, 1, 2], got [${kickVariants.join(', ')}]`,
+  );
+  assert.deepEqual(
+    kickEventTexts,
+    ['ĐÁ THẲNG!', 'ĐÁ XOAY!', 'SONG PHI CƯỚC!'],
+    `Expected kick callouts ĐÁ THẲNG! -> ĐÁ XOAY! -> SONG PHI CƯỚC!, got ${kickEventTexts.join(' -> ')}`,
+  );
+  assert.ok(sawRoundhouseSpin, 'Spinning Roundhouse Kick (variant 1) must apply spinY rotation');
+  assert.ok(sawSongPhiAirborne, '3rd kick combo Song Phi Cuoc (variant 2) must launch horizontally airborne');
+
+  // 3) Direct Airborne Song Phi Cuoc trigger (jump -> midair kick -> immediately variant 2)
+  kickSim.resetMatch();
+  for (let i = 0; i < 45; i++) kickSim.step(PHYSICS.FIXED_DT);
+  let sawAirDirectSongPhi = false;
+  for (let t = 0; t < 60; t++) {
+    kickSim.setInput('kicker', makeInput({ jump: t === 0, dropkick: t === 6 }));
+    kickSim.step(PHYSICS.FIXED_DT);
+    const out = kickSim.flushSnapshot();
+    if (out.events.some((e) => e.type === 'dropkick' && e.actorId === 'kicker' && e.moveVariant === 2)) {
+      sawAirDirectSongPhi = true;
+      break;
+    }
+  }
+  assert.ok(sawAirDirectSongPhi, 'Airborne kick must immediately trigger Song Phi Cuoc (moveVariant=2)');
+
+  // 4) Sprinting Song Phi Cuoc impact: strong aerial knockback + 30 damage + SONG PHI CƯỚC! hit callout
+  kickSim.resetMatch();
+  for (let i = 0; i < 45; i++) kickSim.step(PHYSICS.FIXED_DT);
+  let sawSprintSongPhiLaunch = false;
+  let sawSongPhiHit = false;
+  let targetLaunchedSpeed = 0;
+  for (let t = 0; t < 180; t++) {
+    const cur = kickSim.getSnapshot();
+    const kf = cur.fighters[0];
+    const df = cur.fighters[1];
+    const dx = df.x - kf.x;
+    const dz = df.z - kf.z;
+    const d = Math.hypot(dx, dz) || 1;
+    const fireSongPhi = !sawSprintSongPhiLaunch && d <= 3.1;
+    kickSim.setInput(
+      'kicker',
+      makeInput({
+        moveX: dx / d,
+        moveZ: dz / d,
+        sprint: true,
+        dropkick: fireSongPhi,
+      }),
+    );
+    kickSim.setInput('dummy', makeInput());
+    kickSim.step(PHYSICS.FIXED_DT);
+    const out = kickSim.flushSnapshot();
+    assertFiniteSnapshot(out, `sprint-songphi@${t}`);
+    if (out.events.some((e) => e.type === 'dropkick' && e.actorId === 'kicker' && e.moveVariant === 2)) {
+      sawSprintSongPhiLaunch = true;
+    }
+    if (
+      out.events.some(
+        (e) =>
+          e.type === 'hit' &&
+          e.actorId === 'kicker' &&
+          e.targetId === 'dummy' &&
+          e.moveVariant === 2 &&
+          e.text === 'SONG PHI CƯỚC!',
+      )
+    ) {
+      sawSongPhiHit = true;
+      const tgtAfter = out.fighters[1];
+      targetLaunchedSpeed = Math.hypot(tgtAfter.vx, tgtAfter.vy, tgtAfter.vz);
+      assert.equal(tgtAfter.hp, 70, `Expected Song Phi Cuoc to deal 30 dmg (hp=70), got ${tgtAfter.hp}`);
+      break;
+    }
+  }
+  kickSim.dispose();
+  assert.ok(sawSprintSongPhiLaunch, 'Sprinting kick must immediately trigger Song Phi Cuoc (moveVariant=2)');
+  assert.ok(sawSongPhiHit, 'Sprinting Song Phi Cuoc must hit opponent with SONG PHI CƯỚC! event');
+  assert.ok(
+    targetLaunchedSpeed > 8.5,
+    `Expected strong Song Phi Cuoc knockback speed > 8.5, got ${targetLaunchedSpeed.toFixed(2)}`,
+  );
+
+  // 5) BotAI executes varied combos and Song Phi Cuoc during live matches
+  const botComboSim = new GameSimulation({
+    map: 'stadium',
+    targetScore: 5,
+    botDifficulty: 'hard',
+    roster: makeRoster(0, 4),
+    customRules: { ...DEFAULT_CUSTOM_RULES, weaponRate: 'off', enableChaos: false, enablePoisonFog: false },
+  });
+  let botSawComboVariant = false;
+  let botSawSongPhi = false;
+  for (let t = 0; t < 1200; t++) {
+    botComboSim.step(PHYSICS.FIXED_DT);
+    const out = botComboSim.flushSnapshot();
+    assertFiniteSnapshot(out, `bot-combos@${t}`);
+    for (const f of out.fighters) {
+      if ((f.action === 'punch' || f.action === 'dropkick') && (f.moveVariant ?? 0) >= 1) {
+        botSawComboVariant = true;
+      }
+    }
+    if (out.events.some((e) => e.type === 'dropkick' && e.moveVariant === 2)) {
+      botSawSongPhi = true;
+    }
+    if (botSawComboVariant && botSawSongPhi) break;
+  }
+  botComboSim.dispose();
+  assert.ok(botSawComboVariant, 'Hard BotAI should execute varied combo moves (moveVariant >= 1)');
+  assert.ok(botSawSongPhi, 'Hard BotAI should execute Flying Song Phi Cuoc (dropkick moveVariant=2)');
+
+  console.log(
+    `   ✓ Punch combo [0,1,2], Kick combo (ĐÁ THẲNG -> ĐÁ XOAY -> SONG PHI CƯỚC), airborne/sprinting Song Phi Cuoc (launchSpeed=${targetLaunchedSpeed.toFixed(1)}), and BotAI combos verified.`,
+  );
+}
+
 class WsTestClient {
   readonly ws: WebSocket;
   readonly messages: ServerMessage[] = [];
@@ -4438,6 +4659,7 @@ async function main(): Promise<void> {
   verifyWave8BNorthPoleAndAwards();
   verifyWave10B10PlayerAndControls();
   verifyStudioFlashAndAnimalNormalization();
+  verifyCombatCombosAndSongPhiCuoc();
   await verifyMultiplayerServerE2E();
   console.log('\nALL AUTOMATED VERIFICATION CHECKS PASSED!');
 }

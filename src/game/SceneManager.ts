@@ -18,6 +18,7 @@ import type {
   AccessoryLoadout,
   AnimalId,
   CameraZoomPreset,
+  CombatMoveVariant,
   CustomMapDefinition,
   CustomMapTheme,
   FighterSnapshot,
@@ -30,7 +31,12 @@ import type {
   PlayerInput,
   SkinId,
 } from '../../shared/types';
-import { AnimalMeshFactory, type AnimalRig, type BossRig } from './AnimalMeshFactory';
+import {
+  AnimalMeshFactory,
+  type AnimalRig,
+  type BossRig,
+  type MenuPreviewMove,
+} from './AnimalMeshFactory';
 import { ArenaRenderer } from './ArenaRenderer';
 import {
   animateChristmasProps,
@@ -215,6 +221,15 @@ function shortestAngleDiff(from: number, to: number): number {
   return diff;
 }
 
+const MENU_PREVIEW_DURATIONS: Record<MenuPreviewMove, number> = {
+  idle: 0,
+  celebrate: 1.5,
+  punch_combo: 1.35,
+  dropkick: 1.15,
+  roundhouse: 0.95,
+  sprint: 1.8,
+};
+
 export class SceneManager {
   private readonly container: HTMLElement;
   private readonly renderer: THREE.WebGLRenderer;
@@ -294,6 +309,11 @@ export class SceneManager {
   private menuLoadout: AccessoryLoadout = { ...DEFAULT_LOADOUT };
   private menuSkinId: SkinId = 'classic';
   private menuCelebrateTimer = 0;
+  private menuPreviewMove: MenuPreviewMove = 'idle';
+  private menuPreviewElapsed = 0;
+  private menuPreviewDuration = 0;
+  private menuPreviewStage = 0;
+  private onMenuPreviewEnd: (() => void) | null = null;
   private menuTurntableAngle = -0.2;
   private menuTargetAngle: number | null = null;
   private menuPopScale = 1;
@@ -373,8 +393,12 @@ export class SceneManager {
   private localPredAction: FighterSnapshot['action'] | null = null;
   private localPredTimer = 0;
   private localPredHand: 'left' | 'right' = 'left';
+  private localPredMoveVariant: CombatMoveVariant = 0;
   private localPredComboStep: 0 | 1 | 2 | 3 = 0;
   private localPredComboWindow = 0;
+  private localPredKickStep: 0 | 1 | 2 = 0;
+  private localPredKickWindow = 0;
+  private localPredWeaponStep: 0 | 1 | 2 = 0;
 
   // Dynamic camera, shake & hitstop state
   private readonly camTargetPos = new THREE.Vector3(0, 10.5, 16.5);
@@ -892,12 +916,48 @@ export class SceneManager {
       this.menuSkinId
     );
     this.menuCelebrateTimer = 0;
+    this.menuPreviewMove = 'idle';
+    this.menuPreviewElapsed = 0;
+    this.menuPreviewDuration = 0;
+    this.menuPreviewStage = 0;
     this.menuTargetAngle = null;
     this.menuPopScale = 1;
     if (this.menuRig) {
       this.menuRig.root.scale.setScalar(1);
     }
     this.snapMenuCamera();
+  }
+
+  public setOnMenuPreviewEnd(cb: (() => void) | null): void {
+    this.onMenuPreviewEnd = cb;
+  }
+
+  public triggerMenuPreviewMove(move: MenuPreviewMove): number {
+    if (this.mode !== 'menu' || !this.menuRig) return 0;
+    if (move === 'idle') {
+      this.menuPreviewMove = 'idle';
+      this.menuPreviewElapsed = 0;
+      this.menuPreviewDuration = 0;
+      this.menuPreviewStage = 0;
+      this.menuCelebrateTimer = 0;
+      return 0;
+    }
+
+    const duration = MENU_PREVIEW_DURATIONS[move];
+    this.menuPreviewMove = move;
+    this.menuPreviewElapsed = 0;
+    this.menuPreviewDuration = duration;
+    this.menuPreviewStage = 0;
+    this.menuCelebrateTimer = move === 'celebrate' ? duration : 0;
+    this.menuTargetAngle = null;
+    this.menuDragVel = 0;
+    this.menuAutoSpinPause = Math.max(this.menuAutoSpinPause, duration + 1.4);
+
+    if (move === 'celebrate') {
+      const yaw = this.menuTurntable ? this.menuTurntable.rotation.y : this.menuTurntableAngle;
+      this.vfx.spawnCombatMoveShowcase(0, 0.52, 0, yaw, 'celebrate');
+    }
+    return duration;
   }
 
   public setMenuAnimal(
@@ -955,6 +1015,10 @@ export class SceneManager {
 
     if (celebrate) {
       this.menuCelebrateTimer = 1.15;
+      this.menuPreviewMove = 'idle';
+      this.menuPreviewElapsed = 0;
+      this.menuPreviewDuration = 0;
+      this.menuPreviewStage = 0;
       if (!this.menuDragging) {
         this.menuTargetAngle = -0.2;
         this.menuDragVel = 0;
@@ -962,6 +1026,10 @@ export class SceneManager {
       }
     } else if (changed) {
       this.menuCelebrateTimer = 0;
+      this.menuPreviewMove = 'idle';
+      this.menuPreviewElapsed = 0;
+      this.menuPreviewDuration = 0;
+      this.menuPreviewStage = 0;
     }
   }
 
@@ -1420,6 +1488,9 @@ export class SceneManager {
     if (this.localPredComboWindow > 0 && !frozenByHitstop) {
       this.localPredComboWindow = Math.max(0, this.localPredComboWindow - dt);
     }
+    if (this.localPredKickWindow > 0 && !frozenByHitstop) {
+      this.localPredKickWindow = Math.max(0, this.localPredKickWindow - dt);
+    }
 
     let maxScore = 0;
     for (const f of snapshot.fighters) {
@@ -1662,13 +1733,15 @@ export class SceneManager {
 
           // Instant action pose prediction on rising edges (only from standard locomotion/idle states)
           const canPredictPose =
-            (f.action === 'idle' || f.action === 'run' || f.action === 'carrying') &&
+            (f.action === 'idle' || f.action === 'run' || f.action === 'carrying' || (!f.grounded && f.action === 'jump')) &&
             !f.exhausted &&
             !f.anchoredPropId &&
             !f.climbing;
           const punchRising = Boolean(localInput.punch && !this.prevPredInput?.punch);
           const headbuttRising = Boolean(localInput.headbutt && !this.prevPredInput?.headbutt);
-          const dropkickRising = Boolean(localInput.dropkick && !this.prevPredInput?.dropkick);
+          const jumpPunchAirDropkick = Boolean(!f.grounded && localInput.jump && punchRising);
+          const dropkickRising =
+            Boolean(localInput.dropkick && !this.prevPredInput?.dropkick) || jumpPunchAirDropkick;
           const jumpRising = Boolean(localInput.jump && !this.prevPredInput?.jump);
 
           if (!canPredictPose) {
@@ -1676,19 +1749,47 @@ export class SceneManager {
             this.localPredAction = null;
           } else if (this.localPredTimer <= 0) {
             if (dropkickRising) {
+              const horizSpeed = Math.hypot(recVx, recVz);
+              const isSongPhi =
+                jumpPunchAirDropkick ||
+                !f.grounded ||
+                Boolean(localInput.sprint) ||
+                horizSpeed >= 4.0 ||
+                (this.localPredKickWindow > 0 && this.localPredKickStep >= 2);
               this.localPredAction = 'dropkick';
-              this.localPredTimer = 0.32;
               this.localPredComboStep = 0;
               this.localPredComboWindow = 0;
+              if (isSongPhi) {
+                this.localPredMoveVariant = 2;
+                this.localPredTimer = 0.62;
+                this.localPredKickStep = 0;
+                this.localPredKickWindow = 0;
+              } else if (this.localPredKickWindow > 0 && this.localPredKickStep === 1) {
+                this.localPredMoveVariant = 1;
+                this.localPredTimer = 0.38;
+                this.localPredKickStep = 2;
+                this.localPredKickWindow = 1.15;
+              } else {
+                this.localPredMoveVariant = 0;
+                this.localPredTimer = 0.3;
+                this.localPredKickStep = 1;
+                this.localPredKickWindow = 1.05;
+              }
             } else if (headbuttRising) {
               this.localPredAction = 'headbutt';
               this.localPredTimer = 0.32;
+              this.localPredMoveVariant = 0;
               this.localPredComboStep = 0;
               this.localPredComboWindow = 0;
+              this.localPredKickStep = 0;
+              this.localPredKickWindow = 0;
             } else if (punchRising) {
+              this.localPredKickStep = 0;
+              this.localPredKickWindow = 0;
               if (f.action === 'carrying' || f.weaponType === 'bomb') {
                 this.localPredHand = 'right';
                 this.localPredAction = 'punch';
+                this.localPredMoveVariant = 0;
                 this.localPredTimer = 0.22;
                 this.localPredComboStep = 0;
                 this.localPredComboWindow = 0;
@@ -1698,20 +1799,24 @@ export class SceneManager {
                     ? this.localPredComboStep + 1
                     : 1
                 ) as 1 | 2 | 3;
-                this.localPredComboWindow = this.localPredComboStep === 3 ? 0 : 0.9;
+                this.localPredComboWindow = this.localPredComboStep === 3 ? 0 : 0.95;
                 this.localPredHand = this.localPredComboStep === 1 ? 'left' : 'right';
+                this.localPredMoveVariant = (this.localPredComboStep - 1) as CombatMoveVariant;
                 this.localPredAction = 'punch';
                 this.localPredTimer = this.localPredComboStep === 3 ? 0.34 : 0.26;
               } else {
                 this.localPredComboStep = 0;
                 this.localPredComboWindow = 0;
                 this.localPredHand = 'right';
+                this.localPredMoveVariant = this.localPredWeaponStep;
+                this.localPredWeaponStep = ((this.localPredWeaponStep + 1) % 3) as 0 | 1 | 2;
                 this.localPredAction = 'punch';
                 this.localPredTimer =
                   f.weaponType === 'mallet' ? 0.34 : f.weaponType === 'bat' ? 0.3 : 0.28;
               }
             } else if (jumpRising && f.grounded) {
               this.localPredAction = 'jump';
+              this.localPredMoveVariant = 0;
               this.localPredTimer = 0.24;
             }
           }
@@ -1721,6 +1826,7 @@ export class SceneManager {
             this.localPredAction &&
             (f.action === 'idle' ||
               f.action === 'run' ||
+              (f.action === 'jump' && this.localPredAction === 'dropkick') ||
               (f.action === 'carrying' && this.localPredAction === 'punch'))
           ) {
             rigSnapshot = {
@@ -1728,6 +1834,7 @@ export class SceneManager {
               action: this.localPredAction,
               actionTimer: this.localPredTimer,
               punchHand: this.localPredHand,
+              moveVariant: this.localPredMoveVariant,
             };
           } else if (hasMove && f.grounded && f.action === 'idle') {
             rigSnapshot = {
@@ -2184,17 +2291,40 @@ export class SceneManager {
           ev.weaponType === 'shovel' ||
           ev.weaponType === 'nunchucks';
         const isHaymaker = ev.text === 'MEGA POW!';
-        const boost = isFinisher ? 0.48 : isHeavyWeapon || isHaymaker ? 0.24 : 0.12;
+        const isSongPhiHit = !ev.weaponType && ev.text === 'SONG PHI CƯỚC!';
+        const isRoundhouseHit = !ev.weaponType && ev.text === 'ĐÁ XOAY!';
+        const isUppercut =
+          !ev.weaponType &&
+          !isSongPhiHit &&
+          !isRoundhouseHit &&
+          ev.text !== 'ĐÁ THẲNG!' &&
+          (ev.moveVariant === 2 || ev.text === 'MÓC HÀM!');
+        const boost = isFinisher
+          ? 0.48
+          : isSongPhiHit
+          ? 0.38
+          : isHeavyWeapon || isHaymaker || isRoundhouseHit || isUppercut
+          ? 0.24
+          : 0.12;
         this.shakeIntensity = Math.min(0.75, Math.max(this.shakeIntensity, boost * intensity));
 
         if (isFinisher) {
           this.hitstopTimer = Math.max(this.hitstopTimer, 0.065);
           this.chromaticPulse = Math.max(this.chromaticPulse, 0.65);
           this.fovKick = Math.max(this.fovKick, 3.2);
-        } else if (isHaymaker) {
-          this.hitstopTimer = Math.max(this.hitstopTimer, 0.044);
-          this.chromaticPulse = Math.max(this.chromaticPulse, 0.55);
+        } else if (isSongPhiHit) {
+          this.hitstopTimer = Math.max(this.hitstopTimer, 0.05);
+          this.chromaticPulse = Math.max(this.chromaticPulse, 0.62);
+          this.fovKick = Math.max(this.fovKick, 3.4);
+          this.dutchRoll = (Math.random() > 0.5 ? 1 : -1) * 0.03;
+        } else if (isHaymaker || isUppercut) {
+          this.hitstopTimer = Math.max(this.hitstopTimer, 0.042);
+          this.chromaticPulse = Math.max(this.chromaticPulse, 0.52);
           this.fovKick = Math.max(this.fovKick, 2.5);
+        } else if (isRoundhouseHit) {
+          this.hitstopTimer = Math.max(this.hitstopTimer, 0.034);
+          this.chromaticPulse = Math.max(this.chromaticPulse, 0.36);
+          this.fovKick = Math.max(this.fovKick, 2.1);
         } else if (
           (ev.weaponType === 'pan' || ev.weaponType === 'mallet' || ev.weaponType === 'bat' || ev.weaponType === 'shovel') &&
           ev.text !== 'BOING!'
@@ -2229,6 +2359,25 @@ export class SceneManager {
           } else if (isHaymaker) {
             this.vfx.spawnSwingArc(arcX, arcY, arcZ, arcYaw, 0xff9f1c, 'haymaker');
           }
+        }
+      } else if (ev.type === 'dropkick') {
+        const kickVariant =
+          ev.moveVariant ??
+          (ev.text === 'SONG PHI CƯỚC!' || intensity >= 1.3
+            ? 2
+            : ev.text === 'ĐÁ XOAY!'
+            ? 1
+            : 0);
+        if (kickVariant === 2) {
+          this.shakeIntensity = Math.min(0.62, Math.max(this.shakeIntensity, 0.24 * intensity));
+          this.chromaticPulse = Math.max(this.chromaticPulse, 0.36);
+          this.fovKick = Math.max(this.fovKick, 2.4);
+          this.dutchRoll = (Math.random() > 0.5 ? 1 : -1) * 0.02;
+        } else if (kickVariant === 1) {
+          this.shakeIntensity = Math.min(0.42, Math.max(this.shakeIntensity, 0.14 * intensity));
+          this.fovKick = Math.max(this.fovKick, 1.35);
+        } else {
+          this.shakeIntensity = Math.min(0.28, Math.max(this.shakeIntensity, 0.09 * intensity));
         }
       } else if (ev.type === 'headbutt') {
         this.shakeIntensity = Math.min(0.42, Math.max(this.shakeIntensity, 0.18));
@@ -2537,6 +2686,53 @@ export class SceneManager {
     if (this.menuAutoSpinPause > 0) {
       this.menuAutoSpinPause = Math.max(0, this.menuAutoSpinPause - dt);
     }
+    if (this.menuPreviewMove !== 'idle') {
+      this.menuPreviewElapsed += dt;
+      const previewYaw = this.menuTurntable ? this.menuTurntable.rotation.y : this.menuTurntableAngle;
+
+      if (this.menuPreviewMove === 'punch_combo') {
+        if (this.menuPreviewStage === 0 && this.menuPreviewElapsed >= 0.14) {
+          this.menuPreviewStage = 1;
+          this.vfx.spawnCombatMoveShowcase(0, 0.45, 0, previewYaw, 'punch_jab');
+        } else if (this.menuPreviewStage === 1 && this.menuPreviewElapsed >= 0.48) {
+          this.menuPreviewStage = 2;
+          this.vfx.spawnCombatMoveShowcase(0, 0.45, 0, previewYaw, 'punch_cross');
+        } else if (this.menuPreviewStage === 2 && this.menuPreviewElapsed >= 0.86) {
+          this.menuPreviewStage = 3;
+          this.vfx.spawnCombatMoveShowcase(0, 0.45, 0, previewYaw, 'punch_uppercut');
+        }
+      } else if (this.menuPreviewMove === 'dropkick') {
+        if (this.menuPreviewStage === 0 && this.menuPreviewElapsed >= 0.1) {
+          this.menuPreviewStage = 1;
+          this.vfx.spawnCombatMoveShowcase(0, 0.1, 0, previewYaw, 'sprint_step');
+        } else if (this.menuPreviewStage === 1 && this.menuPreviewElapsed >= 0.34) {
+          this.menuPreviewStage = 2;
+          this.vfx.spawnCombatMoveShowcase(0, 0.42, 0, previewYaw, 'dropkick');
+        } else if (this.menuPreviewStage === 2 && this.menuPreviewElapsed >= 0.84) {
+          this.menuPreviewStage = 3;
+          this.vfx.spawnCombatMoveShowcase(0, 0.1, 0, previewYaw, 'sprint_step');
+        }
+      } else if (this.menuPreviewMove === 'roundhouse') {
+        if (this.menuPreviewStage === 0 && this.menuPreviewElapsed >= 0.24) {
+          this.menuPreviewStage = 1;
+          this.vfx.spawnCombatMoveShowcase(0, 0.44, 0, previewYaw, 'roundhouse');
+        }
+      } else if (this.menuPreviewMove === 'sprint') {
+        const nextStepAt = 0.14 + this.menuPreviewStage * 0.26;
+        if (this.menuPreviewStage < 6 && this.menuPreviewElapsed >= nextStepAt) {
+          this.menuPreviewStage += 1;
+          this.vfx.spawnCombatMoveShowcase(0, 0.1, 0, previewYaw, 'sprint_step');
+        }
+      }
+
+      if (this.menuPreviewElapsed >= this.menuPreviewDuration) {
+        this.menuPreviewMove = 'idle';
+        this.menuPreviewElapsed = 0;
+        this.menuPreviewDuration = 0;
+        this.menuPreviewStage = 0;
+        this.onMenuPreviewEnd?.();
+      }
+    }
     this.menuPopScale += (1 - this.menuPopScale) * Math.min(1, dt * 14);
 
     if (this.menuTurntable) {
@@ -2551,12 +2747,18 @@ export class SceneManager {
         } else if (Math.abs(this.menuDragVel) > 0.02) {
           this.menuTurntableAngle += this.menuDragVel * dt;
           this.menuDragVel *= Math.exp(-5.5 * dt);
-        } else if (this.menuCelebrateTimer <= 0 && this.menuAutoSpinPause <= 0) {
+        } else if (
+          this.menuCelebrateTimer <= 0 &&
+          this.menuPreviewMove === 'idle' &&
+          this.menuAutoSpinPause <= 0
+        ) {
           this.menuTurntableAngle += dt * 0.22;
         }
       }
       const celebrateSway =
-        !this.menuDragging && this.menuCelebrateTimer > 0
+        !this.menuDragging &&
+        this.menuCelebrateTimer > 0 &&
+        (this.menuPreviewMove === 'idle' || this.menuPreviewMove === 'celebrate')
           ? Math.sin(this.elapsedTime * 9.5) * 0.1 * Math.min(1, this.menuCelebrateTimer * 2.2)
           : 0;
       this.menuTurntable.rotation.y = this.menuTurntableAngle + celebrateSway;
@@ -2568,7 +2770,9 @@ export class SceneManager {
         this.menuRig,
         dt,
         this.elapsedTime,
-        this.menuCelebrateTimer > 0
+        this.menuCelebrateTimer > 0 || this.menuPreviewMove === 'celebrate',
+        this.menuPreviewMove,
+        this.menuPreviewElapsed
       );
     }
 
@@ -4494,6 +4698,10 @@ export class SceneManager {
     this.menuStudioSpotBeams = [];
     this.menuLanternLight = null;
     this.menuLanternCoreMat = null;
+    this.menuPreviewMove = 'idle';
+    this.menuPreviewElapsed = 0;
+    this.menuPreviewDuration = 0;
+    this.menuPreviewStage = 0;
     this.vfx.clear();
   }
 
@@ -4746,8 +4954,12 @@ export class SceneManager {
     this.localPredAction = null;
     this.localPredTimer = 0;
     this.localPredHand = 'left';
+    this.localPredMoveVariant = 0;
     this.localPredComboStep = 0;
     this.localPredComboWindow = 0;
+    this.localPredKickStep = 0;
+    this.localPredKickWindow = 0;
+    this.localPredWeaponStep = 0;
     this.shakeIntensity = 0;
     this.hitstopTimer = 0;
     this.isReplayMode = false;
