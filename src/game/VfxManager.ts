@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { BossSnapshot, GameEvent, MapId, TrailId } from '../../shared/types';
+import type { BossSnapshot, GameEvent, GraphicsQuality, MapId, TrailId } from '../../shared/types';
 import { normalizeAnimalId, ULTIMATES } from '../../shared/constants';
 import { isSharedPbrTexture, tagSharedPbr } from './PbrAssetLibrary';
 
@@ -462,6 +462,11 @@ export class VfxManager {
   private currentMap: MapId = 'submarine';
   private vfxTime = 0;
   private readonly particles: ParticleItem[] = [];
+  private readonly activeParticles: ParticleItem[] = [];
+  private particleScanCursor = 0;
+  private maxParticles = 460;
+  private readonly confettiGroup = new THREE.Group();
+  private popupsPrewarmed = false;
   private readonly fireballs: FireballItem[] = [];
   private readonly rings: RingItem[] = [];
   private readonly swingArcs: SwingArcItem[] = [];
@@ -568,7 +573,6 @@ export class VfxManager {
       });
       const mesh = new THREE.Mesh(this.streakCrossGeo, mat);
       mesh.visible = false;
-      this.root.add(mesh);
 
       const spriteMat = new THREE.SpriteMaterial({
         color: 0xffffff,
@@ -579,7 +583,6 @@ export class VfxManager {
       });
       const sprite = new THREE.Sprite(spriteMat);
       sprite.visible = false;
-      this.root.add(sprite);
 
       this.particles.push({
         mesh,
@@ -645,7 +648,6 @@ export class VfxManager {
       const coreSprite = new THREE.Sprite(coreMat);
 
       group.add(haloSprite, coreSprite);
-      this.root.add(group);
       this.fireballs.push({
         group,
         coreSprite,
@@ -681,7 +683,6 @@ export class VfxManager {
       const mesh = new THREE.Mesh(this.shockwavePlaneGeo, mat);
       mesh.rotation.order = 'YXZ';
       mesh.visible = false;
-      this.root.add(mesh);
       this.rings.push({
         mesh,
         mat,
@@ -741,7 +742,6 @@ export class VfxManager {
       coreMesh.position.y = 0.014;
 
       group.add(edgeGlowMesh, outerMesh, coreMesh);
-      this.root.add(group);
       this.swingArcs.push({
         group,
         outerMesh,
@@ -772,7 +772,6 @@ export class VfxManager {
       });
       const sprite = new THREE.Sprite(mat);
       sprite.visible = false;
-      this.root.add(sprite);
       this.finisherStars.push({
         sprite,
         mat,
@@ -796,7 +795,6 @@ export class VfxManager {
       const sprite = new THREE.Sprite(mat);
       sprite.visible = false;
       sprite.renderOrder = 30;
-      this.root.add(sprite);
       this.popups.push({
         sprite,
         mat,
@@ -825,7 +823,7 @@ export class VfxManager {
       });
       const mesh = new THREE.Mesh(isStar ? this.starConfettiGeo : this.confettiGeo, mat);
       mesh.visible = false;
-      this.root.add(mesh);
+      this.confettiGroup.add(mesh);
       this.confetti.push({
         mesh,
         vel: new THREE.Vector3(),
@@ -851,7 +849,6 @@ export class VfxManager {
       mesh.rotation.order = 'YXZ';
       mesh.renderOrder = 3;
       mesh.visible = false;
-      this.root.add(mesh);
       this.decals.push({
         mesh,
         mat,
@@ -888,7 +885,6 @@ export class VfxManager {
       const spineMesh = new THREE.Mesh(this.koBeamSpineGeo, spineMat);
 
       group.add(outerMesh, coreMesh, spineMesh);
-      this.root.add(group);
       this.koBeams.push({
         group,
         outerMesh,
@@ -936,7 +932,6 @@ export class VfxManager {
         outerSegments.push(outerSeg);
         coreSegments.push(coreSeg);
       }
-      this.root.add(group);
       this.lightningBolts.push({
         group,
         outerSegments,
@@ -969,8 +964,50 @@ export class VfxManager {
       });
       const spineMesh = new THREE.Mesh(this.laserSpineGeo, spineMat);
       group.add(outerMesh, coreMesh, spineMesh);
-      this.root.add(group);
       this.bossLasers.push({ group, outerMesh, coreMesh, spineMesh, outerMat, coreMat, spineMat });
+    }
+  }
+
+  private attachNode(node: THREE.Object3D): void {
+    if (node.parent !== this.root) {
+      this.root.add(node);
+    }
+  }
+
+  private detachNode(node: THREE.Object3D): void {
+    if (node.parent === this.root) {
+      this.root.remove(node);
+    }
+  }
+
+  public setQuality(quality: GraphicsQuality): void {
+    this.maxParticles = quality === 'smooth' ? 120 : quality === 'high' ? 240 : 460;
+    while (this.activeParticles.length > this.maxParticles) {
+      const p = this.activeParticles.pop()!;
+      p.active = false;
+      p.mesh.visible = false;
+      p.sprite.visible = false;
+      this.detachNode(p.mesh);
+      this.detachNode(p.sprite);
+    }
+  }
+
+  public prewarmCommonPopups(): void {
+    if (this.popupsPrewarmed || typeof document === 'undefined') return;
+    this.popupsPrewarmed = true;
+    const warmList: ReadonlyArray<[string, string]> = [
+      ['BỐP!', '#ffffff'],
+      ['CHÁT!', '#ffd23f'],
+      ['MÓC HÀM!', '#ff9f1c'],
+      ['ĐÁ THẲNG!', '#90e0ef'],
+      ['ĐÁ XOAY!', '#72efdd'],
+      ['SONG PHI CƯỚC!', '#38e8ff'],
+      ['💥 HẠ ĐO VÁN!', '#ff595e'],
+      ['⚡ NÉ ĐỈNH!', '#72efdd'],
+      ['🛡️ PHẢN ĐÒN!', '#ffd700'],
+    ];
+    for (const [text, color] of warmList) {
+      this.getOrCreateTextTexture(text, color);
     }
   }
 
@@ -2519,6 +2556,7 @@ export class VfxManager {
       }
 
       arc.group.visible = true;
+      this.attachNode(arc.group);
       break;
     }
   }
@@ -2848,6 +2886,7 @@ export class VfxManager {
       slot.mesh.rotation.set(0, facing + (Math.random() - 0.5) * 0.14, 0);
       slot.mesh.scale.set(slot.startScaleX, 1, slot.startScaleZ);
       slot.mesh.visible = true;
+      this.attachNode(slot.mesh);
     }
 
     // Crisp directional ice shaving spray + sparkling ice crystal glints opposite movement
@@ -2907,6 +2946,7 @@ export class VfxManager {
     slot.mesh.rotation.set(0, Math.random() * Math.PI * 2, 0);
     slot.mesh.scale.set(slot.startScaleX, 1, slot.startScaleZ);
     slot.mesh.visible = true;
+    this.attachNode(slot.mesh);
   }
 
   public emitTrailParticle(
@@ -3057,6 +3097,7 @@ export class VfxManager {
       slot.spineMat.opacity = 0.68;
       slot.spineMesh.rotation.y = Math.random() * Math.PI;
       slot.group.visible = true;
+      this.attachNode(slot.group);
     }
 
     // Rocket upward firework sparks along beam path
@@ -3163,6 +3204,7 @@ export class VfxManager {
       coreMesh.scale.set(segThickness, segThickness, segLen * 1.1);
     }
     slot.group.visible = true;
+    this.attachNode(slot.group);
   }
 
   public spawnFireworkBurst(x: number, y: number, z: number, colorHex = 0xffd700): void {
@@ -3271,6 +3313,7 @@ export class VfxManager {
       const len = Math.max(2, t.length ?? 16);
       const pulse = 0.92 + Math.sin(time * 38) * 0.14;
       beam.group.visible = true;
+      this.attachNode(beam.group);
       beam.group.position.set(t.x, t.y + 0.94, t.z);
       beam.group.rotation.set(0, t.angle ?? 0, 0);
       beam.group.scale.set(pulse, pulse, len);
@@ -3283,6 +3326,7 @@ export class VfxManager {
     }
     for (let i = used; i < this.bossLasers.length; i++) {
       this.bossLasers[i].group.visible = false;
+      this.detachNode(this.bossLasers[i].group);
     }
   }
 
@@ -3613,6 +3657,7 @@ export class VfxManager {
       this.confettiCenter.copy(center);
     }
     if (!active) {
+      this.detachNode(this.confettiGroup);
       for (const c of this.confetti) {
         c.active = false;
         c.mesh.visible = false;
@@ -3620,6 +3665,7 @@ export class VfxManager {
       return;
     }
 
+    this.attachNode(this.confettiGroup);
     for (const c of this.confetti) {
       this.resetConfettiPiece(c, true);
     }
@@ -3628,8 +3674,13 @@ export class VfxManager {
   public update(dt: number): void {
     this.vfxTime += dt;
 
-    for (const p of this.particles) {
-      if (!p.active) continue;
+    for (let i = this.activeParticles.length - 1; i >= 0; i--) {
+      const p = this.activeParticles[i];
+      if (!p.active) {
+        const last = this.activeParticles.pop()!;
+        if (i < this.activeParticles.length) this.activeParticles[i] = last;
+        continue;
+      }
       if (p.delay > 0) {
         p.delay -= dt;
         continue;
@@ -3640,6 +3691,10 @@ export class VfxManager {
         p.active = false;
         p.mesh.visible = false;
         p.sprite.visible = false;
+        this.detachNode(p.mesh);
+        this.detachNode(p.sprite);
+        const last = this.activeParticles.pop()!;
+        if (i < this.activeParticles.length) this.activeParticles[i] = last;
         continue;
       }
 
@@ -3729,6 +3784,7 @@ export class VfxManager {
       if (fb.life >= fb.maxLife) {
         fb.active = false;
         fb.group.visible = false;
+        this.detachNode(fb.group);
         continue;
       }
       const t = fb.life / fb.maxLife;
@@ -3766,6 +3822,7 @@ export class VfxManager {
       if (r.life >= r.maxLife) {
         r.active = false;
         r.mesh.visible = false;
+        this.detachNode(r.mesh);
         continue;
       }
       const t = r.life / r.maxLife;
@@ -3785,6 +3842,7 @@ export class VfxManager {
       if (arc.life >= arc.maxLife) {
         arc.active = false;
         arc.group.visible = false;
+        this.detachNode(arc.group);
         continue;
       }
       const t = arc.life / arc.maxLife;
@@ -3843,6 +3901,7 @@ export class VfxManager {
       if (st.life >= st.maxLife) {
         st.active = false;
         st.sprite.visible = false;
+        this.detachNode(st.sprite);
         continue;
       }
       const t = st.life / st.maxLife;
@@ -3861,6 +3920,7 @@ export class VfxManager {
       if (pop.life >= pop.maxLife) {
         pop.active = false;
         pop.sprite.visible = false;
+        this.detachNode(pop.sprite);
         continue;
       }
       const t = pop.life / pop.maxLife;
@@ -3910,6 +3970,7 @@ export class VfxManager {
       if (d.life >= d.maxLife) {
         d.active = false;
         d.mesh.visible = false;
+        this.detachNode(d.mesh);
         continue;
       }
       const t = d.life / d.maxLife;
@@ -3929,6 +3990,7 @@ export class VfxManager {
       if (kb.life >= kb.maxLife) {
         kb.active = false;
         kb.group.visible = false;
+        this.detachNode(kb.group);
         continue;
       }
       const t = kb.life / kb.maxLife;
@@ -3953,6 +4015,7 @@ export class VfxManager {
       if (lb.life >= lb.maxLife) {
         lb.active = false;
         lb.group.visible = false;
+        this.detachNode(lb.group);
         continue;
       }
       const t = lb.life / lb.maxLife;
@@ -3996,45 +4059,58 @@ export class VfxManager {
   public clear(): void {
     this.setConfettiActive(false);
     this.stormLightningTimer = 2.8;
-    for (const p of this.particles) {
+    for (const p of this.activeParticles) {
       p.active = false;
       p.mesh.visible = false;
       p.sprite.visible = false;
+      this.detachNode(p.mesh);
+      this.detachNode(p.sprite);
     }
+    this.activeParticles.length = 0;
+    this.particleScanCursor = 0;
     for (const fb of this.fireballs) {
       fb.active = false;
       fb.group.visible = false;
+      this.detachNode(fb.group);
     }
     for (const r of this.rings) {
       r.active = false;
       r.mesh.visible = false;
+      this.detachNode(r.mesh);
     }
     for (const d of this.decals) {
       d.active = false;
       d.mesh.visible = false;
+      this.detachNode(d.mesh);
     }
     for (const kb of this.koBeams) {
       kb.active = false;
       kb.group.visible = false;
+      this.detachNode(kb.group);
     }
     for (const lb of this.lightningBolts) {
       lb.active = false;
       lb.group.visible = false;
+      this.detachNode(lb.group);
     }
     for (const bl of this.bossLasers) {
       bl.group.visible = false;
+      this.detachNode(bl.group);
     }
     for (const arc of this.swingArcs) {
       arc.active = false;
       arc.group.visible = false;
+      this.detachNode(arc.group);
     }
     for (const st of this.finisherStars) {
       st.active = false;
       st.sprite.visible = false;
+      this.detachNode(st.sprite);
     }
     for (const pop of this.popups) {
       pop.active = false;
       pop.sprite.visible = false;
+      this.detachNode(pop.sprite);
     }
     this.seenEventIds.clear();
     this.seenEventOrder.length = 0;
@@ -4240,6 +4316,7 @@ export class VfxManager {
       fb.haloMat.opacity = baseOpacity * 0.66;
       fb.haloMat.rotation = Math.random() * Math.PI * 2;
       fb.group.visible = delay <= 0;
+      this.attachNode(fb.group);
       break;
     }
   }
@@ -4401,6 +4478,7 @@ export class VfxManager {
       st.mat.color.setHex(colors[spawned % colors.length]);
       st.mat.opacity = 1;
       st.sprite.visible = true;
+      this.attachNode(st.sprite);
 
       spawned += 1;
       if (spawned >= count) break;
@@ -4477,9 +4555,21 @@ export class VfxManager {
     spiralCx?: number;
     spiralCz?: number;
   }): void {
-    for (const p of this.particles) {
-      if (p.active) continue;
+    if (this.activeParticles.length >= this.maxParticles) return;
+    const poolLen = this.particles.length;
+    let p: ParticleItem | null = null;
+    for (let step = 0; step < poolLen; step++) {
+      const idx = (this.particleScanCursor + step) % poolLen;
+      if (!this.particles[idx].active) {
+        p = this.particles[idx];
+        this.particleScanCursor = (idx + 1) % poolLen;
+        break;
+      }
+    }
+    if (!p) return;
+    {
       p.active = true;
+      this.activeParticles.push(p);
       p.life = 0;
       p.maxLife = opts.maxLife;
       p.delay = opts.delay;
@@ -4576,7 +4666,9 @@ export class VfxManager {
         const initS = opts.startScale * p.spriteScaleMul;
         p.sprite.scale.set(initS, initS, 1);
         p.mesh.visible = false;
+        this.detachNode(p.mesh);
         p.sprite.visible = opts.delay <= 0;
+        this.attachNode(p.sprite);
       } else {
         p.useSprite = false;
         const isStreak = opts.shape === 'spark' || opts.shape === 'streak';
@@ -4620,9 +4712,10 @@ export class VfxManager {
         p.mat.color.setHex(opts.color);
         p.mat.opacity = opts.baseOpacity;
         p.sprite.visible = false;
+        this.detachNode(p.sprite);
         p.mesh.visible = opts.delay <= 0;
+        this.attachNode(p.mesh);
       }
-      break;
     }
   }
 
@@ -4668,6 +4761,7 @@ export class VfxManager {
       r.mat.color.copy(this.ringTintTemp);
       r.mat.opacity = baseOpacity;
       r.mesh.visible = delay <= 0;
+      this.attachNode(r.mesh);
       break;
     }
   }
@@ -4719,6 +4813,7 @@ export class VfxManager {
       );
       pop.sprite.scale.set(0.01, 0.01, 1);
       pop.sprite.visible = true;
+      this.attachNode(pop.sprite);
       break;
     }
   }

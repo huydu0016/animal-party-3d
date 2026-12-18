@@ -744,10 +744,113 @@ function createZeroCustomSkeletalVelocity(): CustomSkeletalPoseState {
   };
 }
 
-// =============================================================================
-// AAA 12-PRINCIPLES TIMING CURVES, 2ND-ORDER IMPLICIT SPRING INTEGRATOR &
-// 4-PHASE BIPEDAL GAIT / ORGANIC IDLE EVALUATORS (ZERO-GC HOT LOOP)
-// =============================================================================
+function resetCustomSkeletalState(
+  out: CustomSkeletalPoseState,
+  animal: AnimalId = 'corgi'
+): CustomSkeletalPoseState {
+  const p = SPECIES_SKEL_PROFILE[animal] ?? SPECIES_SKEL_PROFILE.corgi;
+  out.pelvisPitch = p.stancePosturePitch * 0.25;
+  out.pelvisYaw = 0;
+  out.pelvisRoll = 0;
+  out.lArmDrop = -p.idleArmDrop;
+  out.rArmDrop = p.idleArmDrop;
+  out.lArmSwing = -0.14;
+  out.rArmSwing = -0.14;
+  out.lArmSpread = -0.06;
+  out.rArmSpread = 0.06;
+  out.lElbow = -p.idleElbow;
+  out.rElbow = p.idleElbow;
+  out.lWristFlex = -0.05;
+  out.rWristFlex = 0.05;
+  out.lWristDrop = 0;
+  out.rWristDrop = 0;
+  out.lShoulderShrug = 0;
+  out.rShoulderShrug = 0;
+  out.lShoulderProtract = 0;
+  out.rShoulderProtract = 0;
+  out.lFistCurl = 0.18;
+  out.rFistCurl = 0.18;
+  out.lLegSwing = 0;
+  out.rLegSwing = 0;
+  out.lLegSpread = p.stanceLegSpread;
+  out.rLegSpread = -p.stanceLegSpread;
+  out.lLegYaw = 0;
+  out.rLegYaw = 0;
+  out.lKnee = 0;
+  out.rKnee = 0;
+  out.lAnkle = 0;
+  out.rAnkle = 0;
+  out.spinePitch = p.stancePosturePitch * 0.75;
+  out.spineYaw = 0;
+  out.spineRoll = 0;
+  out.spineMidPitch = p.stancePosturePitch * 0.75;
+  out.spineMidYaw = 0;
+  out.spineMidRoll = 0;
+  out.headPitch = -p.stancePosturePitch * 0.45;
+  out.headYaw = 0;
+  out.headRoll = 0;
+  out.earFlop = 0;
+  out.lEarPitch = 0;
+  out.rEarPitch = 0;
+  out.lEarRoll = 0;
+  out.rEarRoll = 0;
+  out.lEarTipPitch = 0;
+  out.rEarTipPitch = 0;
+  out.jawOpen = 0.02;
+  out.tonguePitch = 0;
+  out.tongueWag = 0;
+  out.collarSwingX = 0;
+  out.collarSwingZ = 0;
+  out.tailWagY = 0;
+  out.tailWagX = p.tailBasePitch;
+  out.tailTipWagY = 0;
+  out.tailTipWagX = p.tailBasePitch;
+  out.weaponRotX = 0;
+  out.weaponRotY = 0;
+  out.weaponRotZ = 0;
+  return out;
+}
+
+const SCRATCH_TARGET_SKEL: CustomSkeletalPoseState = createZeroCustomSkeletalVelocity();
+const SCRATCH_GUARD_SKEL: CustomSkeletalPoseState = createZeroCustomSkeletalVelocity();
+
+const MENU_POSE_KEYS: Record<MenuPreviewMove, string> = {
+  idle: 'menu_idle',
+  celebrate: 'menu_celebrate',
+  punch_combo: 'menu_punch_combo',
+  dropkick: 'menu_dropkick',
+  roundhouse: 'menu_roundhouse',
+  sprint: 'menu_sprint',
+};
+
+const SPECIES_ULT_POSE_KEYS: Record<AnimalId, string> = {
+  corgi: 'ult_corgi',
+  croc: 'ult_croc',
+  otter: 'ult_otter',
+  dino: 'ult_dino',
+  golden: 'ult_golden',
+  husky: 'ult_husky',
+};
+
+const POSE_KEY_INTERN_MAP = new Map<string, string>();
+function getWeaponPoseKey(weapon: string, mv: number): string {
+  const idxKey = mv === 0 ? '_0' : mv === 1 ? '_1' : '_2';
+  let k = POSE_KEY_INTERN_MAP.get(weapon + idxKey);
+  if (!k) {
+    k = `wep_${weapon}_${mv}`;
+    POSE_KEY_INTERN_MAP.set(weapon + idxKey, k);
+  }
+  return k;
+}
+function getPrefixedPoseKey(prefix: string, val: string): string {
+  const raw = prefix + val;
+  let k = POSE_KEY_INTERN_MAP.get(raw);
+  if (!k) {
+    k = raw;
+    POSE_KEY_INTERN_MAP.set(raw, k);
+  }
+  return k;
+}
 
 let SCRATCH_SPRING_VAL = 0;
 let SCRATCH_SPRING_VEL = 0;
@@ -1306,6 +1409,166 @@ const SCRATCH_BONE_DELTA_QUAT = new THREE.Quaternion();
 const SCRATCH_BASE_CAPE_QUAT = new THREE.Quaternion();
 const SCRATCH_X_AXIS = new THREE.Vector3(1, 0, 0);
 const SCRATCH_CHAIN_MAT = new THREE.Matrix4();
+const SCRATCH_THORAX_MAT = new THREE.Matrix4();
+const SCRATCH_BONE_CHAIN: THREE.Object3D[] = [];
+
+interface CachedRigBones {
+  pelvis?: CustomBoneBinding;
+  spineA?: CustomBoneBinding;
+  spineB?: CustomBoneBinding;
+  thorax?: CustomBoneBinding;
+  head?: CustomBoneBinding;
+  cranium?: CustomBoneBinding;
+  pinnaL1?: CustomBoneBinding;
+  pinnaL2?: CustomBoneBinding;
+  pinnaL3?: CustomBoneBinding;
+  pinnaL4?: CustomBoneBinding;
+  pinnaR1?: CustomBoneBinding;
+  pinnaR2?: CustomBoneBinding;
+  pinnaR3?: CustomBoneBinding;
+  pinnaR4?: CustomBoneBinding;
+  jaw?: CustomBoneBinding;
+  lingual2?: CustomBoneBinding;
+  lingual3?: CustomBoneBinding;
+  hasClavicle: boolean;
+  clavicleL?: CustomBoneBinding;
+  clavicleR?: CustomBoneBinding;
+  humerusL?: CustomBoneBinding;
+  radiusL?: CustomBoneBinding;
+  carpusL?: CustomBoneBinding;
+  humerusR?: CustomBoneBinding;
+  radiusR?: CustomBoneBinding;
+  carpusR?: CustomBoneBinding;
+  hasDigits: boolean;
+  digitL1?: CustomBoneBinding;
+  digitL2?: CustomBoneBinding;
+  digitL3?: CustomBoneBinding;
+  pollexL1?: CustomBoneBinding;
+  pollexL2?: CustomBoneBinding;
+  digitR1?: CustomBoneBinding;
+  digitR2?: CustomBoneBinding;
+  digitR3?: CustomBoneBinding;
+  pollexR1?: CustomBoneBinding;
+  pollexR2?: CustomBoneBinding;
+  femurL?: CustomBoneBinding;
+  tibiaL1?: CustomBoneBinding;
+  tibiaL2?: CustomBoneBinding;
+  femurR?: CustomBoneBinding;
+  tibiaR1?: CustomBoneBinding;
+  tibiaR2?: CustomBoneBinding;
+  neckband2?: CustomBoneBinding;
+  tail1?: CustomBoneBinding;
+  tail2?: CustomBoneBinding;
+  gripL?: CustomBoneBinding;
+  gripR?: CustomBoneBinding;
+  thoraxChain: THREE.Object3D[] | null;
+  craniumSubChain: THREE.Object3D[] | null;
+  craniumFullChain: THREE.Object3D[] | null;
+  gripLSubChain: THREE.Object3D[] | null;
+  gripLFullChain: THREE.Object3D[] | null;
+  gripRSubChain: THREE.Object3D[] | null;
+  gripRFullChain: THREE.Object3D[] | null;
+  invCraniumRestQuat: THREE.Quaternion;
+  invThoraxRestQuat: THREE.Quaternion;
+}
+
+function buildTopDownChain(
+  leaf: THREE.Object3D | undefined,
+  stopAt: THREE.Object3D | undefined
+): THREE.Object3D[] | null {
+  if (!leaf || !stopAt) return null;
+  const rev: THREE.Object3D[] = [];
+  let cur: THREE.Object3D | null = leaf;
+  while (cur && cur !== stopAt) {
+    rev.push(cur);
+    cur = cur.parent;
+  }
+  if (cur !== stopAt || rev.length === 0) return null;
+  rev.reverse();
+  return rev;
+}
+
+function buildCachedRigBones(
+  bones: Map<string, CustomBoneBinding>,
+  container: THREE.Object3D,
+  craniumRestQuat: THREE.Quaternion,
+  thoraxRestQuat: THREE.Quaternion
+): CachedRigBones {
+  const thorax = bones.get('rig_thorax');
+  const cranium = bones.get('rig_cranium');
+  const gripL = bones.get('ik_grip_l') ?? bones.get('ik_anchor_l') ?? bones.get('rig_carpus_l');
+  const gripR = bones.get('ik_grip_r') ?? bones.get('ik_anchor_r') ?? bones.get('rig_carpus_r');
+  const thoraxBone = thorax?.bone;
+
+  return {
+    pelvis: bones.get('rig_pelvis'),
+    spineA: bones.get('rig_spine_a'),
+    spineB: bones.get('rig_spine_b'),
+    thorax,
+    head: bones.get('rig_cervical_a') ?? cranium,
+    cranium,
+    pinnaL1: bones.get('rig_pinna_l_01'),
+    pinnaL2: bones.get('rig_pinna_l_02'),
+    pinnaL3: bones.get('rig_pinna_l_03'),
+    pinnaL4: bones.get('rig_pinna_l_04'),
+    pinnaR1: bones.get('rig_pinna_r_01'),
+    pinnaR2: bones.get('rig_pinna_r_02'),
+    pinnaR3: bones.get('rig_pinna_r_03'),
+    pinnaR4: bones.get('rig_pinna_r_04'),
+    jaw: bones.get('rig_jaw_01'),
+    lingual2: bones.get('rig_lingual_02'),
+    lingual3: bones.get('rig_lingual_03'),
+    hasClavicle: bones.has('rig_clavicle_l'),
+    clavicleL: bones.get('rig_clavicle_l'),
+    clavicleR: bones.get('rig_clavicle_r'),
+    humerusL: bones.get('rig_humerus_l'),
+    radiusL: bones.get('rig_radius_l'),
+    carpusL: bones.get('rig_carpus_l'),
+    humerusR: bones.get('rig_humerus_r'),
+    radiusR: bones.get('rig_radius_r'),
+    carpusR: bones.get('rig_carpus_r'),
+    hasDigits: bones.has('rig_digit_l_01'),
+    digitL1: bones.get('rig_digit_l_01'),
+    digitL2: bones.get('rig_digit_l_02'),
+    digitL3: bones.get('rig_digit_l_03'),
+    pollexL1: bones.get('rig_pollex_l_01'),
+    pollexL2: bones.get('rig_pollex_l_02'),
+    digitR1: bones.get('rig_digit_r_01'),
+    digitR2: bones.get('rig_digit_r_02'),
+    digitR3: bones.get('rig_digit_r_03'),
+    pollexR1: bones.get('rig_pollex_r_01'),
+    pollexR2: bones.get('rig_pollex_r_02'),
+    femurL: bones.get('rig_femur_l'),
+    tibiaL1: bones.get('rig_tibia_l_01'),
+    tibiaL2: bones.get('rig_tibia_l_02'),
+    femurR: bones.get('rig_femur_r'),
+    tibiaR1: bones.get('rig_tibia_r_01'),
+    tibiaR2: bones.get('rig_tibia_r_02'),
+    neckband2: bones.get('rig_neckband_02'),
+    tail1: bones.get('rig_tail_01'),
+    tail2: bones.get('rig_tail_02'),
+    gripL,
+    gripR,
+    thoraxChain: buildTopDownChain(thoraxBone, container),
+    craniumSubChain: buildTopDownChain(cranium?.bone, thoraxBone),
+    craniumFullChain: buildTopDownChain(cranium?.bone, container),
+    gripLSubChain: buildTopDownChain(gripL?.bone, thoraxBone),
+    gripLFullChain: buildTopDownChain(gripL?.bone, container),
+    gripRSubChain: buildTopDownChain(gripR?.bone, thoraxBone),
+    gripRFullChain: buildTopDownChain(gripR?.bone, container),
+    invCraniumRestQuat: craniumRestQuat.clone().invert(),
+    invThoraxRestQuat: thoraxRestQuat.clone().invert(),
+  };
+}
+
+function getBindingInvRestWorldQuat(binding: CustomBoneBinding): THREE.Quaternion {
+  let inv = (binding as CustomBoneBinding & { __invRestWorldQuat?: THREE.Quaternion }).__invRestWorldQuat;
+  if (!inv) {
+    inv = binding.restWorldQuat.clone().invert();
+    (binding as CustomBoneBinding & { __invRestWorldQuat?: THREE.Quaternion }).__invRestWorldQuat = inv;
+  }
+  return inv;
+}
 
 function setBoneCharEuler(
   binding: CustomBoneBinding | undefined,
@@ -1314,10 +1577,13 @@ function setBoneCharEuler(
   rz: number
 ): void {
   if (!binding) return;
+  if (Math.abs(rx) < 1e-6 && Math.abs(ry) < 1e-6 && Math.abs(rz) < 1e-6) {
+    binding.bone.quaternion.copy(binding.restLocalQuat);
+    return;
+  }
   SCRATCH_CHAR_EULER.set(rx, ry, rz, 'YXZ');
   SCRATCH_CHAR_QUAT.setFromEuler(SCRATCH_CHAR_EULER);
-  SCRATCH_INV_WORLD.copy(binding.restWorldQuat).invert();
-  SCRATCH_LOCAL_DELTA.copy(SCRATCH_INV_WORLD)
+  SCRATCH_LOCAL_DELTA.copy(getBindingInvRestWorldQuat(binding))
     .multiply(SCRATCH_CHAR_QUAT)
     .multiply(binding.restWorldQuat);
   binding.bone.quaternion.copy(binding.restLocalQuat).multiply(SCRATCH_LOCAL_DELTA);
@@ -1336,10 +1602,13 @@ function setBoneArmEuler(
   rzDrop: number
 ): void {
   if (!binding) return;
+  if (Math.abs(rxPitch) < 1e-6 && Math.abs(ryCross) < 1e-6 && Math.abs(rzDrop) < 1e-6) {
+    binding.bone.quaternion.copy(binding.restLocalQuat);
+    return;
+  }
   SCRATCH_CHAR_EULER.set(rxPitch, ryCross, rzDrop, 'XZY');
   SCRATCH_CHAR_QUAT.setFromEuler(SCRATCH_CHAR_EULER);
-  SCRATCH_INV_WORLD.copy(binding.restWorldQuat).invert();
-  SCRATCH_LOCAL_DELTA.copy(SCRATCH_INV_WORLD)
+  SCRATCH_LOCAL_DELTA.copy(getBindingInvRestWorldQuat(binding))
     .multiply(SCRATCH_CHAR_QUAT)
     .multiply(binding.restWorldQuat);
   binding.bone.quaternion.copy(binding.restLocalQuat).multiply(SCRATCH_LOCAL_DELTA);
@@ -1426,6 +1695,7 @@ export interface AnimalRig {
   lastHudTitle: TitleId;
   lastHudFlags: number;
   lastHudQuant: number;
+  lastHudRedrawTime?: number;
   speechSprite: THREE.Sprite;
   speechCanvas: HTMLCanvasElement;
   speechCtx: CanvasRenderingContext2D;
@@ -1449,6 +1719,7 @@ export interface AnimalRig {
   hasCustomModel: boolean;
   customGlbFit: CustomGlbFitMeta | null;
   customExtras: CustomRigExtras | null;
+  cachedBones?: CachedRigBones | null;
   customSkelState: CustomSkeletalPoseState;
   customSkelVel: CustomSkeletalPoseState;
   skelTransitionOffset: CustomSkeletalPoseState;
@@ -1588,6 +1859,115 @@ const MAT_TEX_KEYS = [
   'alphaMap',
 ] as const;
 
+function markSubtreeSharedRigCache(root: THREE.Object3D): void {
+  root.traverse((obj) => {
+    if (
+      obj instanceof THREE.Mesh ||
+      obj instanceof THREE.Line ||
+      obj instanceof THREE.LineSegments ||
+      obj instanceof THREE.Points
+    ) {
+      if (obj.geometry) {
+        obj.geometry.userData.sharedRigCache = true;
+      }
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        if (m) m.userData.sharedRigCache = true;
+      }
+    }
+  });
+}
+
+function freezeStaticSubtreeMatrices(
+  root: THREE.Object3D,
+  dynamicNames?: ReadonlySet<string>
+): void {
+  root.traverse((obj) => {
+    if (obj === root) return;
+    if (dynamicNames && obj.name && dynamicNames.has(obj.name)) return;
+    obj.updateMatrix();
+    obj.matrixAutoUpdate = false;
+  });
+}
+
+function bindLazyDetachedNode<T extends THREE.Object3D>(
+  node: T,
+  getParent: () => THREE.Object3D,
+  populateFn?: (target: T) => void
+): T {
+  let vis = false;
+  let populated = !populateFn;
+  Object.defineProperty(node, 'visible', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      return vis;
+    },
+    set(next: boolean) {
+      const b = Boolean(next);
+      if (b === vis) return;
+      vis = b;
+      if (b) {
+        if (!populated && populateFn) {
+          populated = true;
+          populateFn(node);
+        }
+        const p = getParent();
+        if (node.parent !== p) {
+          p.add(node);
+        }
+      } else if (node.parent) {
+        node.parent.remove(node);
+      }
+    },
+  });
+  return node;
+}
+
+let sharedContactShadowGeo: THREE.PlaneGeometry | null = null;
+let sharedLocalRingGeo: THREE.RingGeometry | null = null;
+let sharedLocalRingMat: THREE.MeshBasicMaterial | null = null;
+let sharedTeamRingGeo: THREE.RingGeometry | null = null;
+
+function getSharedFloorAssets(): {
+  shadowGeo: THREE.PlaneGeometry;
+  localRingGeo: THREE.RingGeometry;
+  localRingMat: THREE.MeshBasicMaterial;
+  teamRingGeo: THREE.RingGeometry;
+} {
+  if (!sharedContactShadowGeo) {
+    sharedContactShadowGeo = new THREE.PlaneGeometry(1.22, 1.22);
+    sharedContactShadowGeo.rotateX(-Math.PI / 2);
+    sharedContactShadowGeo.userData.sharedRigCache = true;
+  }
+  if (!sharedLocalRingGeo) {
+    sharedLocalRingGeo = new THREE.RingGeometry(0.56, 0.69, 28);
+    sharedLocalRingGeo.rotateX(-Math.PI / 2);
+    sharedLocalRingGeo.userData.sharedRigCache = true;
+  }
+  if (!sharedLocalRingMat) {
+    sharedLocalRingMat = new THREE.MeshBasicMaterial({
+      color: 0x38e8ff,
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    sharedLocalRingMat.userData.sharedRigCache = true;
+  }
+  if (!sharedTeamRingGeo) {
+    sharedTeamRingGeo = new THREE.RingGeometry(0.72, 0.86, 32);
+    sharedTeamRingGeo.rotateX(-Math.PI / 2);
+    sharedTeamRingGeo.userData.sharedRigCache = true;
+  }
+  return {
+    shadowGeo: sharedContactShadowGeo,
+    localRingGeo: sharedLocalRingGeo,
+    localRingMat: sharedLocalRingMat,
+    teamRingGeo: sharedTeamRingGeo,
+  };
+}
+
 function disposeRigHierarchy(root: THREE.Object3D): void {
   const skeletons = new Set<THREE.Skeleton>();
   root.traverse((obj) => {
@@ -1604,13 +1984,14 @@ function disposeRigHierarchy(root: THREE.Object3D): void {
       if (
         obj.geometry &&
         obj.geometry.userData?.sharedCustomGlb !== true &&
-        obj.geometry.userData?.sharedPbr !== true
+        obj.geometry.userData?.sharedPbr !== true &&
+        obj.geometry.userData?.sharedRigCache !== true
       ) {
         obj.geometry.dispose();
       }
       const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
       for (const mat of materials) {
-        if (!mat) continue;
+        if (!mat || mat.userData?.sharedRigCache === true) continue;
         const matRec = mat as unknown as Record<string, unknown>;
         for (const k of MAT_TEX_KEYS) {
           const tex = matRec[k];
@@ -1619,7 +2000,8 @@ function disposeRigHierarchy(root: THREE.Object3D): void {
               isSharedPbrTexture(tex) ||
               tex.userData?.sharedPlushCache === true ||
               tex.userData?.sharedCustomGlb === true ||
-              tex.userData?.sharedProceduralNormal === true
+              tex.userData?.sharedProceduralNormal === true ||
+              tex.userData?.sharedRigCache === true
             ) {
               continue;
             }
@@ -1971,98 +2353,74 @@ export class AnimalMeshFactory {
     weaponMount.position.set(preset.weaponMount[0], preset.weaponMount[1], preset.weaponMount[2]);
     customModelContainer.add(weaponMount);
 
-    const {
-      accessoryNodes,
-      scarfTailPivot,
-      capePivot,
-      wingLeftPivot,
-      wingRightPivot,
-      santaPomPivot,
-      antlerBellPivots,
-    } = this.buildAccessories(animal, headPivot, customModelContainer);
+    const scarfTailPivot = new THREE.Group();
+    const capePivot = new THREE.Group();
+    const wingLeftPivot = new THREE.Group();
+    const wingRightPivot = new THREE.Group();
+    const santaPomPivot = new THREE.Group();
+    const antlerBellPivots: THREE.Group[] = [];
 
-    const crownMesh = this.buildCrown();
+    const crownMesh = new THREE.Group();
     crownMesh.position.set(0, preset.crownLeaderY, 0);
-    crownMesh.visible = false;
-    headPivot.add(crownMesh);
+    bindLazyDetachedNode(crownMesh, () => headPivot, (g) => this.populateCrownGroup(g));
 
-    const dizzyRing = this.buildDizzyRing();
+    const dizzyRing = new THREE.Group();
     dizzyRing.position.set(0, 1.02, 0);
-    dizzyRing.visible = false;
-    root.add(dizzyRing);
+    bindLazyDetachedNode(dizzyRing, () => root, (g) => this.populateDizzyRingGroup(g));
 
-    const powerAura = this.buildPowerAura();
+    const powerAura = new THREE.Group();
     powerAura.position.set(0, -0.2, 0);
-    powerAura.visible = false;
-    root.add(powerAura);
+    bindLazyDetachedNode(powerAura, () => root, (g) => this.populatePowerAuraGroup(g));
 
-    const ultAuraGroup = this.buildUltAura();
-    ultAuraGroup.visible = false;
-    root.add(ultAuraGroup);
+    const ultAuraGroup = new THREE.Group();
+    bindLazyDetachedNode(ultAuraGroup, () => root, (g) => this.populateUltAuraGroup(g));
 
-    const reviveHaloGroup = this.buildReviveHalo();
+    const reviveHaloGroup = new THREE.Group();
     reviveHaloGroup.position.set(0, -0.495, 0);
-    reviveHaloGroup.visible = false;
-    root.add(reviveHaloGroup);
+    bindLazyDetachedNode(reviveHaloGroup, () => root, (g) => this.populateReviveHaloGroup(g));
 
-    const streakFlameGroup = this.buildStreakFlameAura();
+    const streakFlameGroup = new THREE.Group();
     streakFlameGroup.position.set(0, 0.05, 0);
-    streakFlameGroup.visible = false;
-    root.add(streakFlameGroup);
+    bindLazyDetachedNode(streakFlameGroup, () => root, (g) => this.populateStreakFlameGroup(g));
 
-    const frozenCube = this.buildFrozenCube();
-    frozenCube.visible = false;
-    bodyPivot.add(frozenCube);
+    const frozenCube = new THREE.Group();
+    frozenCube.position.set(0, 0.21, 0.02);
+    bindLazyDetachedNode(frozenCube, () => bodyPivot, (g) => this.populateFrozenCubeGroup(g));
 
-    const shockRing = this.buildShockRing();
-    shockRing.visible = false;
-    bodyPivot.add(shockRing);
+    const shockRing = new THREE.Group();
+    shockRing.position.set(0, 0.14, 0);
+    bindLazyDetachedNode(shockRing, () => bodyPivot, (g) => this.populateShockRingGroup(g));
 
-    const guardBubbleMesh = this.buildGuardBubble();
-    guardBubbleMesh.visible = false;
-    bodyPivot.add(guardBubbleMesh);
+    const guardBubbleMesh = new THREE.Group();
+    guardBubbleMesh.position.set(0, 0.18, 0.02);
+    bindLazyDetachedNode(guardBubbleMesh, () => bodyPivot, (g) => this.populateGuardBubbleGroup(g));
 
-    const chargeGlow = this.buildChargeGlow();
+    const chargeGlow = new THREE.Group();
     chargeGlow.position.set(0, 0, 0);
-    chargeGlow.visible = false;
-    weaponMount.add(chargeGlow);
+    bindLazyDetachedNode(chargeGlow, () => weaponMount, (g) => this.populateChargeGlowGroup(g));
 
-    const exhaustSweatGroup = this.buildExhaustSweat();
-    exhaustSweatGroup.visible = false;
-    headPivot.add(exhaustSweatGroup);
+    const exhaustSweatGroup = new THREE.Group();
+    bindLazyDetachedNode(exhaustSweatGroup, () => headPivot, (g) => this.populateExhaustSweatGroup(g));
 
-    // Soft radial contact shadow, local player floor ring & outer team halo ring
-    const shadowGeo = new THREE.PlaneGeometry(1.22, 1.22);
-    shadowGeo.rotateX(-Math.PI / 2);
+    // Soft radial contact shadow, local player floor ring & outer team halo ring (shared geometries)
+    const floorAssets = getSharedFloorAssets();
     const shadowMat = new THREE.MeshBasicMaterial({
       map: getShadowTexture(),
       transparent: true,
       opacity: 0.46,
       depthWrite: false,
     });
-    const contactShadow = new THREE.Mesh(shadowGeo, shadowMat);
+    const contactShadow = new THREE.Mesh(floorAssets.shadowGeo, shadowMat);
     contactShadow.position.set(0, -0.52, 0);
     contactShadow.renderOrder = 2;
+    bindLazyDetachedNode(contactShadow, () => root);
     contactShadow.visible = showHud;
-    root.add(contactShadow);
 
-    const localRingGeo = new THREE.RingGeometry(0.56, 0.69, 28);
-    localRingGeo.rotateX(-Math.PI / 2);
-    const localRingMat = new THREE.MeshBasicMaterial({
-      color: 0x38e8ff,
-      transparent: true,
-      opacity: 0.78,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const localRing = new THREE.Mesh(localRingGeo, localRingMat);
+    const localRing = new THREE.Mesh(floorAssets.localRingGeo, floorAssets.localRingMat);
     localRing.position.set(0, -0.51, 0);
     localRing.renderOrder = 3;
-    localRing.visible = false;
-    root.add(localRing);
+    bindLazyDetachedNode(localRing, () => root);
 
-    const teamRingGeo = new THREE.RingGeometry(0.72, 0.86, 32);
-    teamRingGeo.rotateX(-Math.PI / 2);
     const teamRingMat = new THREE.MeshBasicMaterial({
       color: 0xff4757,
       transparent: true,
@@ -2070,11 +2428,10 @@ export class AnimalMeshFactory {
       side: THREE.DoubleSide,
       depthWrite: false,
     });
-    const teamRing = new THREE.Mesh(teamRingGeo, teamRingMat);
+    const teamRing = new THREE.Mesh(floorAssets.teamRingGeo, teamRingMat);
     teamRing.position.set(0, -0.508, 0);
     teamRing.renderOrder = 3;
-    teamRing.visible = false;
-    root.add(teamRing);
+    bindLazyDetachedNode(teamRing, () => root);
 
     const nameCanvas = document.createElement('canvas');
     nameCanvas.width = 320;
@@ -2092,8 +2449,8 @@ export class AnimalMeshFactory {
     nameSprite.scale.set(1.74, 0.6525, 1);
     nameSprite.position.set(0, 1.36, 0);
     nameSprite.renderOrder = 20;
+    bindLazyDetachedNode(nameSprite, () => root);
     nameSprite.visible = showHud;
-    root.add(nameSprite);
 
     const speechCanvas = document.createElement('canvas');
     speechCanvas.width = 320;
@@ -2111,8 +2468,19 @@ export class AnimalMeshFactory {
     speechSprite.scale.set(1.96, 0.588, 1);
     speechSprite.position.set(0, 1.72, 0);
     speechSprite.renderOrder = 22;
-    speechSprite.visible = false;
-    root.add(speechSprite);
+    bindLazyDetachedNode(speechSprite, () => root);
+
+    const accessoryNodes: Record<Exclude<AccessoryId, 'none'>, THREE.Object3D> = {
+      santa_hat: new THREE.Group(),
+      reindeer_antlers: new THREE.Group(),
+      goggles: new THREE.Group(),
+      sunglasses: new THREE.Group(),
+      beanie: new THREE.Group(),
+      crown: new THREE.Group(),
+      scarf: new THREE.Group(),
+      cape: new THREE.Group(),
+      angel_wings: new THREE.Group(),
+    };
 
     const rig: AnimalRig = {
       id,
@@ -2294,6 +2662,28 @@ export class AnimalMeshFactory {
       hitFlashTimer: 0,
       hitFlashApplied: false,
     };
+
+    for (const slot of [
+      'beanie',
+      'crown',
+      'santa_hat',
+      'reindeer_antlers',
+      'goggles',
+      'sunglasses',
+    ] as const) {
+      bindLazyDetachedNode(
+        rig.accessoryNodes[slot] as THREE.Group,
+        () => rig.headPivot,
+        (g) => this.populateAccessorySlot(rig, slot, g)
+      );
+    }
+    for (const slot of ['scarf', 'cape', 'angel_wings'] as const) {
+      bindLazyDetachedNode(
+        rig.accessoryNodes[slot] as THREE.Group,
+        () => (rig.hasCustomModel ? rig.customModelContainer : rig.bodyPivot),
+        (g) => this.populateAccessorySlot(rig, slot, g)
+      );
+    }
 
     this.setRigLoadout(rig, normalizeLoadout(loadout, accessory));
     if (skin && skin !== 'classic') {
@@ -2896,6 +3286,7 @@ export class AnimalMeshFactory {
       rig.hasCustomModel = false;
       rig.customGlbFit = null;
       rig.customExtras = null;
+      rig.cachedBones = null;
       rig.customXrayDimmed = false;
       rig.customModelContainer.visible = false;
       rig.root.visible = false;
@@ -2969,15 +3360,15 @@ export class AnimalMeshFactory {
       });
     }
 
-    // Parent headPivot, back accessories, weaponMount & chargeGlow onto customModelContainer so they follow every .glb bounce/roll/lunge!
+    // Re-parent equipped back accessories onto customModelContainer (unequipped ones stay detached!)
     const fit = resolvedFit;
     rig.customModelContainer.add(rig.headPivot);
     rig.headPivot.quaternion.identity();
     rig.headPivot.scale.setScalar(fit.headScale);
 
-    rig.customModelContainer.add(rig.accessoryNodes.scarf);
-    rig.customModelContainer.add(rig.accessoryNodes.cape);
-    rig.customModelContainer.add(rig.accessoryNodes.angel_wings);
+    if (rig.accessoryNodes.scarf.visible) rig.customModelContainer.add(rig.accessoryNodes.scarf);
+    if (rig.accessoryNodes.cape.visible) rig.customModelContainer.add(rig.accessoryNodes.cape);
+    if (rig.accessoryNodes.angel_wings.visible) rig.customModelContainer.add(rig.accessoryNodes.angel_wings);
     rig.customModelContainer.add(rig.weaponMount);
 
     rig.accessoryNodes.scarf.quaternion.identity();
@@ -3031,7 +3422,7 @@ export class AnimalMeshFactory {
     }
     rig.weaponMount.rotation.set(0, 0, 0);
 
-    if (rig.chargeGlow.parent !== rig.weaponMount) {
+    if (rig.chargeGlow.visible && rig.chargeGlow.parent !== rig.weaponMount) {
       rig.weaponMount.add(rig.chargeGlow);
     }
     rig.chargeGlow.position.set(0, 0, 0);
@@ -3072,9 +3463,29 @@ export class AnimalMeshFactory {
         rig.customThoraxRestPos.set(0, -0.011, -0.061);
         rig.customThoraxRestQuat.identity();
       }
+      rig.cachedBones = buildCachedRigBones(
+        rig.customExtras.bones,
+        rig.customModelContainer,
+        rig.customCraniumRestQuat,
+        rig.customThoraxRestQuat
+      );
+    } else {
+      rig.cachedBones = null;
     }
 
     rig.skinBackups = this.collectSkinBackups(rig);
+    // Detach face expression overlays whenever inactive so neutral-eye frames skip 24 nodes/fighter!
+    for (const exprGrp of [
+      rig.customExprBlinkGroup,
+      rig.customExprSquintGroup,
+      rig.customExprDazedGroup,
+    ]) {
+      if (exprGrp) {
+        exprGrp.parent?.remove(exprGrp);
+        freezeStaticSubtreeMatrices(exprGrp);
+        bindLazyDetachedNode(exprGrp, () => rig.headPivot);
+      }
+    }
     rig.skin = savedSkin;
     rig.appliedChillQuant = savedChillQuant;
     this.applySkinAndChill(rig);
@@ -3580,15 +3991,19 @@ export class AnimalMeshFactory {
     const sxz = 1 / Math.sqrt(Math.max(0.62, sy));
 
     const isCarried = snapshot.grabbedById !== null;
-    let earTarget = THREE.MathUtils.clamp(
-      -snapshot.vy * 0.045 + rig.ragHeadAngleX * 0.65,
-      -0.52,
-      0.52
-    );
-    if (isCarried) earTarget += snapshot.grabPart === 'foot' ? -0.48 : 0.45;
-    const earAccel = (earTarget - rig.earAngle) * 85 - rig.earVel * 9.5;
-    rig.earVel += earAccel * dt;
-    rig.earAngle += rig.earVel * dt;
+    const hasFestiveHat =
+      rig.accessoryNodes.santa_hat.visible || rig.accessoryNodes.reindeer_antlers.visible;
+    if (hasFestiveHat) {
+      let earTarget = THREE.MathUtils.clamp(
+        -snapshot.vy * 0.045 + rig.ragHeadAngleX * 0.65,
+        -0.52,
+        0.52
+      );
+      if (isCarried) earTarget += snapshot.grabPart === 'foot' ? -0.48 : 0.45;
+      const earAccel = (earTarget - rig.earAngle) * 85 - rig.earVel * 9.5;
+      rig.earVel += earAccel * dt;
+      rig.earAngle += rig.earVel * dt;
+    }
 
     this.syncEquippedWeapon(rig, snapshot.weaponType);
 
@@ -4449,18 +4864,24 @@ export class AnimalMeshFactory {
 
     rig.bodyPivot.visible = true;
 
-    const flutterSpeed = isFrozen ? 0 : 4.2 + horizSpeed * 1.35;
-    const flutterAmp = isFrozen
-      ? 0.04
-      : Math.min(0.72, 0.08 + horizSpeed * 0.068 + (snapshot.grounded ? 0 : 0.18));
-    const fallBillow = snapshot.grounded ? 0 : THREE.MathUtils.clamp(-snapshot.vy * 0.045, -0.14, 0.36);
-    const spinFlareZ = THREE.MathUtils.clamp(-rig.curYawRate * 0.048, -0.45, 0.45);
-    const targetScarfX =
-      0.18 + flutterAmp * 0.75 + fallBillow + Math.sin(time * flutterSpeed) * flutterAmp * 0.42;
-    const targetScarfZ = spinFlareZ + Math.cos(time * flutterSpeed * 0.85) * flutterAmp * 0.36;
-    const targetCapeX =
-      0.14 + flutterAmp * 0.95 + fallBillow * 1.15 + Math.sin(time * (flutterSpeed + 1.4)) * flutterAmp * 0.32;
-    const targetCapeZ = spinFlareZ * 1.1 + Math.sin(time * flutterSpeed * 0.7) * flutterAmp * 0.22;
+    let targetScarfX = 0.18;
+    let targetScarfZ = 0;
+    let targetCapeX = 0.14;
+    let targetCapeZ = 0;
+    if (rig.accessoryNodes.scarf.visible || rig.accessoryNodes.cape.visible) {
+      const flutterSpeed = isFrozen ? 0 : 4.2 + horizSpeed * 1.35;
+      const flutterAmp = isFrozen
+        ? 0.04
+        : Math.min(0.72, 0.08 + horizSpeed * 0.068 + (snapshot.grounded ? 0 : 0.18));
+      const fallBillow = snapshot.grounded ? 0 : THREE.MathUtils.clamp(-snapshot.vy * 0.045, -0.14, 0.36);
+      const spinFlareZ = THREE.MathUtils.clamp(-rig.curYawRate * 0.048, -0.45, 0.45);
+      targetScarfX =
+        0.18 + flutterAmp * 0.75 + fallBillow + Math.sin(time * flutterSpeed) * flutterAmp * 0.42;
+      targetScarfZ = spinFlareZ + Math.cos(time * flutterSpeed * 0.85) * flutterAmp * 0.36;
+      targetCapeX =
+        0.14 + flutterAmp * 0.95 + fallBillow * 1.15 + Math.sin(time * (flutterSpeed + 1.4)) * flutterAmp * 0.32;
+      targetCapeZ = spinFlareZ * 1.1 + Math.sin(time * flutterSpeed * 0.7) * flutterAmp * 0.22;
+    }
 
     const isStrike =
       snapshot.action === 'punch' ||
@@ -4517,24 +4938,28 @@ export class AnimalMeshFactory {
       isUltActive
     );
 
-    // Angel Wings gentle sin flutter scaled by airborne velocity, jumps & emotes
+    // Angel Wings gentle sin flutter & festive pom/bell jingle (evaluated only when equipped!)
     const hasEmote = Boolean(snapshot.emote && snapshot.emoteTimer > 0);
-    const wingTarget = isFrozen
-      ? 0
-      : !snapshot.grounded || snapshot.action === 'jump' || snapshot.action === 'dodge'
-      ? Math.sin(time * 16.5) * (0.38 + Math.min(0.18, Math.abs(snapshot.vy) * 0.015))
-      : snapshot.action === 'celebrate' || hasEmote
-      ? Math.sin(time * 13.5) * 0.34
-      : isMoving
-      ? Math.sin(time * (7.5 + horizSpeed * 0.55)) * 0.24
-      : Math.sin(time * 3.4) * 0.13;
-    this.applyWingFlutter(rig, wingTarget, dt);
-    this.applyFestiveHeadMotion(
-      rig,
-      time,
-      isFrozen ? 0 : isMoving ? 0.55 + Math.min(0.65, horizSpeed * 0.08) : snapshot.action === 'celebrate' || hasEmote ? 0.9 : 0.16,
-      isFrozen ? 0 : rig.earAngle
-    );
+    if (rig.accessoryNodes.angel_wings.visible) {
+      const wingTarget = isFrozen
+        ? 0
+        : !snapshot.grounded || snapshot.action === 'jump' || snapshot.action === 'dodge'
+        ? Math.sin(time * 16.5) * (0.38 + Math.min(0.18, Math.abs(snapshot.vy) * 0.015))
+        : snapshot.action === 'celebrate' || hasEmote
+        ? Math.sin(time * 13.5) * 0.34
+        : isMoving
+        ? Math.sin(time * (7.5 + horizSpeed * 0.55)) * 0.24
+        : Math.sin(time * 3.4) * 0.13;
+      this.applyWingFlutter(rig, wingTarget, dt);
+    }
+    if (hasFestiveHat) {
+      this.applyFestiveHeadMotion(
+        rig,
+        time,
+        isFrozen ? 0 : isMoving ? 0.55 + Math.min(0.65, horizSpeed * 0.08) : snapshot.action === 'celebrate' || hasEmote ? 0.9 : 0.16,
+        isFrozen ? 0 : rig.earAngle
+      );
+    }
 
     // Champion Streak Fire: golden-amber flame wisps + swirling double-helix ember particles (onFireStreak === true)
     const showStreakAura = Boolean(snapshot.onFireStreak) && snapshot.alive && !isFrozen;
@@ -4610,28 +5035,36 @@ export class AnimalMeshFactory {
         : isKo
         ? 1 - Math.max(0, Math.min(1, snapshot.koTimer / Math.max(0.1, snapshot.maxKoTimer)))
         : Math.max(0, Math.min(1, snapshot.stamina / Math.max(1, snapshot.maxStamina)));
-      const quantized = Math.round(barRatio * 24);
+      const isRemoteStaminaOnly = !isLocalHud && !isKo && !isDowned;
+      const quantSteps = isRemoteStaminaOnly ? 10 : 20;
+      const quantized = Math.round(barRatio * quantSteps);
       const hudFlags =
         (snapshot.onFireStreak ? 1 : 0) |
         (isKo ? 2 : 0) |
         (isFrozen ? 4 : 0) |
         (isDowned ? (revProg > 0.01 ? 16 : 8) : 0);
-      if (
+      const metaChanged =
         rig.lastHudKey === '' ||
-        rig.lastHudQuant !== quantized ||
         rig.lastHudFlags !== hudFlags ||
         rig.lastHudName !== snapshot.name ||
         rig.lastHudColor !== snapshot.color ||
         rig.lastHudTeam !== rig.activeTeam ||
-        rig.lastHudTitle !== titleId
-      ) {
+        rig.lastHudTitle !== titleId;
+      const quantChanged = rig.lastHudQuant !== quantized;
+      const throttleOk =
+        !isRemoteStaminaOnly ||
+        quantized === 0 ||
+        quantized === quantSteps ||
+        time - (rig.lastHudRedrawTime ?? -1) >= 0.22;
+      if (metaChanged || (quantChanged && throttleOk)) {
         rig.lastHudName = snapshot.name;
         rig.lastHudColor = snapshot.color;
         rig.lastHudTeam = rig.activeTeam;
         rig.lastHudTitle = titleId;
         rig.lastHudFlags = hudFlags;
         rig.lastHudQuant = quantized;
-        rig.lastHudKey = `${snapshot.name}|${snapshot.color}|${rig.activeTeam ?? ''}|${titleId}|${hudFlags}|${quantized}`;
+        rig.lastHudKey = '1';
+        rig.lastHudRedrawTime = time;
         this.redrawHudSprite(
           rig,
           snapshot.name,
@@ -5576,10 +6009,10 @@ export class AnimalMeshFactory {
 
     const activeMove: MenuPreviewMove = previewMove ?? (celebrate ? 'celebrate' : 'idle');
     const prof = SPECIES_SKEL_PROFILE[rig.animal] ?? SPECIES_SKEL_PROFILE.corgi;
-    const target = createDefaultCustomSkeletalState(rig.animal);
+    const target = resetCustomSkeletalState(SCRATCH_TARGET_SKEL, rig.animal);
     const idPhase = (rig.blinkOffset ?? 0) * 1.7;
     const t = Math.max(0, previewElapsed);
-    let poseKey: string = `menu_${activeMove}`;
+    let poseKey: string = MENU_POSE_KEYS[activeMove];
     let transitionDur = 0.085;
 
     if (activeMove === 'punch_combo') {
@@ -5673,7 +6106,7 @@ export class AnimalMeshFactory {
         poseKey = 'menu_punch_2';
         transitionDur = 0.038;
         const p = THREE.MathUtils.clamp((t - 0.76) / 0.59, 0, 1);
-        const gSnap = createDefaultCustomSkeletalState(rig.animal);
+        const gSnap = resetCustomSkeletalState(SCRATCH_GUARD_SKEL, rig.animal);
         blendProFighterGuardPose(gSnap, time, idPhase, prof, false, 1.0);
 
         if (p < 0.15) {
@@ -5768,7 +6201,7 @@ export class AnimalMeshFactory {
       const isReptileSpc = rig.animal === 'croc' || rig.animal === 'dino';
       const spcHeadPitch = isReptileSpc ? 0.42 : 0.56;
       const spcCollarX = rig.animal === 'croc' ? -0.14 : -0.28;
-      const gSnap = createDefaultCustomSkeletalState(rig.animal);
+      const gSnap = resetCustomSkeletalState(SCRATCH_GUARD_SKEL, rig.animal);
       blendProFighterGuardPose(gSnap, time, idPhase, prof, false, 1.0);
       target.lFistCurl = 0.94;
       target.rFistCurl = 0.94;
@@ -5914,7 +6347,7 @@ export class AnimalMeshFactory {
       poseKey = 'menu_roundhouse';
       transitionDur = 0.045;
       const p = THREE.MathUtils.clamp(t / 0.95, 0, 1);
-      const gSnap = createDefaultCustomSkeletalState(rig.animal);
+      const gSnap = resetCustomSkeletalState(SCRATCH_GUARD_SKEL, rig.animal);
       blendProFighterGuardPose(gSnap, time, idPhase, prof, false, 1.0);
       target.lFistCurl = 1.0;
       target.rFistCurl = 1.0;
@@ -6195,8 +6628,8 @@ export class AnimalMeshFactory {
       isDazedExpr ? 'dazed' : isSquintExpr ? 'squint' : isBlinkExpr ? 'blink' : 'neutral'
     );
 
-    // 3. AAA 6-species target skeletal pose with Pro-Fighter choreography & 'XZY' shoulder solver
-    const target = createDefaultCustomSkeletalState(rig.animal);
+    // 3. AAA 6-species target skeletal pose with Pro-Fighter choreography & 'XZY' shoulder solver (zero-alloc scratch)
+    const target = resetCustomSkeletalState(SCRATCH_TARGET_SKEL, rig.animal);
     const weapon = snapshot.weaponType;
     const hasWeapon = weapon !== null;
     if (hasWeapon) {
@@ -6387,7 +6820,7 @@ export class AnimalMeshFactory {
           0,
           1
         );
-      const gSnap = createDefaultCustomSkeletalState(rig.animal);
+      const gSnap = resetCustomSkeletalState(SCRATCH_GUARD_SKEL, rig.animal);
       blendProFighterGuardPose(gSnap, time, idPhase, prof, hasWeapon, 1.0);
 
       if (kv === 0) {
@@ -6802,7 +7235,7 @@ export class AnimalMeshFactory {
         target.rAnkle = 0.24 * pos;
         target.spinePitch = 0.32 * pos - 0.22 * coil;
       } else if (weapon === 'pan' || weapon === 'mallet') {
-        poseKey = `wep_${weapon}_${mv}`;
+        poseKey = getWeaponPoseKey(weapon, mv);
         transitionDur = 0.044;
         if (mv === 1) {
           // Variant 1: Kinetic-chain horizontal chest-level sweeping bonk
@@ -6866,7 +7299,7 @@ export class AnimalMeshFactory {
           target.weaponRotX = -0.44 * coilAmt + 0.6 * slamAmt;
         }
       } else if (weapon === 'bat' || weapon === 'nunchucks') {
-        poseKey = `wep_${weapon}_${mv}`;
+        poseKey = getWeaponPoseKey(weapon, mv);
         transitionDur = 0.044;
         const hipSweep = strikeCurve4Stage(p, 0.18, 0.42, 0.64, 0.68, 0.09);
         const armSweep = strikeCurve4Stage(p, 0.22, 0.46, 0.68, 0.74, 0.11);
@@ -6944,7 +7377,7 @@ export class AnimalMeshFactory {
         target.rLegSwing = (0.36 + 0.1 * arc) * prof.legSwingScale;
         target.rAnkle = 0.14 + 0.16 * arc;
       } else if (weapon === 'shovel') {
-        poseKey = `wep_shovel_${mv}`;
+        poseKey = getWeaponPoseKey('shovel', mv);
         transitionDur = 0.045;
         const scoop = strikeCurve4Stage(p, 0.26, 0.52, 0.72, 0.7, 0.1);
         const pos = Math.max(0, scoop);
@@ -6965,7 +7398,7 @@ export class AnimalMeshFactory {
         target.spinePitch = 0.32 * coil - 0.24 * pos;
         target.weaponRotX = 0.62 * coil - 0.52 * pos;
       } else if (weapon === 'freeze' || weapon === 'plunger' || weapon === 'leaf_blower') {
-        poseKey = `wep_${weapon}_${mv}`;
+        poseKey = getWeaponPoseKey(weapon, mv);
         transitionDur = 0.04;
         const recoil = strikeCurve4Stage(p, 0.06, 0.24, 0.5, 0.05, 0.12) * (mv === 2 ? 1.22 : 1.0);
         const pos = Math.max(0, recoil);
@@ -6988,7 +7421,7 @@ export class AnimalMeshFactory {
         // Barehand Combo Hit 3 (moveVariant: 2): DEEP SQUAT COIL -> EXPLOSIVE SKYWARD UPPERCUT -> PRO-FIGHTER GUARD!
         poseKey = 'punch_uppercut';
         transitionDur = 0.042;
-        const gSnap = createDefaultCustomSkeletalState(rig.animal);
+        const gSnap = resetCustomSkeletalState(SCRATCH_GUARD_SKEL, rig.animal);
         blendProFighterGuardPose(gSnap, time, idPhase, prof, false, 1.0);
 
         if (p < 0.2) {
@@ -7196,7 +7629,7 @@ export class AnimalMeshFactory {
         prof.tailWhipBoost;
     } else if (isUltActive) {
       // 6 Distinct Species-Tailored Signature Heroic Ultimate Performances!
-      poseKey = `ult_${rig.animal}`;
+      poseKey = SPECIES_ULT_POSE_KEYS[rig.animal];
       transitionDur = 0.065;
       switch (rig.animal) {
         case 'croc': {
@@ -7385,7 +7818,7 @@ export class AnimalMeshFactory {
       snapshot.action === 'grabbing' ||
       snapshot.action === 'dragging'
     ) {
-      poseKey = `interact_${snapshot.action}`;
+      poseKey = getPrefixedPoseKey('interact_', snapshot.action);
       transitionDur = 0.075;
       const overheadCarry = snapshot.action === 'carrying';
       target.lFistCurl = isReviving ? 0.1 : 1.0;
@@ -7441,7 +7874,7 @@ export class AnimalMeshFactory {
       target.jawOpen = isColdShiver ? 0.14 + Math.abs(Math.sin(time * 40)) * 0.12 : 0.1;
       target.tailWagY = paddle * 0.56 * prof.tailWagScale;
     } else if (snapshot.action === 'celebrate' || hasEmote) {
-      poseKey = `emote_${snapshot.emote ?? 'celebrate'}`;
+      poseKey = getPrefixedPoseKey('emote_', snapshot.emote ?? 'celebrate');
       transitionDur = 0.145;
       const wave = Math.sin(time * 13);
       const waveCos = Math.cos(time * 13);
@@ -8102,48 +8535,47 @@ export class AnimalMeshFactory {
   }
 
   private applyCustomSkeletonPose(rig: AnimalRig): void {
-    const bones = rig.customExtras?.bones;
-    if (!bones) return;
+    const cb = rig.cachedBones;
+    if (!cb) return;
     const s = rig.customSkelState;
     const prof = SPECIES_SKEL_PROFILE[rig.animal] ?? SPECIES_SKEL_PROFILE.corgi;
 
     setBoneCharEuler(
-      bones.get('rig_pelvis'),
+      cb.pelvis,
       THREE.MathUtils.clamp(s.pelvisPitch, -0.28, 0.28),
       THREE.MathUtils.clamp(s.pelvisYaw, -0.45, 0.45),
       THREE.MathUtils.clamp(s.pelvisRoll, -0.25, 0.25)
     );
 
     // Distribute S-curve lagged spine across rig_spine_a -> rig_spine_b (when present on Corgi!) -> rig_thorax
-    const spineB = bones.get('rig_spine_b');
-    if (spineB) {
+    if (cb.spineB) {
       setBoneCharEuler(
-        bones.get('rig_spine_a'),
+        cb.spineA,
         s.spinePitch * 0.32,
         s.spineYaw * 0.3,
         s.spineRoll * 0.32
       );
       setBoneCharEuler(
-        spineB,
+        cb.spineB,
         (s.spinePitch * 0.4 + s.spineMidPitch * 0.6) * 0.33,
         (s.spineYaw * 0.4 + s.spineMidYaw * 0.6) * 0.34,
         (s.spineRoll * 0.4 + s.spineMidRoll * 0.6) * 0.33
       );
       setBoneCharEuler(
-        bones.get('rig_thorax'),
+        cb.thorax,
         s.spineMidPitch * 0.35,
         s.spineMidYaw * 0.36,
         s.spineMidRoll * 0.35
       );
     } else {
       setBoneCharEuler(
-        bones.get('rig_spine_a'),
+        cb.spineA,
         s.spinePitch * 0.44,
         s.spineYaw * 0.42,
         s.spineRoll * 0.44
       );
       setBoneCharEuler(
-        bones.get('rig_thorax'),
+        cb.thorax,
         s.spineMidPitch * 0.56,
         s.spineMidYaw * 0.58,
         s.spineMidRoll * 0.56
@@ -8152,7 +8584,7 @@ export class AnimalMeshFactory {
 
     // Rotate rig_cervical_a (parent of cranium, snout, eyes, ears, jaw & tongue) so upper & lower jaws stay 100% locked
     setBoneCharEuler(
-      bones.get('rig_cervical_a') ?? bones.get('rig_cranium'),
+      cb.head,
       THREE.MathUtils.clamp(s.headPitch, -0.75, 0.78),
       THREE.MathUtils.clamp(s.headYaw, -0.68, 0.68),
       THREE.MathUtils.clamp(s.headRoll, -0.48, 0.48)
@@ -8165,129 +8597,128 @@ export class AnimalMeshFactory {
     const rEarR = THREE.MathUtils.clamp(s.rEarRoll, -0.42, 0.42);
     const lTipP = THREE.MathUtils.clamp(s.lEarTipPitch, -0.65, 0.65);
     const rTipP = THREE.MathUtils.clamp(s.rEarTipPitch, -0.65, 0.65);
-    setBoneCharEuler(bones.get('rig_pinna_l_01'), lEarP, 0, lEarR);
-    setBoneCharEuler(bones.get('rig_pinna_l_02'), lTipP * 0.42, 0, lEarR * 0.25);
-    setBoneCharEuler(bones.get('rig_pinna_l_03'), lTipP * 0.34, 0, 0);
-    setBoneCharEuler(bones.get('rig_pinna_l_04'), lTipP * 0.26, 0, 0);
-    setBoneCharEuler(bones.get('rig_pinna_r_01'), rEarP, 0, rEarR);
-    setBoneCharEuler(bones.get('rig_pinna_r_02'), rTipP * 0.42, 0, rEarR * 0.25);
-    setBoneCharEuler(bones.get('rig_pinna_r_03'), rTipP * 0.34, 0, 0);
-    setBoneCharEuler(bones.get('rig_pinna_r_04'), rTipP * 0.26, 0, 0);
+    setBoneCharEuler(cb.pinnaL1, lEarP, 0, lEarR);
+    setBoneCharEuler(cb.pinnaL2, lTipP * 0.42, 0, lEarR * 0.25);
+    setBoneCharEuler(cb.pinnaL3, lTipP * 0.34, 0, 0);
+    setBoneCharEuler(cb.pinnaL4, lTipP * 0.26, 0, 0);
+    setBoneCharEuler(cb.pinnaR1, rEarP, 0, rEarR);
+    setBoneCharEuler(cb.pinnaR2, rTipP * 0.42, 0, rEarR * 0.25);
+    setBoneCharEuler(cb.pinnaR3, rTipP * 0.34, 0, 0);
+    setBoneCharEuler(cb.pinnaR4, rTipP * 0.26, 0, 0);
 
     // Jaw & lively panting/lolling tongue (Corgi)
-    setBoneCharEuler(bones.get('rig_jaw_01'), THREE.MathUtils.clamp(s.jawOpen, 0, 0.58), 0, 0);
+    setBoneCharEuler(cb.jaw, THREE.MathUtils.clamp(s.jawOpen, 0, 0.58), 0, 0);
     const tPitch = THREE.MathUtils.clamp(s.tonguePitch, -0.15, 0.48) * Math.min(1, s.jawOpen * 3.5);
     const tWag = THREE.MathUtils.clamp(s.tongueWag, -0.4, 0.4) * Math.min(1, s.jawOpen * 3.5);
-    setBoneCharEuler(bones.get('rig_lingual_02'), tPitch * 0.55, tWag * 0.5, 0);
-    setBoneCharEuler(bones.get('rig_lingual_03'), tPitch * 0.45, tWag * 0.5, 0);
+    setBoneCharEuler(cb.lingual2, tPitch * 0.55, tWag * 0.5, 0);
+    setBoneCharEuler(cb.lingual3, tPitch * 0.45, tWag * 0.5, 0);
 
     // Clavicles (shoulder shrug & punch protraction on Corgi; scaled so Corgi matches non-clavicle species' forward punch alignment!)
-    const hasClavicle = bones.has('rig_clavicle_l');
-    if (hasClavicle) {
+    if (cb.hasClavicle) {
       setBoneCharEuler(
-        bones.get('rig_clavicle_l'),
+        cb.clavicleL,
         0,
         THREE.MathUtils.clamp(-s.lShoulderProtract * 0.42, -0.18, 0.16),
         THREE.MathUtils.clamp(s.lShoulderShrug * 0.75, -0.16, 0.24)
       );
       setBoneCharEuler(
-        bones.get('rig_clavicle_r'),
+        cb.clavicleR,
         0,
         THREE.MathUtils.clamp(s.rShoulderProtract * 0.42, -0.16, 0.18),
         THREE.MathUtils.clamp(-s.rShoulderShrug * 0.75, -0.24, 0.16)
       );
     }
 
-    const clavCarryL = hasClavicle ? 0 : s.lShoulderShrug * 0.35;
-    const clavCarryR = hasClavicle ? 0 : -s.rShoulderShrug * 0.35;
-    setBoneArmEuler(bones.get('rig_humerus_l'), s.lArmSwing, s.lArmSpread, s.lArmDrop + clavCarryL);
-    setBoneCharEuler(bones.get('rig_radius_l'), 0, s.lElbow * prof.elbowScale, 0);
+    const clavCarryL = cb.hasClavicle ? 0 : s.lShoulderShrug * 0.35;
+    const clavCarryR = cb.hasClavicle ? 0 : -s.rShoulderShrug * 0.35;
+    setBoneArmEuler(cb.humerusL, s.lArmSwing, s.lArmSpread, s.lArmDrop + clavCarryL);
+    setBoneCharEuler(cb.radiusL, 0, s.lElbow * prof.elbowScale, 0);
     setBoneCharEuler(
-      bones.get('rig_carpus_l'),
+      cb.carpusL,
       0,
       THREE.MathUtils.clamp(s.lWristFlex, -0.52, 0.52),
       THREE.MathUtils.clamp(s.lWristDrop, -0.45, 0.45)
     );
 
-    setBoneArmEuler(bones.get('rig_humerus_r'), s.rArmSwing, s.rArmSpread, s.rArmDrop + clavCarryR);
-    setBoneCharEuler(bones.get('rig_radius_r'), 0, s.rElbow * prof.elbowScale, 0);
+    setBoneArmEuler(cb.humerusR, s.rArmSwing, s.rArmSpread, s.rArmDrop + clavCarryR);
+    setBoneCharEuler(cb.radiusR, 0, s.rElbow * prof.elbowScale, 0);
     setBoneCharEuler(
-      bones.get('rig_carpus_r'),
+      cb.carpusR,
       0,
       THREE.MathUtils.clamp(s.rWristFlex, -0.52, 0.52),
       THREE.MathUtils.clamp(s.rWristDrop, -0.45, 0.45)
     );
 
     // Expressive finger/thumb fist-clench vs open-paw splay (Corgi 62-bone rig)
-    if (bones.has('rig_digit_l_01')) {
+    if (cb.hasDigits) {
       const lc = THREE.MathUtils.clamp(s.lFistCurl, -0.25, 1.05);
       const rc = THREE.MathUtils.clamp(s.rFistCurl, -0.25, 1.05);
-      setBoneCharEuler(bones.get('rig_digit_l_01'), 0, -lc * 0.25, -lc * 0.46);
-      setBoneCharEuler(bones.get('rig_digit_l_02'), 0, -lc * 0.2, -lc * 0.52);
-      setBoneCharEuler(bones.get('rig_digit_l_03'), 0, -lc * 0.15, -lc * 0.42);
-      setBoneCharEuler(bones.get('rig_pollex_l_01'), 0, -lc * 0.36, -lc * 0.32);
-      setBoneCharEuler(bones.get('rig_pollex_l_02'), 0, -lc * 0.3, -lc * 0.28);
+      setBoneCharEuler(cb.digitL1, 0, -lc * 0.25, -lc * 0.46);
+      setBoneCharEuler(cb.digitL2, 0, -lc * 0.2, -lc * 0.52);
+      setBoneCharEuler(cb.digitL3, 0, -lc * 0.15, -lc * 0.42);
+      setBoneCharEuler(cb.pollexL1, 0, -lc * 0.36, -lc * 0.32);
+      setBoneCharEuler(cb.pollexL2, 0, -lc * 0.3, -lc * 0.28);
 
-      setBoneCharEuler(bones.get('rig_digit_r_01'), 0, rc * 0.25, rc * 0.46);
-      setBoneCharEuler(bones.get('rig_digit_r_02'), 0, rc * 0.2, rc * 0.52);
-      setBoneCharEuler(bones.get('rig_digit_r_03'), 0, rc * 0.15, rc * 0.42);
-      setBoneCharEuler(bones.get('rig_pollex_r_01'), 0, rc * 0.36, rc * 0.32);
-      setBoneCharEuler(bones.get('rig_pollex_r_02'), 0, rc * 0.3, rc * 0.28);
+      setBoneCharEuler(cb.digitR1, 0, rc * 0.25, rc * 0.46);
+      setBoneCharEuler(cb.digitR2, 0, rc * 0.2, rc * 0.52);
+      setBoneCharEuler(cb.digitR3, 0, rc * 0.15, rc * 0.42);
+      setBoneCharEuler(cb.pollexR1, 0, rc * 0.36, rc * 0.32);
+      setBoneCharEuler(cb.pollexR2, 0, rc * 0.3, rc * 0.28);
     }
 
     const maxKickLim = prof.maxKickFemur + 0.04;
     const maxKneeLim = prof.maxKneeBend + 0.06;
     setBoneCharEuler(
-      bones.get('rig_femur_l'),
+      cb.femurL,
       THREE.MathUtils.clamp(s.lLegSwing, -maxKickLim, maxKickLim * 0.78),
       THREE.MathUtils.clamp(s.lLegYaw, -0.55, 0.55),
       THREE.MathUtils.clamp(s.lLegSpread, -0.24, 0.62)
     );
     setBoneCharEuler(
-      bones.get('rig_tibia_l_01'),
+      cb.tibiaL1,
       THREE.MathUtils.clamp(s.lKnee, -0.16, maxKneeLim),
       0,
       0
     );
     setBoneCharEuler(
-      bones.get('rig_tibia_l_02'),
+      cb.tibiaL2,
       THREE.MathUtils.clamp(s.lAnkle, -0.32, 0.32),
       0,
       0
     );
     setBoneCharEuler(
-      bones.get('rig_femur_r'),
+      cb.femurR,
       THREE.MathUtils.clamp(s.rLegSwing, -maxKickLim, maxKickLim * 0.78),
       THREE.MathUtils.clamp(s.rLegYaw, -0.55, 0.55),
       THREE.MathUtils.clamp(s.rLegSpread, -0.62, 0.24)
     );
     setBoneCharEuler(
-      bones.get('rig_tibia_r_01'),
+      cb.tibiaR1,
       THREE.MathUtils.clamp(s.rKnee, -0.16, maxKneeLim),
       0,
       0
     );
     setBoneCharEuler(
-      bones.get('rig_tibia_r_02'),
+      cb.tibiaR2,
       THREE.MathUtils.clamp(s.rAnkle, -0.32, 0.32),
       0,
       0
     );
     setBoneCharEuler(
-      bones.get('rig_neckband_02'),
+      cb.neckband2,
       THREE.MathUtils.clamp(s.collarSwingX, -0.55, 0.45),
       0,
       THREE.MathUtils.clamp(s.collarSwingZ, -0.5, 0.5)
     );
     // True 2-segment traveling S-wave tail across croc, otter, dino, golden, husky (no-op if species lacks tail bones)
     setBoneCharEuler(
-      bones.get('rig_tail_01'),
+      cb.tail1,
       THREE.MathUtils.clamp(s.tailWagX * 0.56, -0.45, 0.52),
       THREE.MathUtils.clamp(s.tailWagY * 0.56, -0.78, 0.78),
       0
     );
     setBoneCharEuler(
-      bones.get('rig_tail_02'),
+      cb.tail2,
       THREE.MathUtils.clamp(s.tailTipWagX * 0.48, -0.48, 0.55),
       THREE.MathUtils.clamp(s.tailTipWagY * 0.78, -0.95, 0.95),
       0
@@ -8300,115 +8731,138 @@ export class AnimalMeshFactory {
     outPos: THREE.Vector3,
     outQuat: THREE.Quaternion
   ): boolean {
-    const chain: THREE.Object3D[] = [];
+    let len = 0;
     let cur: THREE.Object3D | null = bone;
     while (cur && cur !== container) {
       cur.updateMatrix();
-      chain.push(cur);
+      SCRATCH_BONE_CHAIN[len++] = cur;
       cur = cur.parent;
     }
-    if (cur !== container || chain.length === 0) return false;
+    if (cur !== container || len === 0) return false;
     SCRATCH_CHAIN_MAT.identity();
-    for (let i = chain.length - 1; i >= 0; i--) {
-      SCRATCH_CHAIN_MAT.multiply(chain[i].matrix);
+    for (let i = len - 1; i >= 0; i--) {
+      SCRATCH_CHAIN_MAT.multiply(SCRATCH_BONE_CHAIN[i].matrix);
     }
     SCRATCH_CHAIN_MAT.decompose(outPos, outQuat, SCRATCH_SCALE_VEC);
     return true;
   }
 
-  private syncCustomBoneAttachments(rig: AnimalRig, useLeftHand = false): void {
-    const bones = rig.customExtras?.bones;
-    if (!bones) return;
-    const s = rig.customSkelState;
-    const prof = SPECIES_SKEL_PROFILE[rig.animal] ?? SPECIES_SKEL_PROFILE.corgi;
-
-    // 1. Head accessories & non-Corgi face expressions track rig_cranium exactly
-    const cranium = bones.get('rig_cranium');
-    if (
-      cranium &&
-      this.getBoneTransformInContainer(
-        cranium.bone,
-        rig.customModelContainer,
-        SCRATCH_BONE_WORLD,
-        SCRATCH_QUAT_TMP
-      )
-    ) {
-      SCRATCH_INV_WORLD.copy(rig.customCraniumRestQuat).invert();
-      SCRATCH_BONE_DELTA_QUAT.copy(SCRATCH_QUAT_TMP).multiply(SCRATCH_INV_WORLD);
-      rig.headPivot.quaternion.copy(SCRATCH_BONE_DELTA_QUAT);
-      SCRATCH_ATTACH_OFFSET.subVectors(
-        rig.customBaseHeadPivotPos,
-        rig.customCraniumRestPos
-      ).applyQuaternion(SCRATCH_BONE_DELTA_QUAT);
-      rig.headPivot.position.copy(SCRATCH_BONE_WORLD).add(SCRATCH_ATTACH_OFFSET);
+  private multiplyTopDownChain(outMat: THREE.Matrix4, chain: THREE.Object3D[]): void {
+    for (let i = 0, l = chain.length; i < l; i++) {
+      const n = chain[i];
+      n.updateMatrix();
+      outMat.multiply(n.matrix);
     }
+  }
 
-    // 2. Torso/back accessories (scarf, cape, angel_wings) track rig_thorax exactly during torso pitch/yaw/roll
+  private syncCustomBoneAttachments(rig: AnimalRig, useLeftHand = false): void {
+    const cb = rig.cachedBones;
+    if (!cb) return;
+
+    // Skip cranium/thorax/grip evaluation completely when no child or attachment is visible!
+    const needCranium = rig.headPivot.children.length > 0 && Boolean(cb.cranium);
     const scarfNode = rig.accessoryNodes.scarf;
     const capeNode = rig.accessoryNodes.cape;
     const wingsNode = rig.accessoryNodes.angel_wings;
-    if (scarfNode.visible || capeNode.visible || wingsNode.visible) {
-      const thorax = bones.get('rig_thorax');
-      if (
-        thorax &&
-        this.getBoneTransformInContainer(
-          thorax.bone,
-          rig.customModelContainer,
-          SCRATCH_BONE_WORLD,
-          SCRATCH_QUAT_TMP
-        )
-      ) {
-        SCRATCH_INV_WORLD.copy(rig.customThoraxRestQuat).invert();
-        SCRATCH_BONE_DELTA_QUAT.copy(SCRATCH_QUAT_TMP).multiply(SCRATCH_INV_WORLD);
+    const scarfVis = scarfNode.visible;
+    const capeVis = capeNode.visible;
+    const wingsVis = wingsNode.visible;
+    const needThorax = (scarfVis || capeVis || wingsVis) && Boolean(cb.thorax);
+    const needGrip = rig.activeWeapon !== null || rig.chargeGlow.visible;
 
-        if (scarfNode.visible) {
-          scarfNode.quaternion.copy(SCRATCH_BONE_DELTA_QUAT);
-          SCRATCH_ATTACH_OFFSET.subVectors(
-            rig.customBaseScarfPos,
-            rig.customThoraxRestPos
-          ).applyQuaternion(SCRATCH_BONE_DELTA_QUAT);
-          scarfNode.position.copy(SCRATCH_BONE_WORLD).add(SCRATCH_ATTACH_OFFSET);
-        }
-        if (capeNode.visible) {
-          if (rig.customBaseCapeRotX !== 0) {
-            SCRATCH_BASE_CAPE_QUAT.setFromAxisAngle(SCRATCH_X_AXIS, rig.customBaseCapeRotX);
-            capeNode.quaternion.copy(SCRATCH_BONE_DELTA_QUAT).multiply(SCRATCH_BASE_CAPE_QUAT);
-          } else {
-            capeNode.quaternion.copy(SCRATCH_BONE_DELTA_QUAT);
-          }
-          SCRATCH_ATTACH_OFFSET.subVectors(
-            rig.customBaseCapePos,
-            rig.customThoraxRestPos
-          ).applyQuaternion(SCRATCH_BONE_DELTA_QUAT);
-          capeNode.position.copy(SCRATCH_BONE_WORLD).add(SCRATCH_ATTACH_OFFSET);
-        }
-        if (wingsNode.visible) {
-          wingsNode.quaternion.copy(SCRATCH_BONE_DELTA_QUAT);
-          SCRATCH_ATTACH_OFFSET.subVectors(
-            rig.customBaseWingsPos,
-            rig.customThoraxRestPos
-          ).applyQuaternion(SCRATCH_BONE_DELTA_QUAT);
-          wingsNode.position.copy(SCRATCH_BONE_WORLD).add(SCRATCH_ATTACH_OFFSET);
-        }
+    if (!needCranium && !needThorax && !needGrip) return;
+
+    const trackLeft = useLeftHand && rig.activeWeapon === null;
+    const gripSubChain = trackLeft ? cb.gripLSubChain : cb.gripRSubChain;
+    const gripFullChain = trackLeft ? cb.gripLFullChain : cb.gripRFullChain;
+
+    // Evaluate shared container -> ... -> rig_thorax prefix matrix at most ONCE per fighter per frame!
+    let hasThoraxMat = false;
+    if (
+      cb.thoraxChain &&
+      (needThorax || (needCranium && cb.craniumSubChain) || (needGrip && gripSubChain))
+    ) {
+      SCRATCH_THORAX_MAT.identity();
+      this.multiplyTopDownChain(SCRATCH_THORAX_MAT, cb.thoraxChain);
+      hasThoraxMat = true;
+    }
+
+    // 1. Head accessories & active face expressions track rig_cranium
+    if (needCranium) {
+      let ok = false;
+      if (hasThoraxMat && cb.craniumSubChain) {
+        SCRATCH_CHAIN_MAT.copy(SCRATCH_THORAX_MAT);
+        this.multiplyTopDownChain(SCRATCH_CHAIN_MAT, cb.craniumSubChain);
+        ok = true;
+      } else if (cb.craniumFullChain) {
+        SCRATCH_CHAIN_MAT.identity();
+        this.multiplyTopDownChain(SCRATCH_CHAIN_MAT, cb.craniumFullChain);
+        ok = true;
+      }
+      if (ok) {
+        SCRATCH_CHAIN_MAT.decompose(SCRATCH_BONE_WORLD, SCRATCH_QUAT_TMP, SCRATCH_SCALE_VEC);
+        SCRATCH_BONE_DELTA_QUAT.copy(SCRATCH_QUAT_TMP).multiply(cb.invCraniumRestQuat);
+        rig.headPivot.quaternion.copy(SCRATCH_BONE_DELTA_QUAT);
+        SCRATCH_ATTACH_OFFSET.subVectors(
+          rig.customBaseHeadPivotPos,
+          rig.customCraniumRestPos
+        ).applyQuaternion(SCRATCH_BONE_DELTA_QUAT);
+        rig.headPivot.position.copy(SCRATCH_BONE_WORLD).add(SCRATCH_ATTACH_OFFSET);
       }
     }
 
-    // 3. Weapon mount & bare-handed chargeGlow follow animated paw bone whenever armed OR charging
-    if (rig.activeWeapon !== null || rig.chargeGlow.visible) {
-      const trackLeft = useLeftHand && rig.activeWeapon === null;
-      const grip = trackLeft
-        ? (bones.get('ik_grip_l') ?? bones.get('ik_anchor_l') ?? bones.get('rig_carpus_l'))
-        : (bones.get('ik_grip_r') ?? bones.get('ik_anchor_r') ?? bones.get('rig_carpus_r'));
-      if (
-        grip &&
-        this.getBoneTransformInContainer(
-          grip.bone,
-          rig.customModelContainer,
-          SCRATCH_GRIP_POS,
-          SCRATCH_QUAT_TMP
-        )
-      ) {
-        rig.weaponMount.position.copy(SCRATCH_GRIP_POS);
+    // 2. Torso/back accessories (scarf, cape, angel_wings) track rig_thorax
+    if (needThorax && hasThoraxMat) {
+      SCRATCH_THORAX_MAT.decompose(SCRATCH_BONE_WORLD, SCRATCH_QUAT_TMP, SCRATCH_SCALE_VEC);
+      SCRATCH_BONE_DELTA_QUAT.copy(SCRATCH_QUAT_TMP).multiply(cb.invThoraxRestQuat);
+
+      if (scarfVis) {
+        scarfNode.quaternion.copy(SCRATCH_BONE_DELTA_QUAT);
+        SCRATCH_ATTACH_OFFSET.subVectors(
+          rig.customBaseScarfPos,
+          rig.customThoraxRestPos
+        ).applyQuaternion(SCRATCH_BONE_DELTA_QUAT);
+        scarfNode.position.copy(SCRATCH_BONE_WORLD).add(SCRATCH_ATTACH_OFFSET);
+      }
+      if (capeVis) {
+        if (rig.customBaseCapeRotX !== 0) {
+          SCRATCH_BASE_CAPE_QUAT.setFromAxisAngle(SCRATCH_X_AXIS, rig.customBaseCapeRotX);
+          capeNode.quaternion.copy(SCRATCH_BONE_DELTA_QUAT).multiply(SCRATCH_BASE_CAPE_QUAT);
+        } else {
+          capeNode.quaternion.copy(SCRATCH_BONE_DELTA_QUAT);
+        }
+        SCRATCH_ATTACH_OFFSET.subVectors(
+          rig.customBaseCapePos,
+          rig.customThoraxRestPos
+        ).applyQuaternion(SCRATCH_BONE_DELTA_QUAT);
+        capeNode.position.copy(SCRATCH_BONE_WORLD).add(SCRATCH_ATTACH_OFFSET);
+      }
+      if (wingsVis) {
+        wingsNode.quaternion.copy(SCRATCH_BONE_DELTA_QUAT);
+        SCRATCH_ATTACH_OFFSET.subVectors(
+          rig.customBaseWingsPos,
+          rig.customThoraxRestPos
+        ).applyQuaternion(SCRATCH_BONE_DELTA_QUAT);
+        wingsNode.position.copy(SCRATCH_BONE_WORLD).add(SCRATCH_ATTACH_OFFSET);
+      }
+    }
+
+    // 3. Weapon mount & bare-handed chargeGlow follow animated paw bone (extract position directly without Matrix4.decompose!)
+    if (needGrip) {
+      let ok = false;
+      if (hasThoraxMat && gripSubChain) {
+        SCRATCH_CHAIN_MAT.copy(SCRATCH_THORAX_MAT);
+        this.multiplyTopDownChain(SCRATCH_CHAIN_MAT, gripSubChain);
+        ok = true;
+      } else if (gripFullChain) {
+        SCRATCH_CHAIN_MAT.identity();
+        this.multiplyTopDownChain(SCRATCH_CHAIN_MAT, gripFullChain);
+        ok = true;
+      }
+      if (ok) {
+        const s = rig.customSkelState;
+        const prof = SPECIES_SKEL_PROFILE[rig.animal] ?? SPECIES_SKEL_PROFILE.corgi;
+        rig.weaponMount.position.setFromMatrixPosition(SCRATCH_CHAIN_MAT);
         if (trackLeft) {
           SCRATCH_CHAR_EULER.set(
             (s.pelvisPitch + s.spinePitch) * 0.6 + (s.lArmSwing + 0.14) * 0.46 + s.weaponRotX,
@@ -8532,6 +8986,7 @@ export class AnimalMeshFactory {
   }
 
   private applyWingFlutter(rig: AnimalRig, targetFlap: number, dt: number): void {
+    if (!rig.accessoryNodes.angel_wings.visible) return;
     stepSpring1D(rig.curWingFlap, rig.wingFlapVel, targetFlap, 26, 0.56, dt);
     rig.curWingFlap = SCRATCH_SPRING_VAL;
     rig.wingFlapVel = SCRATCH_SPRING_VEL;
@@ -8570,6 +9025,34 @@ export class AnimalMeshFactory {
     }
     this.clearCustomFaceExpressions(rig);
     disposeRigHierarchy(rig.root);
+    const detachedCandidates: THREE.Object3D[] = [
+      rig.crownMesh,
+      rig.dizzyRing,
+      rig.powerAura,
+      rig.ultAuraGroup,
+      rig.reviveHaloGroup,
+      rig.streakFlameGroup,
+      rig.frozenCube,
+      rig.shockRing,
+      rig.guardBubbleMesh,
+      rig.chargeGlow,
+      rig.exhaustSweatGroup,
+      rig.contactShadow,
+      rig.localRing,
+      rig.teamRing,
+      rig.nameSprite,
+      rig.speechSprite,
+      ...Object.values(rig.accessoryNodes),
+      ...rig.weaponCache.values(),
+    ];
+    for (let i = 0; i < detachedCandidates.length; i++) {
+      const node = detachedCandidates[i];
+      if (node && !node.parent) {
+        disposeRigHierarchy(node);
+      }
+    }
+    rig.weaponCache.clear();
+    rig.weaponHandles.clear();
     rig.nameTexture.dispose();
     rig.speechTexture.dispose();
   }
@@ -8607,22 +9090,31 @@ export class AnimalMeshFactory {
     rig.curBodyRotZ = SCRATCH_SPRING_VAL;
     rig.bodyRotVelZ = SCRATCH_SPRING_VEL;
 
-    // 2nd-order billowing cloth dynamics for wool scarf & hero cape (coupled to body vertical/rotational inertia!)
-    const clothLift = THREE.MathUtils.clamp(-rig.bodyVelY * 0.12, -0.18, 0.34);
-    const clothSwayZ = THREE.MathUtils.clamp(-rig.bodyRotVelY * 0.025, -0.35, 0.35);
-    stepSpring1D(rig.curScarfX, rig.scarfVelX, scarfX + clothLift, 16, 0.48, dt);
-    rig.curScarfX = SCRATCH_SPRING_VAL;
-    rig.scarfVelX = SCRATCH_SPRING_VEL;
-    stepSpring1D(rig.curScarfZ, rig.scarfVelZ, scarfZ + clothSwayZ, 16, 0.48, dt);
-    rig.curScarfZ = SCRATCH_SPRING_VAL;
-    rig.scarfVelZ = SCRATCH_SPRING_VEL;
-
-    stepSpring1D(rig.curCapeX, rig.capeVelX, capeX + clothLift * 1.15, 14.5, 0.44, dt);
-    rig.curCapeX = SCRATCH_SPRING_VAL;
-    rig.capeVelX = SCRATCH_SPRING_VEL;
-    stepSpring1D(rig.curCapeZ, rig.capeVelZ, capeZ + clothSwayZ * 1.1, 14.5, 0.44, dt);
-    rig.curCapeZ = SCRATCH_SPRING_VAL;
-    rig.capeVelZ = SCRATCH_SPRING_VEL;
+    // 2nd-order billowing cloth dynamics for wool scarf & hero cape (evaluated only when equipped!)
+    const scarfVis = rig.accessoryNodes.scarf.visible;
+    const capeVis = rig.accessoryNodes.cape.visible;
+    if (scarfVis || capeVis) {
+      const clothLift = THREE.MathUtils.clamp(-rig.bodyVelY * 0.12, -0.18, 0.34);
+      const clothSwayZ = THREE.MathUtils.clamp(-rig.bodyRotVelY * 0.025, -0.35, 0.35);
+      if (scarfVis) {
+        stepSpring1D(rig.curScarfX, rig.scarfVelX, scarfX + clothLift, 16, 0.48, dt);
+        rig.curScarfX = SCRATCH_SPRING_VAL;
+        rig.scarfVelX = SCRATCH_SPRING_VEL;
+        stepSpring1D(rig.curScarfZ, rig.scarfVelZ, scarfZ + clothSwayZ, 16, 0.48, dt);
+        rig.curScarfZ = SCRATCH_SPRING_VAL;
+        rig.scarfVelZ = SCRATCH_SPRING_VEL;
+        rig.scarfTailPivot.rotation.set(rig.curScarfX, 0, rig.curScarfZ);
+      }
+      if (capeVis) {
+        stepSpring1D(rig.curCapeX, rig.capeVelX, capeX + clothLift * 1.15, 14.5, 0.44, dt);
+        rig.curCapeX = SCRATCH_SPRING_VAL;
+        rig.capeVelX = SCRATCH_SPRING_VEL;
+        stepSpring1D(rig.curCapeZ, rig.capeVelZ, capeZ + clothSwayZ * 1.1, 14.5, 0.44, dt);
+        rig.curCapeZ = SCRATCH_SPRING_VAL;
+        rig.capeVelZ = SCRATCH_SPRING_VEL;
+        rig.capePivot.rotation.set(rig.curCapeX, 0, rig.curCapeZ);
+      }
+    }
 
     rig.bodyPivot.position.y = rig.curBodyY;
     rig.bodyPivot.scale.set(sxz, sy, sxz);
@@ -8632,15 +9124,16 @@ export class AnimalMeshFactory {
       rig.headPivot.rotation.set(0, 0, 0);
     }
     rig.headPivot.scale.setScalar(baseHeadScale);
-    rig.scarfTailPivot.rotation.set(rig.curScarfX, 0, rig.curScarfZ);
-    rig.capePivot.rotation.set(rig.curCapeX, 0, rig.curCapeZ);
   }
 
   private syncEquippedWeapon(rig: AnimalRig, weaponType: WeaponType | null): void {
     if (rig.activeWeapon === weaponType) return;
     if (rig.activeWeapon) {
       const oldMesh = rig.weaponCache.get(rig.activeWeapon);
-      if (oldMesh) oldMesh.visible = false;
+      if (oldMesh) {
+        oldMesh.visible = false;
+        oldMesh.parent?.remove(oldMesh);
+      }
     }
     rig.activeWeapon = weaponType;
     if (!weaponType) return;
@@ -8673,9 +9166,15 @@ export class AnimalMeshFactory {
       } else if (weaponType === 'leaf_blower') {
         group.position.set(0, 0.02, 0.03);
       }
+      if (handle.fuseSpark) {
+        handle.fuseSpark.name = '__fuseSpark';
+      }
+      freezeStaticSubtreeMatrices(group, new Set(['__fuseSpark']));
       cached = group;
       rig.weaponCache.set(weaponType, cached);
       rig.weaponHandles.set(weaponType, handle);
+    }
+    if (cached.parent !== rig.weaponMount) {
       rig.weaponMount.add(cached);
     }
     cached.visible = true;
@@ -8898,85 +9397,118 @@ export class AnimalMeshFactory {
     rig.customExprDazedGroup = dazedGroup;
   }
 
-  private buildStreakFlameAura(): THREE.Group {
-    const group = new THREE.Group();
+  private static sharedStreakAssets: {
+    baseRingGeo: THREE.RingGeometry;
+    baseRingMat: THREE.MeshBasicMaterial;
+    outerRingGeo: THREE.RingGeometry;
+    outerRingMat: THREE.MeshBasicMaterial;
+    flameGeo: THREE.SphereGeometry;
+    orangeEmberMat: THREE.MeshStandardMaterial;
+    goldEmberMat: THREE.MeshStandardMaterial;
+    sparkGeo: THREE.OctahedronGeometry;
+    sparkMat: THREE.MeshBasicMaterial;
+  } | null = null;
 
-    const baseRingMat = new THREE.MeshBasicMaterial({
-      color: 0xff9f1c,
-      transparent: true,
-      opacity: 0.54,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const baseRing = new THREE.Mesh(new THREE.RingGeometry(0.44, 0.56, 28), baseRingMat);
+  private populateStreakFlameGroup(group: THREE.Group): void {
+    let a = AnimalMeshFactory.sharedStreakAssets;
+    if (!a) {
+      const baseRingGeo = new THREE.RingGeometry(0.44, 0.56, 28);
+      const outerRingGeo = new THREE.RingGeometry(0.6, 0.67, 6);
+      const flameGeo = new THREE.SphereGeometry(0.062, 10, 8);
+      const fPos = flameGeo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < fPos.count; i++) {
+        const vx = fPos.getX(i);
+        const vy = fPos.getY(i);
+        const vz = fPos.getZ(i);
+        const u = (vy / 0.062 + 1) * 0.5;
+        const taper = 1 - 0.72 * Math.pow(u, 1.3);
+        const curl = Math.pow(u, 2) * 0.018;
+        fPos.setXYZ(i, vx * taper + curl, vy * (u > 0.5 ? 1.6 : 1.0), vz * taper);
+      }
+      flameGeo.computeVertexNormals();
+      const sparkGeo = new THREE.OctahedronGeometry(0.032, 0);
+
+      const baseRingMat = new THREE.MeshBasicMaterial({
+        color: 0xff9f1c,
+        transparent: true,
+        opacity: 0.54,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const outerRingMat = new THREE.MeshBasicMaterial({
+        color: 0xffd166,
+        transparent: true,
+        opacity: 0.38,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const orangeEmberMat = new THREE.MeshStandardMaterial({
+        color: 0xff7b1c,
+        emissive: 0xd9480f,
+        emissiveIntensity: 0.5,
+        roughness: 0.34,
+        transparent: true,
+        opacity: 0.85,
+        depthWrite: false,
+      });
+      const goldEmberMat = new THREE.MeshStandardMaterial({
+        color: 0xffd166,
+        emissive: 0xf48c06,
+        emissiveIntensity: 0.46,
+        roughness: 0.3,
+        transparent: true,
+        opacity: 0.88,
+        depthWrite: false,
+      });
+      const sparkMat = new THREE.MeshBasicMaterial({
+        color: 0xffe066,
+        transparent: true,
+        opacity: 0.88,
+        depthWrite: false,
+      });
+      for (const g of [baseRingGeo, outerRingGeo, flameGeo, sparkGeo]) {
+        g.userData.sharedRigCache = true;
+      }
+      for (const m of [baseRingMat, outerRingMat, orangeEmberMat, goldEmberMat, sparkMat]) {
+        m.userData.sharedRigCache = true;
+      }
+      a = {
+        baseRingGeo,
+        baseRingMat,
+        outerRingGeo,
+        outerRingMat,
+        flameGeo,
+        orangeEmberMat,
+        goldEmberMat,
+        sparkGeo,
+        sparkMat,
+      };
+      AnimalMeshFactory.sharedStreakAssets = a;
+    }
+
+    const baseRing = new THREE.Mesh(a.baseRingGeo, a.baseRingMat);
     baseRing.rotation.x = -Math.PI / 2;
     baseRing.position.y = -0.42;
     baseRing.renderOrder = 4;
     group.add(baseRing);
 
-    const outerRingMat = new THREE.MeshBasicMaterial({
-      color: 0xffd166,
-      transparent: true,
-      opacity: 0.38,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const outerRing = new THREE.Mesh(new THREE.RingGeometry(0.6, 0.67, 6), outerRingMat);
+    const outerRing = new THREE.Mesh(a.outerRingGeo, a.outerRingMat);
     outerRing.rotation.x = -Math.PI / 2;
     outerRing.position.y = -0.415;
     outerRing.renderOrder = 4;
     group.add(outerRing);
 
-    const flameGeo = new THREE.SphereGeometry(0.062, 10, 8);
-    const fPos = flameGeo.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < fPos.count; i++) {
-      const vx = fPos.getX(i);
-      const vy = fPos.getY(i);
-      const vz = fPos.getZ(i);
-      const u = (vy / 0.062 + 1) * 0.5;
-      const taper = 1 - 0.72 * Math.pow(u, 1.3);
-      const curl = Math.pow(u, 2) * 0.018;
-      fPos.setXYZ(i, vx * taper + curl, vy * (u > 0.5 ? 1.6 : 1.0), vz * taper);
-    }
-    flameGeo.computeVertexNormals();
-
-    const orangeEmberMat = new THREE.MeshStandardMaterial({
-      color: 0xff7b1c,
-      emissive: 0xd9480f,
-      emissiveIntensity: 0.5,
-      roughness: 0.34,
-      transparent: true,
-      opacity: 0.85,
-      depthWrite: false,
-    });
-    const goldEmberMat = new THREE.MeshStandardMaterial({
-      color: 0xffd166,
-      emissive: 0xf48c06,
-      emissiveIntensity: 0.46,
-      roughness: 0.3,
-      transparent: true,
-      opacity: 0.88,
-      depthWrite: false,
-    });
-
     const wisps: THREE.Mesh[] = [];
     for (let i = 0; i < 8; i++) {
-      const wisp = new THREE.Mesh(flameGeo, i % 2 === 0 ? orangeEmberMat : goldEmberMat);
+      const wisp = new THREE.Mesh(a.flameGeo, i % 2 === 0 ? a.orangeEmberMat : a.goldEmberMat);
       wisp.renderOrder = 15;
       group.add(wisp);
       wisps.push(wisp);
     }
 
-    const sparkGeo = new THREE.OctahedronGeometry(0.032, 0);
-    const sparkMat = new THREE.MeshBasicMaterial({
-      color: 0xffe066,
-      transparent: true,
-      opacity: 0.88,
-      depthWrite: false,
-    });
     const embers: THREE.Mesh[] = [];
     for (let i = 0; i < 10; i++) {
-      const mote = new THREE.Mesh(sparkGeo, i % 3 === 0 ? goldEmberMat : sparkMat);
+      const mote = new THREE.Mesh(a.sparkGeo, i % 3 === 0 ? a.goldEmberMat : a.sparkMat);
       mote.renderOrder = 16;
       group.add(mote);
       embers.push(mote);
@@ -8986,1047 +9518,1016 @@ export class AnimalMeshFactory {
     group.userData.outerRing = outerRing;
     group.userData.wisps = wisps;
     group.userData.embers = embers;
-    return group;
   }
 
-  private buildAccessories(
-    animal: AnimalId,
-    headPivot: THREE.Group,
-    bodyPivot: THREE.Group
-  ): {
-    accessoryNodes: Record<Exclude<AccessoryId, 'none'>, THREE.Object3D>;
-    scarfTailPivot: THREE.Group;
-    capePivot: THREE.Group;
-    wingLeftPivot: THREE.Group;
-    wingRightPivot: THREE.Group;
-    santaPomPivot: THREE.Group;
-    antlerBellPivots: THREE.Group[];
-  } {
-    const leatherMat = makePbrMaterial('stitchedLeather', {
-      color: 0x6b3e23,
-      repeatX: 4,
-      repeatY: 1.5,
-      roughness: 0.58,
-      normalStrength: 0.9,
-    });
-    const brassMat = makePbrMaterial('ceramicGlazeBrass', {
-      color: 0xf4b942,
-      repeatX: 2,
-      repeatY: 1,
-      roughness: 0.24,
-      metalness: 0.84,
-      clearcoat: 0.45,
-    });
-    const royalGoldMat = makePbrMaterial('brushedGoldMetal', {
-      color: 0xffd54f,
-      repeatX: 3,
-      repeatY: 1.5,
-      roughness: 0.2,
-      metalness: 0.88,
-      clearcoat: 0.52,
-      clearcoatRoughness: 0.16,
-      emissive: new THREE.Color(0x6e4700),
-      emissiveIntensity: 0.16,
-    });
-    const chromeMetalMat = makePbrMaterial('brushedGoldMetal', {
-      color: 0xe6edf7,
-      repeatX: 2,
-      repeatY: 1,
-      roughness: 0.16,
-      metalness: 0.92,
-      clearcoat: 0.65,
-    });
-    const tortoiseFrameMat = makePbrMaterial('ceramicGlazeBrass', {
-      color: 0x472815,
-      repeatX: 2,
-      repeatY: 2,
-      roughness: 0.18,
-      metalness: 0.08,
-      clearcoat: 0.94,
-      clearcoatRoughness: 0.08,
-    });
-    const cyanGlassMat = new THREE.MeshPhysicalMaterial({
-      color: 0x5ce1f5,
-      roughness: 0.04,
-      metalness: 0.1,
-      ior: 1.52,
-      reflectivity: 0.95,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.03,
-      transparent: true,
-      opacity: 0.86,
-    });
-    const darkShadesMat = acrylicMat(0x10131c, 0.03);
-    const glintBarMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0.68,
-    });
-    const rubyGemMat = new THREE.MeshPhysicalMaterial({
-      color: 0xff2452,
-      roughness: 0.05,
-      metalness: 0.08,
-      ior: 1.62,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.03,
-      emissive: new THREE.Color(0x8a0e2a),
-      emissiveIntensity: 0.3,
-    });
-    const sapphireGemMat = new THREE.MeshPhysicalMaterial({
-      color: 0x2e86ff,
-      roughness: 0.05,
-      metalness: 0.08,
-      ior: 1.62,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.03,
-      emissive: new THREE.Color(0x0d3b8c),
-      emissiveIntensity: 0.28,
-    });
-    const emeraldGemMat = new THREE.MeshPhysicalMaterial({
-      color: 0x10b981,
-      roughness: 0.05,
-      metalness: 0.08,
-      ior: 1.62,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.03,
-      emissive: new THREE.Color(0x065f46),
-      emissiveIntensity: 0.28,
-    });
+  private static sharedAccPalette: Record<string, THREE.Material> | null = null;
+  private static sharedAccProtos = new Map<string, THREE.Group>();
+  private static readonly DYNAMIC_ACC_PIVOTS: ReadonlySet<string> = new Set([
+    '__scarfTailPivot',
+    '__capePivot',
+    '__wingLeftPivot',
+    '__wingRightPivot',
+    '__santaPomPivot',
+    '__antlerBell_0',
+    '__antlerBell_1',
+  ]);
 
-    // 1. Saddle-Stitched Leather & Brushed-Brass Aviator Goggles
-    const goggles = new THREE.Group();
-    const strap = new THREE.Mesh(new THREE.TorusGeometry(0.365, 0.034, 12, 36), leatherMat);
-    strap.rotation.x = Math.PI / 2 - 0.35;
-    strap.position.set(0, 0.15, 0.0);
-    strap.castShadow = true;
-    goggles.add(strap);
-
-    // Side brass adjustment buckle & stitched strap keeper
-    for (const side of [-1, 1]) {
-      const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.068, 0.052), brassMat);
-      buckle.position.set(side * 0.366, 0.15, 0.01);
-      buckle.rotation.x = -0.35;
-      goggles.add(buckle);
-    }
-
-    const goggleBridge = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.03, 0.034), brassMat);
-    goggleBridge.position.set(0, 0.21, 0.342);
-    goggleBridge.rotation.x = -0.35;
-    goggles.add(goggleBridge);
-
-    for (const side of [-1, 1]) {
-      const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.088, 0.095, 0.048, 20), leatherMat);
-      cup.rotation.x = Math.PI / 2 - 0.35;
-      cup.rotation.z = side * -0.2;
-      cup.position.set(side * 0.125, 0.205, 0.322);
-      cup.castShadow = true;
-      goggles.add(cup);
-
-      // Machined stepped brushed-brass outer bezel + inner retaining ring + 4 micro rivets
-      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.018, 12, 24), brassMat);
-      rim.position.set(side * 0.125, 0.212, 0.34);
-      rim.rotation.x = -0.35;
-      rim.rotation.y = side * 0.2;
-      rim.castShadow = true;
-      goggles.add(rim);
-
-      const innerRing = new THREE.Mesh(new THREE.TorusGeometry(0.074, 0.008, 8, 20), chromeMetalMat);
-      innerRing.position.set(side * 0.125, 0.214, 0.348);
-      innerRing.rotation.x = -0.35;
-      innerRing.rotation.y = side * 0.2;
-      goggles.add(innerRing);
-
-      const lens = new THREE.Mesh(
-        new THREE.SphereGeometry(0.078, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.42),
-        cyanGlassMat
-      );
-      lens.rotation.x = Math.PI / 2 - 0.35;
-      lens.rotation.z = side * -0.2;
-      lens.position.set(side * 0.125, 0.206, 0.314);
-      goggles.add(lens);
-
-      const glint = new THREE.Mesh(new THREE.PlaneGeometry(0.056, 0.015), glintBarMat);
-      glint.position.set(side * 0.125 + 0.015, 0.226, 0.365);
-      glint.rotation.set(-0.35, side * 0.2, 0.55);
-      goggles.add(glint);
-    }
-    goggles.visible = false;
-    headPivot.add(goggles);
-
-    // 2. Sleek Tortoiseshell & Polished Chrome Clubmaster Shades
-    const sunglasses = new THREE.Group();
-    const isReptile = animal === 'croc' || animal === 'dino';
-    const sgY = isReptile ? 0.086 : 0.044;
-    const sgZ = isReptile ? 0.378 : 0.388;
-    const sgHalfW = isReptile ? 0.16 : 0.142;
-
-    const sgBridge = makeCapsule(0.013, 0.072, chromeMetalMat);
-    sgBridge.rotation.z = Math.PI / 2;
-    sgBridge.position.set(0, sgY + 0.022, sgZ + 0.004);
-    sunglasses.add(sgBridge);
-
-    const browBar = makeCapsule(0.013, sgHalfW * 2 + 0.13, chromeMetalMat);
-    browBar.rotation.z = Math.PI / 2;
-    browBar.position.set(0, sgY + 0.049, sgZ);
-    sunglasses.add(browBar);
-
-    const lensShape = new THREE.Shape();
-    const lw = 0.068;
-    const lh = 0.046;
-    const lr = 0.022;
-    lensShape.moveTo(-lw + lr, -lh);
-    lensShape.lineTo(lw - lr, -lh);
-    lensShape.quadraticCurveTo(lw, -lh, lw, -lh + lr);
-    lensShape.lineTo(lw, lh - lr);
-    lensShape.quadraticCurveTo(lw, lh, lw - lr, lh);
-    lensShape.lineTo(-lw + lr, lh);
-    lensShape.quadraticCurveTo(-lw, lh, -lw, lh - lr);
-    lensShape.lineTo(-lw, -lh + lr);
-    lensShape.quadraticCurveTo(-lw, -lh, -lw + lr, -lh);
-
-    const rimGeo = new THREE.ExtrudeGeometry(lensShape, {
-      depth: 0.016,
-      bevelEnabled: true,
-      bevelThickness: 0.008,
-      bevelSize: 0.008,
-      bevelSegments: 3,
-    });
-    const glassGeo = new THREE.ExtrudeGeometry(lensShape, {
-      depth: 0.023,
-      bevelEnabled: false,
-    });
-
-    for (const side of [-1, 1]) {
-      const rimMesh = new THREE.Mesh(rimGeo, tortoiseFrameMat);
-      rimMesh.position.set(side * sgHalfW, sgY, sgZ - 0.008);
-      rimMesh.rotation.y = side * 0.12;
-      rimMesh.castShadow = true;
-      sunglasses.add(rimMesh);
-
-      const glassMesh = new THREE.Mesh(glassGeo, darkShadesMat);
-      glassMesh.scale.set(0.9, 0.88, 1);
-      glassMesh.position.set(side * sgHalfW, sgY, sgZ - 0.008);
-      glassMesh.rotation.y = side * 0.12;
-      sunglasses.add(glassMesh);
-
-      // Chrome corner hinge rivet pins
-      const pin = new THREE.Mesh(new THREE.SphereGeometry(0.011, 8, 8), chromeMetalMat);
-      pin.position.set(side * (sgHalfW + 0.062), sgY + 0.032, sgZ + 0.01);
-      sunglasses.add(pin);
-
-      const streak = new THREE.Mesh(new THREE.PlaneGeometry(0.065, 0.013), glintBarMat);
-      streak.position.set(side * sgHalfW + 0.012, sgY + 0.01, sgZ + 0.018);
-      streak.rotation.set(0, side * 0.12, 0.6);
-      sunglasses.add(streak);
-
-      const arm = makeCapsule(0.012, 0.3, tortoiseFrameMat);
-      arm.rotation.x = Math.PI / 2;
-      arm.position.set(side * (sgHalfW + 0.074), sgY + 0.02, sgZ - 0.155);
-      sunglasses.add(arm);
-    }
-    sunglasses.visible = false;
-    headPivot.add(sunglasses);
-
-    // 3. Woven PBR Wool Beanie with Ribbed Folded Cuff, Twisted Cable-Knit Trim & Multi-Tuft Pom-Pom
-    const beanie = new THREE.Group();
-    beanie.position.set(0, 0.215, -0.02);
-    beanie.rotation.x = -0.14;
-    const knitRed = knitMat('#e63946', 3.5, 2.5);
-    const knitCream = knitMat('#fff3dc', 4.5, 1.8);
-
-    const dome = new THREE.Mesh(
-      new THREE.SphereGeometry(0.308, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.56),
-      knitRed
-    );
-    dome.scale.set(1.04, 0.96, 1.0);
-    dome.castShadow = true;
-    beanie.add(dome);
-
-    // 6 sculpted cable-knit meridian ribs converging into the pom-pom crown
-    for (let r = 0; r < 6; r++) {
-      const a = (r / 6) * Math.PI * 2;
-      const ribCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(Math.cos(a) * 0.305, 0.05, Math.sin(a) * 0.295),
-        new THREE.Vector3(Math.cos(a) * 0.23, 0.19, Math.sin(a) * 0.22),
-        new THREE.Vector3(Math.cos(a) * 0.05, 0.295, Math.sin(a) * 0.05),
-      ]);
-      const rib = new THREE.Mesh(new THREE.TubeGeometry(ribCurve, 10, 0.016, 7, false), knitRed);
-      beanie.add(rib);
-    }
-
-    const cuff = new THREE.Mesh(new THREE.TorusGeometry(0.296, 0.058, 14, 28), knitCream);
-    cuff.rotation.x = Math.PI / 2;
-    cuff.scale.set(1.04, 1.0, 1.0);
-    cuff.position.y = 0.012;
-    cuff.castShadow = true;
-    beanie.add(cuff);
-
-    // Twisted knit rope trim bordering the folded cuff top
-    const twistedTrim = new THREE.Mesh(new THREE.TorusGeometry(0.304, 0.018, 10, 28), knitCream);
-    twistedTrim.rotation.x = Math.PI / 2;
-    twistedTrim.scale.set(1.04, 1.0, 1.0);
-    twistedTrim.position.y = 0.056;
-    beanie.add(twistedTrim);
-
-    const pomGroup = new THREE.Group();
-    pomGroup.position.set(0, 0.315, -0.01);
-    pomGroup.add(new THREE.Mesh(new THREE.SphereGeometry(0.092, 14, 12), knitCream));
-    for (let p = 0; p < 6; p++) {
-      const a = (p / 6) * Math.PI * 2;
-      const tuft = new THREE.Mesh(new THREE.SphereGeometry(0.054, 10, 8), knitCream);
-      tuft.position.set(Math.cos(a) * 0.048, Math.sin(a * 2) * 0.022, Math.sin(a) * 0.048);
-      pomGroup.add(tuft);
-    }
-    beanie.add(pomGroup);
-
-    beanie.visible = false;
-    headPivot.add(beanie);
-
-    // 4. Woven PBR Wool Striped Scarf with Twisted Knit Trim & Tasseled Swaying Tail
-    const scarf = new THREE.Group();
-    const scarfPrimary = knitMat('#ff4d6d', 4.0, 2.0);
-    const scarfStripe = knitMat('#ffd166', 3.0, 2.0);
-
-    const neckWrap = new THREE.Mesh(new THREE.TorusGeometry(0.296, 0.072, 14, 28), scarfPrimary);
-    neckWrap.rotation.x = Math.PI / 2 + 0.14;
-    neckWrap.position.set(0, 0.252, 0.022);
-    neckWrap.castShadow = true;
-    scarf.add(neckWrap);
-
-    const scarfTwistEdge = new THREE.Mesh(new THREE.TorusGeometry(0.308, 0.02, 10, 28), scarfStripe);
-    scarfTwistEdge.rotation.x = Math.PI / 2 + 0.14;
-    scarfTwistEdge.position.set(0, 0.288, 0.026);
-    scarf.add(scarfTwistEdge);
-
-    const frontKnot = new THREE.Mesh(new THREE.SphereGeometry(0.08, 14, 12), scarfStripe);
-    frontKnot.scale.set(1.12, 0.92, 0.88);
-    frontKnot.position.set(0.16, 0.215, 0.265);
-    scarf.add(frontKnot);
-
-    const scarfTailPivot = new THREE.Group();
-    scarfTailPivot.position.set(0.15, 0.22, -0.28);
-    scarf.add(scarfTailPivot);
-
-    const tailStrip = makeCapsule(0.068, 0.22, scarfPrimary);
-    tailStrip.scale.set(1, 1, 0.42);
-    tailStrip.position.set(0, -0.15, -0.11);
-    tailStrip.rotation.z = 0.16;
-    scarfTailPivot.add(tailStrip);
-
-    const tailBand = new THREE.Mesh(new THREE.BoxGeometry(0.144, 0.056, 0.06), scarfStripe);
-    tailBand.position.set(0.015, -0.24, -0.11);
-    tailBand.rotation.z = 0.16;
-    scarfTailPivot.add(tailBand);
-
-    for (const fx of [-0.048, -0.016, 0.016, 0.048]) {
-      const fringe = makeCapsule(0.013, 0.052, scarfStripe);
-      fringe.position.set(fx + 0.025, -0.33, -0.11);
-      fringe.rotation.z = 0.16;
-      scarfTailPivot.add(fringe);
-    }
-
-    scarf.visible = false;
-    bodyPivot.add(scarf);
-
-    // 5. Velvety Draped Royal Hero Cape with Brushed-Gold Clasp Brooch & Ruby Cabochon
-    const cape = new THREE.Group();
-    const capeMat = makePbrMaterial('weatheredCanvasSail', {
-      color: 0xd92638,
-      repeatX: 2.5,
-      repeatY: 2.5,
-      normalStrength: 0.55,
-      roughness: 0.72,
-      metalness: 0.02,
-      sheen: 0.96,
-      sheenRoughness: 0.34,
-      sheenColor: new THREE.Color(0xffb8c6),
-      side: THREE.DoubleSide,
-    });
-    const clasp = new THREE.Mesh(
-      new THREE.TorusGeometry(0.285, 0.032, 10, 24, Math.PI * 1.4),
-      royalGoldMat
-    );
-    clasp.rotation.x = Math.PI / 2 + 0.15;
-    clasp.rotation.z = Math.PI * 0.8;
-    clasp.position.set(0, 0.25, 0.02);
-    cape.add(clasp);
-
-    // Center royal gold brooch clasp with bezel-set ruby cabochon + twin shoulder medallions
-    const centerBrooch = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.058, 0.024, 16), royalGoldMat);
-    centerBrooch.rotation.x = Math.PI / 2;
-    centerBrooch.position.set(0, 0.228, 0.278);
-    cape.add(centerBrooch);
-
-    const broochRuby = new THREE.Mesh(new THREE.SphereGeometry(0.032, 12, 10), rubyGemMat);
-    broochRuby.scale.set(0.95, 1.15, 0.55);
-    broochRuby.position.set(0, 0.228, 0.292);
-    cape.add(broochRuby);
-
-    for (const side of [-1, 1]) {
-      const medallion = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.052, 0.024, 16), royalGoldMat);
-      medallion.rotation.x = Math.PI / 2;
-      medallion.position.set(side * 0.18, 0.23, 0.23);
-      cape.add(medallion);
-    }
-
-    const capePivot = new THREE.Group();
-    capePivot.position.set(0, 0.24, -0.22);
-    cape.add(capePivot);
-
-    const cloakGeo = new THREE.CylinderGeometry(
-      0.28,
-      0.5,
-      0.64,
-      26,
-      8,
-      true,
-      Math.PI * 0.68,
-      Math.PI * 0.64
-    );
-    // Sculpt soft flowing vertical fabric pleats into the lower cape
-    const cPos = cloakGeo.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < cPos.count; i++) {
-      const x = cPos.getX(i);
-      const y = cPos.getY(i);
-      const z = cPos.getZ(i);
-      const lowerWeight = THREE.MathUtils.clamp((0.32 - y) / 0.64, 0, 1);
-      const angle = Math.atan2(x, z);
-      const pleat = Math.sin(angle * 11) * 0.024 * lowerWeight;
-      cPos.setXYZ(i, x * (1 + pleat), y, z + pleat);
-    }
-    cloakGeo.computeVertexNormals();
-
-    const cloak = new THREE.Mesh(cloakGeo, capeMat);
-    cloak.position.set(0, -0.32, 0.2);
-    cloak.castShadow = true;
-    cloak.receiveShadow = true;
-    capePivot.add(cloak);
-
-    const capeHem = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.49, 0.512, 0.052, 26, 1, true, Math.PI * 0.68, Math.PI * 0.64),
-      royalGoldMat
-    );
-    capeHem.position.set(0, -0.62, 0.2);
-    capePivot.add(capeHem);
-
-    cape.visible = false;
-    bodyPivot.add(cape);
-
-    // 6. Hammered Brushed-Gold 5-Point Sovereign Crown with Velvet Cushion & Clearcoated Jewel Cabochons
-    const crown = new THREE.Group();
-    crown.position.set(0, 0.345, 0.01);
-    crown.rotation.x = -0.06;
-
-    const royalVelvetMat = plushMat('#c9184a', 0.76);
-    const ermineTrimMat = plushMat('#fff9f0', 0.85);
-    const pearlTipMat = acrylicMat(0xfffdf7, 0.06);
-
-    const ermineCuff = new THREE.Mesh(
-      new THREE.TorusGeometry(0.156, 0.026, 12, 26),
-      ermineTrimMat
-    );
-    ermineCuff.rotation.x = Math.PI / 2;
-    ermineCuff.position.y = -0.022;
-    ermineCuff.castShadow = true;
-    crown.add(ermineCuff);
-
-    const crownBand = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.175, 0.152, 0.096, 28, 1, true),
-      royalGoldMat
-    );
-    crownBand.position.y = 0.028;
-    crownBand.castShadow = true;
-    crown.add(crownBand);
-
-    const lowerRim = new THREE.Mesh(new THREE.TorusGeometry(0.154, 0.011, 8, 26), royalGoldMat);
-    lowerRim.rotation.x = Math.PI / 2;
-    lowerRim.position.y = -0.014;
-    crown.add(lowerRim);
-
-    const upperRim = new THREE.Mesh(new THREE.TorusGeometry(0.173, 0.013, 8, 26), royalGoldMat);
-    upperRim.rotation.x = Math.PI / 2;
-    upperRim.position.y = 0.074;
-    crown.add(upperRim);
-
-    const velvetCushion = new THREE.Mesh(
-      new THREE.SphereGeometry(0.148, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.56),
-      royalVelvetMat
-    );
-    velvetCushion.scale.set(1, 0.88, 1);
-    velvetCushion.position.y = 0.02;
-    velvetCushion.castShadow = true;
-    crown.add(velvetCushion);
-
-    const topOrb = new THREE.Mesh(new THREE.SphereGeometry(0.024, 12, 10), royalGoldMat);
-    topOrb.position.y = 0.164;
-    crown.add(topOrb);
-
-    const gemMats = [rubyGemMat, sapphireGemMat, emeraldGemMat, emeraldGemMat, sapphireGemMat];
-    for (let i = 0; i < 5; i++) {
-      const angle = (i / 5) * Math.PI * 2;
-      const sinA = Math.sin(angle);
-      const cosA = Math.cos(angle);
-
-      const point = new THREE.Mesh(new THREE.ConeGeometry(0.048, 0.128, 12), royalGoldMat);
-      point.position.set(sinA * 0.174, 0.129, cosA * 0.174);
-      point.rotation.x = cosA * 0.16;
-      point.rotation.z = -sinA * 0.16;
-      point.castShadow = true;
-      crown.add(point);
-
-      const pearl = new THREE.Mesh(new THREE.SphereGeometry(0.022, 12, 10), pearlTipMat);
-      pearl.position.set(sinA * 0.193, 0.194, cosA * 0.193);
-      crown.add(pearl);
-
-      // Golden collet bezel + smooth clearcoated oval cabochon jewel
-      const isFrontGem = i === 0;
-      const gemR = isFrontGem ? 0.033 : 0.025;
-      const bezel = new THREE.Mesh(new THREE.TorusGeometry(gemR * 0.92, 0.007, 8, 16), royalGoldMat);
-      bezel.scale.set(0.95, 1.2, 1);
-      bezel.position.set(sinA * 0.17, 0.032, cosA * 0.17);
-      bezel.rotation.y = angle;
-      crown.add(bezel);
-
-      const cabochon = new THREE.Mesh(new THREE.SphereGeometry(gemR, 14, 12), gemMats[i]);
-      cabochon.scale.set(0.92, 1.18, 0.58);
-      cabochon.position.set(sinA * 0.175, 0.032, cosA * 0.175);
-      cabochon.rotation.y = angle;
-      crown.add(cabochon);
-    }
-
-    crown.visible = false;
-    headPivot.add(crown);
-
-    // 7. Sculpted Layered Feather-Vane Angel Wings with Raised Quill Rachis & Golden Pinion Cuffs
-    const angelWings = new THREE.Group();
-    angelWings.position.set(0, 0.155, -0.268);
-
-    const wingFeatherMat = new THREE.MeshPhysicalMaterial({
-      color: 0xfffcf5,
-      map: getPlushTextures().albedoMap,
-      normalMap: getPlushTextures().microFurNormalMap,
-      normalScale: new THREE.Vector2(0.14, 0.14),
-      roughness: 0.52,
-      metalness: 0.04,
-      clearcoat: 0.22,
-      clearcoatRoughness: 0.35,
-      sheen: 1.0,
-      sheenRoughness: 0.28,
-      sheenColor: new THREE.Color(0xfff1c2),
-      emissive: new THREE.Color(0x4a3b18),
-      emissiveIntensity: 0.08,
-    });
-    const wingCovertMat = new THREE.MeshPhysicalMaterial({
-      color: 0xfff3d1,
-      map: getPlushTextures().albedoMap,
-      roughness: 0.58,
-      metalness: 0.05,
-      sheen: 1.0,
-      sheenRoughness: 0.3,
-      sheenColor: new THREE.Color(0xffe699),
-      emissive: new THREE.Color(0x523c12),
-      emissiveIntensity: 0.1,
-    });
-
-    // Helper: creates a tapered aerodynamic feather vane blade + central raised quill shaft
-    const createFeatherVane = (
-      length: number,
-      width: number,
-      mat: THREE.Material
-    ): THREE.Group => {
-      const fGroup = new THREE.Group();
-      const vaneGeo = new THREE.SphereGeometry(0.5, 12, 10);
-      const vPos = vaneGeo.attributes.position as THREE.BufferAttribute;
-      for (let k = 0; k < vPos.count; k++) {
-        const vx = vPos.getX(k);
-        const vy = vPos.getY(k);
-        const vz = vPos.getZ(k);
-        // u goes 0 at base (-0.5) to 1 at feather tip (+0.5)
-        const u = vy + 0.5;
-        const asym = vx > 0 ? 1.12 : 0.86;
-        const taper = Math.sin(Math.pow(u, 0.72) * Math.PI) * 0.92 + 0.16 * (1 - u);
-        const camber = Math.sin(u * Math.PI) * 0.012;
-        vPos.setXYZ(k, vx * width * asym * taper, vy * length, vz * 0.022 + camber);
-      }
-      vaneGeo.computeVertexNormals();
-      const vaneMesh = new THREE.Mesh(vaneGeo, mat);
-      vaneMesh.castShadow = true;
-      vaneMesh.receiveShadow = true;
-      fGroup.add(vaneMesh);
-
-      const quill = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.004, 0.009, length * 0.92, 6),
-        wingCovertMat
-      );
-      quill.position.z = 0.007;
-      fGroup.add(quill);
-      return fGroup;
+  private static getAccPalette(): Record<string, THREE.Material> {
+    if (AnimalMeshFactory.sharedAccPalette) return AnimalMeshFactory.sharedAccPalette;
+    const pal: Record<string, THREE.Material> = {
+      leatherMat: makePbrMaterial('stitchedLeather', {
+        color: 0x6b3e23,
+        repeatX: 4,
+        repeatY: 1.5,
+        roughness: 0.58,
+        normalStrength: 0.9,
+      }),
+      brassMat: makePbrMaterial('ceramicGlazeBrass', {
+        color: 0xf4b942,
+        repeatX: 2,
+        repeatY: 1,
+        roughness: 0.24,
+        metalness: 0.84,
+        clearcoat: 0.45,
+      }),
+      royalGoldMat: makePbrMaterial('brushedGoldMetal', {
+        color: 0xffd54f,
+        repeatX: 3,
+        repeatY: 1.5,
+        roughness: 0.2,
+        metalness: 0.88,
+        clearcoat: 0.52,
+        clearcoatRoughness: 0.16,
+        emissive: new THREE.Color(0x6e4700),
+        emissiveIntensity: 0.16,
+      }),
+      chromeMetalMat: makePbrMaterial('brushedGoldMetal', {
+        color: 0xe6edf7,
+        repeatX: 2,
+        repeatY: 1,
+        roughness: 0.16,
+        metalness: 0.92,
+        clearcoat: 0.65,
+      }),
+      tortoiseFrameMat: makePbrMaterial('ceramicGlazeBrass', {
+        color: 0x472815,
+        repeatX: 2,
+        repeatY: 2,
+        roughness: 0.18,
+        metalness: 0.08,
+        clearcoat: 0.94,
+        clearcoatRoughness: 0.08,
+      }),
+      cyanGlassMat: new THREE.MeshPhysicalMaterial({
+        color: 0x5ce1f5,
+        roughness: 0.04,
+        metalness: 0.1,
+        ior: 1.52,
+        reflectivity: 0.95,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.03,
+        transparent: true,
+        opacity: 0.86,
+      }),
+      darkShadesMat: acrylicMat(0x10131c, 0.03),
+      glintBarMat: new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.68,
+      }),
+      rubyGemMat: new THREE.MeshPhysicalMaterial({
+        color: 0xff2452,
+        roughness: 0.05,
+        metalness: 0.08,
+        ior: 1.62,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.03,
+        emissive: new THREE.Color(0x8a0e2a),
+        emissiveIntensity: 0.3,
+      }),
+      sapphireGemMat: new THREE.MeshPhysicalMaterial({
+        color: 0x2e86ff,
+        roughness: 0.05,
+        metalness: 0.08,
+        ior: 1.62,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.03,
+        emissive: new THREE.Color(0x0d3b8c),
+        emissiveIntensity: 0.28,
+      }),
+      emeraldGemMat: new THREE.MeshPhysicalMaterial({
+        color: 0x10b981,
+        roughness: 0.05,
+        metalness: 0.08,
+        ior: 1.62,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.03,
+        emissive: new THREE.Color(0x065f46),
+        emissiveIntensity: 0.28,
+      }),
+      knitRed: knitMat('#e63946', 3.5, 2.5),
+      knitCream: knitMat('#fff3dc', 4.5, 1.8),
+      scarfPrimary: knitMat('#ff4d6d', 4.0, 2.0),
+      scarfStripe: knitMat('#ffd166', 3.0, 2.0),
+      capeMat: makePbrMaterial('weatheredCanvasSail', {
+        color: 0xd92638,
+        repeatX: 2.5,
+        repeatY: 2.5,
+        normalStrength: 0.55,
+        roughness: 0.72,
+        metalness: 0.02,
+        sheen: 0.96,
+        sheenRoughness: 0.34,
+        sheenColor: new THREE.Color(0xffb8c6),
+        side: THREE.DoubleSide,
+      }),
+      royalVelvetMat: plushMat('#c9184a', 0.76),
+      ermineTrimMat: plushMat('#fff9f0', 0.85),
+      pearlTipMat: acrylicMat(0xfffdf7, 0.06),
+      wingFeatherMat: new THREE.MeshPhysicalMaterial({
+        color: 0xfffcf5,
+        map: getPlushTextures().albedoMap,
+        normalMap: getPlushTextures().microFurNormalMap,
+        normalScale: new THREE.Vector2(0.14, 0.14),
+        roughness: 0.52,
+        metalness: 0.04,
+        clearcoat: 0.22,
+        clearcoatRoughness: 0.35,
+        sheen: 1.0,
+        sheenRoughness: 0.28,
+        sheenColor: new THREE.Color(0xfff1c2),
+        emissive: new THREE.Color(0x4a3b18),
+        emissiveIntensity: 0.08,
+      }),
+      wingCovertMat: new THREE.MeshPhysicalMaterial({
+        color: 0xfff3d1,
+        map: getPlushTextures().albedoMap,
+        roughness: 0.58,
+        metalness: 0.05,
+        sheen: 1.0,
+        sheenRoughness: 0.3,
+        sheenColor: new THREE.Color(0xffe699),
+        emissive: new THREE.Color(0x523c12),
+        emissiveIntensity: 0.1,
+      }),
+      redVelvetMat: makePbrMaterial('redVelvetPlush', {
+        color: 0xd91e36,
+        repeatX: 3,
+        repeatY: 3,
+        roughness: 0.78,
+        metalness: 0.02,
+        sheen: 1.0,
+        sheenRoughness: 0.28,
+        sheenColor: new THREE.Color(0xffb8c6),
+      }),
+      snowFurTrimMat: makePbrMaterial('snowDriftFrost', {
+        color: 0xfffcf5,
+        repeatX: 4,
+        repeatY: 2,
+        roughness: 0.88,
+        metalness: 0.0,
+        sheen: 1.0,
+        sheenRoughness: 0.36,
+        sheenColor: new THREE.Color(0xffffff),
+      }),
+      antlerWoodMat: makePbrMaterial('agedOakPlanks', {
+        color: 0x7a4d2e,
+        repeatX: 1,
+        repeatY: 3,
+        roughness: 0.62,
+        metalness: 0.05,
+        clearcoat: 0.18,
+        clearcoatRoughness: 0.38,
+        sheen: 0.85,
+        sheenRoughness: 0.36,
+        sheenColor: new THREE.Color(0xe6c29a),
+      }),
+      antlerTipMat: plushMat('#efd8bc', 0.8),
+      hollyLeafMat: makePbrMaterial('pineNeedles', {
+        color: 0x1b7a43,
+        repeatX: 2,
+        repeatY: 2,
+        roughness: 0.52,
+        clearcoat: 0.36,
+      }),
+      bellSlitMat: acrylicMat('#1b1410', 0.12),
     };
+    for (const m of Object.values(pal)) {
+      m.userData.sharedRigCache = true;
+    }
+    AnimalMeshFactory.sharedAccPalette = pal;
+    return pal;
+  }
 
-    const wingLeftPivot = new THREE.Group();
-    wingLeftPivot.position.set(-0.088, 0, 0);
-    wingLeftPivot.rotation.set(0.06, -0.34, -0.12);
-    angelWings.add(wingLeftPivot);
+  private static getSharedAccessoryProto(
+    slot: Exclude<AccessoryId, 'none'>,
+    isReptile: boolean
+  ): THREE.Group {
+    const cacheKey = slot === 'sunglasses' ? (isReptile ? 'sunglasses_rep' : 'sunglasses_mam') : slot;
+    const existing = AnimalMeshFactory.sharedAccProtos.get(cacheKey);
+    if (existing) return existing;
 
-    const wingRightPivot = new THREE.Group();
-    wingRightPivot.position.set(0.088, 0, 0);
-    wingRightPivot.rotation.set(0.06, 0.34, 0.12);
-    angelWings.add(wingRightPivot);
+    const p = AnimalMeshFactory.getAccPalette();
+    const proto = new THREE.Group();
 
-    const buildSingleAngelWing = (pivot: THREE.Group, side: -1 | 1): void => {
-      const pinionCuff = new THREE.Mesh(new THREE.TorusGeometry(0.048, 0.012, 8, 16), royalGoldMat);
-      pinionCuff.rotation.y = side * 0.6;
-      pivot.add(pinionCuff);
+    if (slot === 'goggles') {
+      const strap = new THREE.Mesh(new THREE.TorusGeometry(0.365, 0.034, 12, 36), p.leatherMat);
+      strap.rotation.x = Math.PI / 2 - 0.35;
+      strap.position.set(0, 0.15, 0.0);
+      strap.castShadow = true;
+      proto.add(strap);
 
-      const shoulderDown = new THREE.Mesh(new THREE.SphereGeometry(0.072, 12, 10), wingCovertMat);
-      shoulderDown.scale.set(1.1, 0.95, 0.78);
-      shoulderDown.castShadow = true;
-      pivot.add(shoulderDown);
-
-      const archCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(0, 0.01, 0),
-        new THREE.Vector3(side * 0.16, 0.145, -0.02),
-        new THREE.Vector3(side * 0.34, 0.185, -0.045),
-      ]);
-      const archMesh = new THREE.Mesh(
-        new THREE.TubeGeometry(archCurve, 14, 0.038, 10, false),
-        wingCovertMat
-      );
-      archMesh.castShadow = true;
-      pivot.add(archMesh);
-
-      // Tier 1: 5 sculpted outer primary flight feather vanes
-      const primarySpecs: Array<[number, number, number, number, number]> = [
-        [0.37, 0.16, -0.05, 0.31, -1.18],
-        [0.39, 0.085, -0.055, 0.32, -1.36],
-        [0.37, 0.005, -0.055, 0.3, -1.56],
-        [0.32, -0.075, -0.05, 0.26, -1.78],
-        [0.25, -0.145, -0.045, 0.22, -2.02],
-      ];
-      for (const [px, py, pz, len, tilt] of primarySpecs) {
-        const feather = createFeatherVane(len, 0.095, wingFeatherMat);
-        feather.position.set(side * px, py, pz);
-        feather.rotation.z = side * tilt;
-        feather.rotation.y = side * -0.14;
-        pivot.add(feather);
+      const buckleGeo = new THREE.BoxGeometry(0.022, 0.068, 0.052);
+      for (const side of [-1, 1]) {
+        const buckle = new THREE.Mesh(buckleGeo, p.brassMat);
+        buckle.position.set(side * 0.366, 0.15, 0.01);
+        buckle.rotation.x = -0.35;
+        proto.add(buckle);
       }
 
-      // Tier 2: 5 overlapping mid-wing secondary feather vanes
-      const secondarySpecs: Array<[number, number, number, number, number]> = [
-        [0.25, 0.12, -0.024, 0.22, -1.2],
-        [0.26, 0.055, -0.026, 0.23, -1.4],
-        [0.24, -0.01, -0.025, 0.21, -1.6],
-        [0.2, -0.07, -0.022, 0.185, -1.8],
-        [0.15, -0.12, -0.018, 0.16, -1.98],
-      ];
-      for (const [sx, sy, sz, len, tilt] of secondarySpecs) {
-        const feather = createFeatherVane(len, 0.088, wingFeatherMat);
-        feather.position.set(side * sx, sy, sz);
-        feather.rotation.z = side * tilt;
-        feather.rotation.y = side * -0.08;
-        pivot.add(feather);
+      const goggleBridge = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.03, 0.034), p.brassMat);
+      goggleBridge.position.set(0, 0.21, 0.342);
+      goggleBridge.rotation.x = -0.35;
+      proto.add(goggleBridge);
+
+      const cupGeo = new THREE.CylinderGeometry(0.088, 0.095, 0.048, 20);
+      const rimGeo = new THREE.TorusGeometry(0.085, 0.018, 12, 24);
+      const innerGeo = new THREE.TorusGeometry(0.074, 0.008, 8, 20);
+      const lensGeo = new THREE.SphereGeometry(0.078, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.42);
+      const glintGeo = new THREE.PlaneGeometry(0.056, 0.015);
+      for (const side of [-1, 1]) {
+        const cup = new THREE.Mesh(cupGeo, p.leatherMat);
+        cup.rotation.x = Math.PI / 2 - 0.35;
+        cup.rotation.z = side * -0.2;
+        cup.position.set(side * 0.125, 0.205, 0.322);
+        cup.castShadow = true;
+        proto.add(cup);
+
+        const rim = new THREE.Mesh(rimGeo, p.brassMat);
+        rim.position.set(side * 0.125, 0.212, 0.34);
+        rim.rotation.x = -0.35;
+        rim.rotation.y = side * 0.2;
+        rim.castShadow = true;
+        proto.add(rim);
+
+        const innerRing = new THREE.Mesh(innerGeo, p.chromeMetalMat);
+        innerRing.position.set(side * 0.125, 0.214, 0.348);
+        innerRing.rotation.x = -0.35;
+        innerRing.rotation.y = side * 0.2;
+        proto.add(innerRing);
+
+        const lens = new THREE.Mesh(lensGeo, p.cyanGlassMat);
+        lens.rotation.x = Math.PI / 2 - 0.35;
+        lens.rotation.z = side * -0.2;
+        lens.position.set(side * 0.125, 0.206, 0.314);
+        proto.add(lens);
+
+        const glint = new THREE.Mesh(glintGeo, p.glintBarMat);
+        glint.position.set(side * 0.125 + 0.015, 0.226, 0.365);
+        glint.rotation.set(-0.35, side * 0.2, 0.55);
+        proto.add(glint);
+      }
+    } else if (slot === 'sunglasses') {
+      const sgY = isReptile ? 0.086 : 0.044;
+      const sgZ = isReptile ? 0.378 : 0.388;
+      const sgHalfW = isReptile ? 0.16 : 0.142;
+
+      const sgBridge = makeCapsule(0.013, 0.072, p.chromeMetalMat);
+      sgBridge.castShadow = false;
+      sgBridge.rotation.z = Math.PI / 2;
+      sgBridge.position.set(0, sgY + 0.022, sgZ + 0.004);
+      proto.add(sgBridge);
+
+      const browBar = makeCapsule(0.013, sgHalfW * 2 + 0.13, p.chromeMetalMat);
+      browBar.castShadow = false;
+      browBar.rotation.z = Math.PI / 2;
+      browBar.position.set(0, sgY + 0.049, sgZ);
+      proto.add(browBar);
+
+      const lensShape = new THREE.Shape();
+      const lw = 0.068;
+      const lh = 0.046;
+      const lr = 0.022;
+      lensShape.moveTo(-lw + lr, -lh);
+      lensShape.lineTo(lw - lr, -lh);
+      lensShape.quadraticCurveTo(lw, -lh, lw, -lh + lr);
+      lensShape.lineTo(lw, lh - lr);
+      lensShape.quadraticCurveTo(lw, lh, lw - lr, lh);
+      lensShape.lineTo(-lw + lr, lh);
+      lensShape.quadraticCurveTo(-lw, lh, -lw, lh - lr);
+      lensShape.lineTo(-lw, -lh + lr);
+      lensShape.quadraticCurveTo(-lw, -lh, -lw + lr, -lh);
+
+      const rimGeo = new THREE.ExtrudeGeometry(lensShape, {
+        depth: 0.016,
+        bevelEnabled: true,
+        bevelThickness: 0.008,
+        bevelSize: 0.008,
+        bevelSegments: 3,
+      });
+      const glassGeo = new THREE.ExtrudeGeometry(lensShape, {
+        depth: 0.023,
+        bevelEnabled: false,
+      });
+      const pinGeo = new THREE.SphereGeometry(0.011, 8, 8);
+      const streakGeo = new THREE.PlaneGeometry(0.065, 0.013);
+      const armGeo = new THREE.CapsuleGeometry(0.012, 0.3, 10, 16);
+
+      for (const side of [-1, 1]) {
+        const rimMesh = new THREE.Mesh(rimGeo, p.tortoiseFrameMat);
+        rimMesh.position.set(side * sgHalfW, sgY, sgZ - 0.008);
+        rimMesh.rotation.y = side * 0.12;
+        rimMesh.castShadow = true;
+        proto.add(rimMesh);
+
+        const glassMesh = new THREE.Mesh(glassGeo, p.darkShadesMat);
+        glassMesh.scale.set(0.9, 0.88, 1);
+        glassMesh.position.set(side * sgHalfW, sgY, sgZ - 0.008);
+        glassMesh.rotation.y = side * 0.12;
+        proto.add(glassMesh);
+
+        const pin = new THREE.Mesh(pinGeo, p.chromeMetalMat);
+        pin.position.set(side * (sgHalfW + 0.062), sgY + 0.032, sgZ + 0.01);
+        proto.add(pin);
+
+        const streak = new THREE.Mesh(streakGeo, p.glintBarMat);
+        streak.position.set(side * sgHalfW + 0.012, sgY + 0.01, sgZ + 0.018);
+        streak.rotation.set(0, side * 0.12, 0.6);
+        proto.add(streak);
+
+        const arm = new THREE.Mesh(armGeo, p.tortoiseFrameMat);
+        arm.rotation.x = Math.PI / 2;
+        arm.position.set(side * (sgHalfW + 0.074), sgY + 0.02, sgZ - 0.155);
+        proto.add(arm);
+      }
+    } else if (slot === 'beanie') {
+      const dome = new THREE.Mesh(
+        new THREE.SphereGeometry(0.308, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.56),
+        p.knitRed
+      );
+      dome.scale.set(1.04, 0.96, 1.0);
+      dome.castShadow = true;
+      proto.add(dome);
+
+      for (let r = 0; r < 6; r++) {
+        const a = (r / 6) * Math.PI * 2;
+        const ribCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(Math.cos(a) * 0.305, 0.05, Math.sin(a) * 0.295),
+          new THREE.Vector3(Math.cos(a) * 0.23, 0.19, Math.sin(a) * 0.22),
+          new THREE.Vector3(Math.cos(a) * 0.05, 0.295, Math.sin(a) * 0.05),
+        ]);
+        const rib = new THREE.Mesh(new THREE.TubeGeometry(ribCurve, 10, 0.016, 7, false), p.knitRed);
+        proto.add(rib);
       }
 
-      // Tier 3: 4 warm champagne-ivory inner covert vanes
-      for (const [cx, cy, tilt] of [
-        [0.12, 0.09, -1.12],
-        [0.135, 0.035, -1.36],
-        [0.125, -0.02, -1.6],
-        [0.1, -0.07, -1.84],
-      ]) {
-        const covert = createFeatherVane(0.145, 0.078, wingCovertMat);
-        covert.position.set(side * cx, cy, 0.008);
-        covert.rotation.z = side * tilt;
-        pivot.add(covert);
+      const cuff = new THREE.Mesh(new THREE.TorusGeometry(0.296, 0.058, 14, 28), p.knitCream);
+      cuff.rotation.x = Math.PI / 2;
+      cuff.scale.set(1.04, 1.0, 1.0);
+      cuff.position.y = 0.012;
+      cuff.castShadow = true;
+      proto.add(cuff);
+
+      const twistedTrim = new THREE.Mesh(new THREE.TorusGeometry(0.304, 0.018, 10, 28), p.knitCream);
+      twistedTrim.rotation.x = Math.PI / 2;
+      twistedTrim.scale.set(1.04, 1.0, 1.0);
+      twistedTrim.position.y = 0.056;
+      proto.add(twistedTrim);
+
+      const pomGroup = new THREE.Group();
+      pomGroup.position.set(0, 0.315, -0.01);
+      pomGroup.add(new THREE.Mesh(new THREE.SphereGeometry(0.092, 14, 12), p.knitCream));
+      const tuftGeo = new THREE.SphereGeometry(0.054, 10, 8);
+      for (let k = 0; k < 6; k++) {
+        const a = (k / 6) * Math.PI * 2;
+        const tuft = new THREE.Mesh(tuftGeo, p.knitCream);
+        tuft.position.set(Math.cos(a) * 0.048, Math.sin(a * 2) * 0.022, Math.sin(a) * 0.048);
+        pomGroup.add(tuft);
       }
-    };
+      proto.add(pomGroup);
+    } else if (slot === 'scarf') {
+      const neckWrap = new THREE.Mesh(new THREE.TorusGeometry(0.296, 0.072, 14, 28), p.scarfPrimary);
+      neckWrap.rotation.x = Math.PI / 2 + 0.14;
+      neckWrap.position.set(0, 0.252, 0.022);
+      neckWrap.castShadow = true;
+      proto.add(neckWrap);
 
-    buildSingleAngelWing(wingLeftPivot, -1);
-    buildSingleAngelWing(wingRightPivot, 1);
+      const scarfTwistEdge = new THREE.Mesh(new THREE.TorusGeometry(0.308, 0.02, 10, 28), p.scarfStripe);
+      scarfTwistEdge.rotation.x = Math.PI / 2 + 0.14;
+      scarfTwistEdge.position.set(0, 0.288, 0.026);
+      proto.add(scarfTwistEdge);
 
-    angelWings.visible = false;
-    bodyPivot.add(angelWings);
+      const frontKnot = new THREE.Mesh(new THREE.SphereGeometry(0.08, 14, 12), p.scarfStripe);
+      frontKnot.scale.set(1.12, 0.92, 0.88);
+      frontKnot.position.set(0.16, 0.215, 0.265);
+      proto.add(frontKnot);
 
-    // 8. Cozy Red-Velvet Santa Hat with Bumpy Fluffy Snow-Fur Cuff & Bouncy Drooping Pom-Pom
-    const santaHat = new THREE.Group();
-    santaHat.position.set(0, 0.218, -0.02);
-    santaHat.rotation.x = -0.13;
+      const scarfTailPivot = new THREE.Group();
+      scarfTailPivot.name = '__scarfTailPivot';
+      scarfTailPivot.position.set(0.15, 0.22, -0.28);
+      proto.add(scarfTailPivot);
 
-    const redVelvetMat = makePbrMaterial('redVelvetPlush', {
-      color: 0xd91e36,
-      repeatX: 3,
-      repeatY: 3,
-      roughness: 0.78,
-      metalness: 0.02,
-      sheen: 1.0,
-      sheenRoughness: 0.28,
-      sheenColor: new THREE.Color(0xffb8c6),
-    });
-    const snowFurTrimMat = makePbrMaterial('snowDriftFrost', {
-      color: 0xfffcf5,
-      repeatX: 4,
-      repeatY: 2,
-      roughness: 0.88,
-      metalness: 0.0,
-      sheen: 1.0,
-      sheenRoughness: 0.36,
-      sheenColor: new THREE.Color(0xffffff),
-    });
+      const tailStrip = makeCapsule(0.068, 0.22, p.scarfPrimary);
+      tailStrip.scale.set(1, 1, 0.42);
+      tailStrip.position.set(0, -0.15, -0.11);
+      tailStrip.rotation.z = 0.16;
+      scarfTailPivot.add(tailStrip);
 
-    // Bumpy fluffy white snow-fur brow cuff
-    const santaCuff = new THREE.Mesh(
-      new THREE.TorusGeometry(0.298, 0.062, 14, 28),
-      snowFurTrimMat
-    );
-    santaCuff.rotation.x = Math.PI / 2;
-    santaCuff.scale.set(1.04, 1.0, 1.0);
-    santaCuff.position.y = 0.012;
-    santaCuff.castShadow = true;
-    santaHat.add(santaCuff);
+      const tailBand = new THREE.Mesh(new THREE.BoxGeometry(0.144, 0.056, 0.06), p.scarfStripe);
+      tailBand.position.set(0.015, -0.24, -0.11);
+      tailBand.rotation.z = 0.16;
+      scarfTailPivot.add(tailBand);
 
-    for (let f = 0; f < 14; f++) {
-      const a = (f / 14) * Math.PI * 2;
-      const puff = new THREE.Mesh(
-        new THREE.SphereGeometry(0.056 + (f % 2) * 0.008, 10, 8),
-        snowFurTrimMat
+      const fringeGeo = new THREE.CapsuleGeometry(0.013, 0.052, 10, 16);
+      for (const fx of [-0.048, -0.016, 0.016, 0.048]) {
+        const fringe = new THREE.Mesh(fringeGeo, p.scarfStripe);
+        fringe.position.set(fx + 0.025, -0.33, -0.11);
+        fringe.rotation.z = 0.16;
+        scarfTailPivot.add(fringe);
+      }
+    } else if (slot === 'cape') {
+      const clasp = new THREE.Mesh(
+        new THREE.TorusGeometry(0.285, 0.032, 10, 24, Math.PI * 1.4),
+        p.royalGoldMat
       );
-      puff.position.set(
-        Math.cos(a) * 0.306,
-        0.014 + (f % 3 - 1) * 0.008,
-        Math.sin(a) * 0.296
+      clasp.rotation.x = Math.PI / 2 + 0.15;
+      clasp.rotation.z = Math.PI * 0.8;
+      clasp.position.set(0, 0.25, 0.02);
+      proto.add(clasp);
+
+      const centerBrooch = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.058, 0.024, 16), p.royalGoldMat);
+      centerBrooch.rotation.x = Math.PI / 2;
+      centerBrooch.position.set(0, 0.228, 0.278);
+      proto.add(centerBrooch);
+
+      const broochRuby = new THREE.Mesh(new THREE.SphereGeometry(0.032, 12, 10), p.rubyGemMat);
+      broochRuby.scale.set(0.95, 1.15, 0.55);
+      broochRuby.position.set(0, 0.228, 0.292);
+      proto.add(broochRuby);
+
+      const medGeo = new THREE.CylinderGeometry(0.048, 0.052, 0.024, 16);
+      for (const side of [-1, 1]) {
+        const medallion = new THREE.Mesh(medGeo, p.royalGoldMat);
+        medallion.rotation.x = Math.PI / 2;
+        medallion.position.set(side * 0.18, 0.23, 0.23);
+        proto.add(medallion);
+      }
+
+      const capePivot = new THREE.Group();
+      capePivot.name = '__capePivot';
+      capePivot.position.set(0, 0.24, -0.22);
+      proto.add(capePivot);
+
+      const cloakGeo = new THREE.CylinderGeometry(
+        0.28,
+        0.5,
+        0.64,
+        26,
+        8,
+        true,
+        Math.PI * 0.68,
+        Math.PI * 0.64
       );
-      puff.castShadow = true;
-      santaHat.add(puff);
-    }
+      const cPos = cloakGeo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < cPos.count; i++) {
+        const x = cPos.getX(i);
+        const y = cPos.getY(i);
+        const z = cPos.getZ(i);
+        const lowerWeight = THREE.MathUtils.clamp((0.32 - y) / 0.64, 0, 1);
+        const angle = Math.atan2(x, z);
+        const pleat = Math.sin(angle * 11) * 0.024 * lowerWeight;
+        cPos.setXYZ(i, x * (1 + pleat), y, z + pleat);
+      }
+      cloakGeo.computeVertexNormals();
 
-    // Inner velvet crown base cap + brushed-gold piping seam + sculpted curved drooping velvet cone
-    const santaGoldPiping = new THREE.Mesh(
-      new THREE.TorusGeometry(0.296, 0.011, 8, 28),
-      royalGoldMat
-    );
-    santaGoldPiping.rotation.x = Math.PI / 2;
-    santaGoldPiping.scale.set(1.03, 1.0, 1.0);
-    santaGoldPiping.position.y = 0.046;
-    santaHat.add(santaGoldPiping);
+      const cloak = new THREE.Mesh(cloakGeo, p.capeMat);
+      cloak.position.set(0, -0.32, 0.2);
+      cloak.castShadow = true;
+      cloak.receiveShadow = true;
+      capePivot.add(cloak);
 
-    const santaBaseDome = new THREE.Mesh(
-      new THREE.SphereGeometry(0.292, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.48),
-      redVelvetMat
-    );
-    santaBaseDome.scale.set(1.03, 0.72, 0.99);
-    santaBaseDome.position.y = 0.018;
-    santaBaseDome.castShadow = true;
-    santaHat.add(santaBaseDome);
-
-    const coneCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0, 0.03, 0),
-      new THREE.Vector3(0.03, 0.165, -0.01),
-      new THREE.Vector3(0.135, 0.285, -0.03),
-      new THREE.Vector3(0.275, 0.295, -0.055),
-      new THREE.Vector3(0.378, 0.185, -0.075),
-    ]);
-    const coneSegs = 24;
-    const coneRadSegs = 16;
-    const santaConeGeo = new THREE.TubeGeometry(coneCurve, coneSegs, 0.29, coneRadSegs, false);
-    const scPos = santaConeGeo.attributes.position as THREE.BufferAttribute;
-    const centerPt = new THREE.Vector3();
-    for (let i = 0; i < scPos.count; i++) {
-      const ringIdx = Math.min(coneSegs, Math.floor(i / (coneRadSegs + 1)));
-      const u = ringIdx / coneSegs;
-      coneCurve.getPointAt(u, centerPt);
-      const taper = THREE.MathUtils.lerp(1.0, 0.13, Math.pow(u, 0.86));
-      const dx = (scPos.getX(i) - centerPt.x) * taper;
-      const dy = (scPos.getY(i) - centerPt.y) * taper;
-      const dz = (scPos.getZ(i) - centerPt.z) * taper;
-      // Add subtle natural cloth crease fold near the bend
-      const fold = Math.sin(u * Math.PI * 3) * 0.012 * (1 - u * 0.5);
-      scPos.setXYZ(i, centerPt.x + dx, centerPt.y + dy + fold, centerPt.z + dz);
-    }
-    santaConeGeo.computeVertexNormals();
-    const santaConeMesh = new THREE.Mesh(santaConeGeo, redVelvetMat);
-    santaConeMesh.castShadow = true;
-    santaConeMesh.receiveShadow = true;
-    santaHat.add(santaConeMesh);
-
-    const santaPomPivot = new THREE.Group();
-    santaPomPivot.position.set(0.378, 0.185, -0.075);
-    santaHat.add(santaPomPivot);
-
-    const pomCore = new THREE.Mesh(new THREE.SphereGeometry(0.086, 14, 12), snowFurTrimMat);
-    pomCore.position.set(0.026, -0.032, 0);
-    pomCore.castShadow = true;
-    santaPomPivot.add(pomCore);
-    for (let p = 0; p < 9; p++) {
-      const a = (p / 9) * Math.PI * 2;
-      const tuft = new THREE.Mesh(new THREE.SphereGeometry(0.05, 10, 8), snowFurTrimMat);
-      tuft.position.set(
-        0.026 + Math.cos(a) * 0.048,
-        -0.032 + Math.sin(a * 2) * 0.028,
-        Math.sin(a) * 0.048
+      const capeHem = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.49, 0.512, 0.052, 26, 1, true, Math.PI * 0.68, Math.PI * 0.64),
+        p.royalGoldMat
       );
-      santaPomPivot.add(tuft);
-    }
-
-    santaHat.visible = false;
-    headPivot.add(santaHat);
-
-    // 9. Cozy Reindeer Antlers Headband with Forked Espresso-Wood Antlers, Holly Berries & Jingle Bells
-    const reindeerAntlers = new THREE.Group();
-    reindeerAntlers.position.set(0, 0.242, 0.0);
-    reindeerAntlers.rotation.x = -0.06;
-
-    const antlerWoodMat = makePbrMaterial('agedOakPlanks', {
-      color: 0x7a4d2e,
-      repeatX: 1,
-      repeatY: 3,
-      roughness: 0.62,
-      metalness: 0.05,
-      clearcoat: 0.18,
-      clearcoatRoughness: 0.38,
-      sheen: 0.85,
-      sheenRoughness: 0.36,
-      sheenColor: new THREE.Color(0xe6c29a),
-    });
-    const antlerTipMat = plushMat('#efd8bc', 0.8);
-    const hollyLeafMat = makePbrMaterial('pineNeedles', {
-      color: 0x1b7a43,
-      repeatX: 2,
-      repeatY: 2,
-      roughness: 0.52,
-      clearcoat: 0.36,
-    });
-    const bellSlitMat = acrylicMat('#1b1410', 0.12);
-
-    // Crimson velvet & brushed-gold headband arch over the head dome
-    const headband = new THREE.Mesh(
-      new THREE.TorusGeometry(0.276, 0.028, 10, 26, Math.PI * 1.12),
-      redVelvetMat
-    );
-    headband.rotation.z = -Math.PI * 0.06;
-    headband.position.set(0, -0.14, 0.01);
-    headband.castShadow = true;
-    reindeerAntlers.add(headband);
-
-    const headbandGoldTrim = new THREE.Mesh(
-      new THREE.TorusGeometry(0.292, 0.009, 8, 26, Math.PI * 1.06),
-      royalGoldMat
-    );
-    headbandGoldTrim.rotation.z = -Math.PI * 0.03;
-    headbandGoldTrim.position.set(0, -0.14, 0.014);
-    reindeerAntlers.add(headbandGoldTrim);
-
-    // Center festive holly leaves & glossy ruby berries
-    const hollyCluster = new THREE.Group();
-    hollyCluster.position.set(0, 0.132, 0.155);
-    hollyCluster.rotation.x = 0.35;
-    for (const [lx, rotZ, scaleL] of [
-      [-0.048, 0.58, 1.0],
-      [0.048, -0.58, 1.0],
-      [0, 0, 0.88],
-    ] as const) {
-      const leaf = new THREE.Mesh(new THREE.OctahedronGeometry(0.046 * scaleL, 1), hollyLeafMat);
-      leaf.scale.set(0.68, 1.38, 0.28);
-      leaf.position.set(lx, lx === 0 ? 0.025 : 0.006, lx === 0 ? -0.006 : 0);
-      leaf.rotation.z = rotZ;
-      hollyCluster.add(leaf);
-    }
-    for (const [bx, by, bz] of [
-      [0, 0.004, 0.018],
-      [-0.02, -0.01, 0.014],
-      [0.02, -0.01, 0.014],
-    ] as const) {
-      const berry = new THREE.Mesh(new THREE.SphereGeometry(0.018, 10, 8), rubyGemMat);
-      berry.position.set(bx, by, bz);
-      hollyCluster.add(berry);
-    }
-    for (const side of [-1, 1] as const) {
-      const bowLoop = new THREE.Mesh(
-        new THREE.TorusGeometry(0.028, 0.01, 8, 14),
-        redVelvetMat
+      capeHem.position.set(0, -0.62, 0.2);
+      capePivot.add(capeHem);
+    } else if (slot === 'crown') {
+      const ermineCuff = new THREE.Mesh(
+        new THREE.TorusGeometry(0.156, 0.026, 12, 26),
+        p.ermineTrimMat
       );
-      bowLoop.scale.set(1.25, 0.82, 0.65);
-      bowLoop.position.set(side * 0.032, -0.018, -0.008);
-      bowLoop.rotation.z = side * -0.28;
-      hollyCluster.add(bowLoop);
-    }
-    const bowKnot = new THREE.Mesh(new THREE.SphereGeometry(0.014, 8, 8), royalGoldMat);
-    bowKnot.position.set(0, -0.016, -0.002);
-    hollyCluster.add(bowKnot);
-    reindeerAntlers.add(hollyCluster);
+      ermineCuff.rotation.x = Math.PI / 2;
+      ermineCuff.position.y = -0.022;
+      ermineCuff.castShadow = true;
+      proto.add(ermineCuff);
 
-    const makeTaperedBranch = (
-      pts: THREE.Vector3[],
-      rBase: number,
-      rTip: number
-    ): THREE.Group => {
-      const grp = new THREE.Group();
-      const curve = new THREE.CatmullRomCurve3(pts);
-      const segs = 14;
-      const radSegs = 10;
-      const geo = new THREE.TubeGeometry(curve, segs, rBase, radSegs, false);
-      const gPos = geo.attributes.position as THREE.BufferAttribute;
-      const cpt = new THREE.Vector3();
-      for (let i = 0; i < gPos.count; i++) {
-        const ringIdx = Math.min(segs, Math.floor(i / (radSegs + 1)));
-        const u = ringIdx / segs;
-        curve.getPointAt(u, cpt);
-        const s = THREE.MathUtils.lerp(1, rTip / rBase, u);
-        gPos.setXYZ(
-          i,
-          cpt.x + (gPos.getX(i) - cpt.x) * s,
-          cpt.y + (gPos.getY(i) - cpt.y) * s,
-          cpt.z + (gPos.getZ(i) - cpt.z) * s
+      const crownBand = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.175, 0.152, 0.096, 28, 1, true),
+        p.royalGoldMat
+      );
+      crownBand.position.y = 0.028;
+      crownBand.castShadow = true;
+      proto.add(crownBand);
+
+      const lowerRim = new THREE.Mesh(new THREE.TorusGeometry(0.154, 0.011, 8, 26), p.royalGoldMat);
+      lowerRim.rotation.x = Math.PI / 2;
+      lowerRim.position.y = -0.014;
+      proto.add(lowerRim);
+
+      const upperRim = new THREE.Mesh(new THREE.TorusGeometry(0.173, 0.013, 8, 26), p.royalGoldMat);
+      upperRim.rotation.x = Math.PI / 2;
+      upperRim.position.y = 0.074;
+      proto.add(upperRim);
+
+      const velvetCushion = new THREE.Mesh(
+        new THREE.SphereGeometry(0.148, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.56),
+        p.royalVelvetMat
+      );
+      velvetCushion.scale.set(1, 0.88, 1);
+      velvetCushion.position.y = 0.02;
+      velvetCushion.castShadow = true;
+      proto.add(velvetCushion);
+
+      const topOrb = new THREE.Mesh(new THREE.SphereGeometry(0.024, 12, 10), p.royalGoldMat);
+      topOrb.position.y = 0.164;
+      proto.add(topOrb);
+
+      const pointGeo = new THREE.ConeGeometry(0.048, 0.128, 12);
+      const pearlGeo = new THREE.SphereGeometry(0.022, 12, 10);
+      const gemMats = [p.rubyGemMat, p.sapphireGemMat, p.emeraldGemMat, p.emeraldGemMat, p.sapphireGemMat];
+      for (let i = 0; i < 5; i++) {
+        const angle = (i / 5) * Math.PI * 2;
+        const sinA = Math.sin(angle);
+        const cosA = Math.cos(angle);
+
+        const point = new THREE.Mesh(pointGeo, p.royalGoldMat);
+        point.position.set(sinA * 0.174, 0.129, cosA * 0.174);
+        point.rotation.x = cosA * 0.16;
+        point.rotation.z = -sinA * 0.16;
+        point.castShadow = true;
+        proto.add(point);
+
+        const pearl = new THREE.Mesh(pearlGeo, p.pearlTipMat);
+        pearl.position.set(sinA * 0.193, 0.194, cosA * 0.193);
+        proto.add(pearl);
+
+        const gemR = i === 0 ? 0.033 : 0.025;
+        const bezel = new THREE.Mesh(new THREE.TorusGeometry(gemR * 0.92, 0.007, 8, 16), p.royalGoldMat);
+        bezel.scale.set(0.95, 1.2, 1);
+        bezel.position.set(sinA * 0.17, 0.032, cosA * 0.17);
+        bezel.rotation.y = angle;
+        proto.add(bezel);
+
+        const cabochon = new THREE.Mesh(new THREE.SphereGeometry(gemR, 14, 12), gemMats[i]);
+        cabochon.scale.set(0.92, 1.18, 0.58);
+        cabochon.position.set(sinA * 0.175, 0.032, cosA * 0.175);
+        cabochon.rotation.y = angle;
+        proto.add(cabochon);
+      }
+    } else if (slot === 'angel_wings') {
+      const featherGeoCache = new Map<string, { vaneGeo: THREE.BufferGeometry; quillGeo: THREE.BufferGeometry }>();
+      const createFeatherVane = (length: number, width: number, mat: THREE.Material): THREE.Group => {
+        const fKey = `${length.toFixed(3)}_${width.toFixed(3)}`;
+        let pair = featherGeoCache.get(fKey);
+        if (!pair) {
+          const vaneGeo = new THREE.SphereGeometry(0.5, 12, 10);
+          const vPos = vaneGeo.attributes.position as THREE.BufferAttribute;
+          for (let k = 0; k < vPos.count; k++) {
+            const vx = vPos.getX(k);
+            const vy = vPos.getY(k);
+            const vz = vPos.getZ(k);
+            const u = vy + 0.5;
+            const asym = vx > 0 ? 1.12 : 0.86;
+            const taper = Math.sin(Math.pow(u, 0.72) * Math.PI) * 0.92 + 0.16 * (1 - u);
+            const camber = Math.sin(u * Math.PI) * 0.012;
+            vPos.setXYZ(k, vx * width * asym * taper, vy * length, vz * 0.022 + camber);
+          }
+          vaneGeo.computeVertexNormals();
+          const quillGeo = new THREE.CylinderGeometry(0.004, 0.009, length * 0.92, 6);
+          pair = { vaneGeo, quillGeo };
+          featherGeoCache.set(fKey, pair);
+        }
+        const fGroup = new THREE.Group();
+        const vaneMesh = new THREE.Mesh(pair.vaneGeo, mat);
+        vaneMesh.castShadow = true;
+        vaneMesh.receiveShadow = true;
+        fGroup.add(vaneMesh);
+        const quill = new THREE.Mesh(pair.quillGeo, p.wingCovertMat);
+        quill.position.z = 0.007;
+        fGroup.add(quill);
+        return fGroup;
+      };
+
+      const wingLeftPivot = new THREE.Group();
+      wingLeftPivot.name = '__wingLeftPivot';
+      wingLeftPivot.position.set(-0.088, 0, 0);
+      wingLeftPivot.rotation.set(0.06, -0.34, -0.12);
+      proto.add(wingLeftPivot);
+
+      const wingRightPivot = new THREE.Group();
+      wingRightPivot.name = '__wingRightPivot';
+      wingRightPivot.position.set(0.088, 0, 0);
+      wingRightPivot.rotation.set(0.06, 0.34, 0.12);
+      proto.add(wingRightPivot);
+
+      const cuffGeo = new THREE.TorusGeometry(0.048, 0.012, 8, 16);
+      const downGeo = new THREE.SphereGeometry(0.072, 12, 10);
+      const buildSingleAngelWing = (pivot: THREE.Group, side: -1 | 1): void => {
+        const pinionCuff = new THREE.Mesh(cuffGeo, p.royalGoldMat);
+        pinionCuff.rotation.y = side * 0.6;
+        pivot.add(pinionCuff);
+
+        const shoulderDown = new THREE.Mesh(downGeo, p.wingCovertMat);
+        shoulderDown.scale.set(1.1, 0.95, 0.78);
+        shoulderDown.castShadow = true;
+        pivot.add(shoulderDown);
+
+        const archCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(0, 0.01, 0),
+          new THREE.Vector3(side * 0.16, 0.145, -0.02),
+          new THREE.Vector3(side * 0.34, 0.185, -0.045),
+        ]);
+        const archMesh = new THREE.Mesh(
+          new THREE.TubeGeometry(archCurve, 14, 0.038, 10, false),
+          p.wingCovertMat
         );
+        archMesh.castShadow = true;
+        pivot.add(archMesh);
+
+        for (const [px, py, pz, len, tilt] of [
+          [0.37, 0.16, -0.05, 0.31, -1.18],
+          [0.39, 0.085, -0.055, 0.32, -1.36],
+          [0.37, 0.005, -0.055, 0.3, -1.56],
+          [0.32, -0.075, -0.05, 0.26, -1.78],
+          [0.25, -0.145, -0.045, 0.22, -2.02],
+        ] as const) {
+          const feather = createFeatherVane(len, 0.095, p.wingFeatherMat);
+          feather.position.set(side * px, py, pz);
+          feather.rotation.z = side * tilt;
+          feather.rotation.y = side * -0.14;
+          pivot.add(feather);
+        }
+        for (const [sx, sy, sz, len, tilt] of [
+          [0.25, 0.12, -0.024, 0.22, -1.2],
+          [0.26, 0.055, -0.026, 0.23, -1.4],
+          [0.24, -0.01, -0.025, 0.21, -1.6],
+          [0.2, -0.07, -0.022, 0.185, -1.8],
+          [0.15, -0.12, -0.018, 0.16, -1.98],
+        ] as const) {
+          const feather = createFeatherVane(len, 0.088, p.wingFeatherMat);
+          feather.position.set(side * sx, sy, sz);
+          feather.rotation.z = side * tilt;
+          feather.rotation.y = side * -0.08;
+          pivot.add(feather);
+        }
+        for (const [cx, cy, tilt] of [
+          [0.12, 0.09, -1.12],
+          [0.135, 0.035, -1.36],
+          [0.125, -0.02, -1.6],
+          [0.1, -0.07, -1.84],
+        ] as const) {
+          const covert = createFeatherVane(0.145, 0.078, p.wingCovertMat);
+          covert.position.set(side * cx, cy, 0.008);
+          covert.rotation.z = side * tilt;
+          pivot.add(covert);
+        }
+      };
+      buildSingleAngelWing(wingLeftPivot, -1);
+      buildSingleAngelWing(wingRightPivot, 1);
+    } else if (slot === 'santa_hat') {
+      const santaCuff = new THREE.Mesh(
+        new THREE.TorusGeometry(0.298, 0.062, 14, 28),
+        p.snowFurTrimMat
+      );
+      santaCuff.rotation.x = Math.PI / 2;
+      santaCuff.scale.set(1.04, 1.0, 1.0);
+      santaCuff.position.y = 0.012;
+      santaCuff.castShadow = true;
+      proto.add(santaCuff);
+
+      const puffGeos = [
+        new THREE.SphereGeometry(0.056, 10, 8),
+        new THREE.SphereGeometry(0.064, 10, 8),
+      ];
+      for (let f = 0; f < 14; f++) {
+        const a = (f / 14) * Math.PI * 2;
+        const puff = new THREE.Mesh(puffGeos[f % 2], p.snowFurTrimMat);
+        puff.position.set(
+          Math.cos(a) * 0.306,
+          0.014 + ((f % 3) - 1) * 0.008,
+          Math.sin(a) * 0.296
+        );
+        proto.add(puff);
       }
-      geo.computeVertexNormals();
-      const mesh = new THREE.Mesh(geo, antlerWoodMat);
-      mesh.castShadow = true;
-      grp.add(mesh);
 
-      const endPt = pts[pts.length - 1];
-      const tipCap = new THREE.Mesh(new THREE.SphereGeometry(rTip * 1.12, 10, 8), antlerTipMat);
-      tipCap.position.copy(endPt);
-      tipCap.castShadow = true;
-      grp.add(tipCap);
-      return grp;
-    };
-
-    const antlerBellPivots: THREE.Group[] = [];
-    for (const side of [-1, 1] as const) {
-      // Fluffy snow-white fleece base rosette where each antler meets the headband
-      const basePuff = new THREE.Mesh(new THREE.SphereGeometry(0.052, 10, 8), snowFurTrimMat);
-      basePuff.scale.set(1.1, 0.78, 1.1);
-      basePuff.position.set(side * 0.175, 0.085, 0.01);
-      reindeerAntlers.add(basePuff);
-
-      // Sweeping curved main antler beam
-      reindeerAntlers.add(
-        makeTaperedBranch(
-          [
-            new THREE.Vector3(side * 0.175, 0.085, 0.01),
-            new THREE.Vector3(side * 0.265, 0.195, 0.0),
-            new THREE.Vector3(side * 0.345, 0.305, -0.02),
-            new THREE.Vector3(side * 0.375, 0.415, 0.01),
-          ],
-          0.036,
-          0.022
-        )
+      const santaGoldPiping = new THREE.Mesh(
+        new THREE.TorusGeometry(0.296, 0.011, 8, 28),
+        p.royalGoldMat
       );
+      santaGoldPiping.rotation.x = Math.PI / 2;
+      santaGoldPiping.scale.set(1.03, 1.0, 1.0);
+      santaGoldPiping.position.y = 0.046;
+      proto.add(santaGoldPiping);
 
-      // Forward brow tine
-      reindeerAntlers.add(
-        makeTaperedBranch(
-          [
-            new THREE.Vector3(side * 0.235, 0.165, 0.005),
-            new THREE.Vector3(side * 0.255, 0.235, 0.065),
-            new THREE.Vector3(side * 0.245, 0.295, 0.105),
-          ],
-          0.025,
-          0.018
-        )
+      const santaBaseDome = new THREE.Mesh(
+        new THREE.SphereGeometry(0.292, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.48),
+        p.redVelvetMat
       );
+      santaBaseDome.scale.set(1.03, 0.72, 0.99);
+      santaBaseDome.position.y = 0.018;
+      santaBaseDome.castShadow = true;
+      proto.add(santaBaseDome);
 
-      // Inner royal crown tine
-      reindeerAntlers.add(
-        makeTaperedBranch(
-          [
-            new THREE.Vector3(side * 0.315, 0.265, -0.012),
-            new THREE.Vector3(side * 0.285, 0.355, -0.01),
-            new THREE.Vector3(side * 0.255, 0.425, 0.01),
-          ],
-          0.024,
-          0.017
-        )
+      const coneCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 0.03, 0),
+        new THREE.Vector3(0.03, 0.165, -0.01),
+        new THREE.Vector3(0.135, 0.285, -0.03),
+        new THREE.Vector3(0.275, 0.295, -0.055),
+        new THREE.Vector3(0.378, 0.185, -0.075),
+      ]);
+      const coneSegs = 24;
+      const coneRadSegs = 16;
+      const santaConeGeo = new THREE.TubeGeometry(coneCurve, coneSegs, 0.29, coneRadSegs, false);
+      const scPos = santaConeGeo.attributes.position as THREE.BufferAttribute;
+      const centerPt = new THREE.Vector3();
+      for (let i = 0; i < scPos.count; i++) {
+        const ringIdx = Math.min(coneSegs, Math.floor(i / (coneRadSegs + 1)));
+        const u = ringIdx / coneSegs;
+        coneCurve.getPointAt(u, centerPt);
+        const taper = THREE.MathUtils.lerp(1.0, 0.13, Math.pow(u, 0.86));
+        const dx = (scPos.getX(i) - centerPt.x) * taper;
+        const dy = (scPos.getY(i) - centerPt.y) * taper;
+        const dz = (scPos.getZ(i) - centerPt.z) * taper;
+        const fold = Math.sin(u * Math.PI * 3) * 0.012 * (1 - u * 0.5);
+        scPos.setXYZ(i, centerPt.x + dx, centerPt.y + dy + fold, centerPt.z + dz);
+      }
+      santaConeGeo.computeVertexNormals();
+      const santaConeMesh = new THREE.Mesh(santaConeGeo, p.redVelvetMat);
+      santaConeMesh.castShadow = true;
+      santaConeMesh.receiveShadow = true;
+      proto.add(santaConeMesh);
+
+      const santaPomPivot = new THREE.Group();
+      santaPomPivot.name = '__santaPomPivot';
+      santaPomPivot.position.set(0.378, 0.185, -0.075);
+      proto.add(santaPomPivot);
+
+      const pomCore = new THREE.Mesh(new THREE.SphereGeometry(0.086, 14, 12), p.snowFurTrimMat);
+      pomCore.position.set(0.026, -0.032, 0);
+      pomCore.castShadow = true;
+      santaPomPivot.add(pomCore);
+      const pomTuftGeo = new THREE.SphereGeometry(0.05, 10, 8);
+      for (let k = 0; k < 9; k++) {
+        const a = (k / 9) * Math.PI * 2;
+        const tuft = new THREE.Mesh(pomTuftGeo, p.snowFurTrimMat);
+        tuft.position.set(
+          0.026 + Math.cos(a) * 0.048,
+          -0.032 + Math.sin(a * 2) * 0.028,
+          Math.sin(a) * 0.048
+        );
+        santaPomPivot.add(tuft);
+      }
+    } else if (slot === 'reindeer_antlers') {
+      const headband = new THREE.Mesh(
+        new THREE.TorusGeometry(0.276, 0.028, 10, 26, Math.PI * 1.12),
+        p.redVelvetMat
       );
+      headband.rotation.z = -Math.PI * 0.06;
+      headband.position.set(0, -0.14, 0.01);
+      headband.castShadow = true;
+      proto.add(headband);
 
-      // Outer side tine
-      reindeerAntlers.add(
-        makeTaperedBranch(
-          [
-            new THREE.Vector3(side * 0.34, 0.29, -0.018),
-            new THREE.Vector3(side * 0.415, 0.33, -0.01),
-            new THREE.Vector3(side * 0.455, 0.38, 0.015),
-          ],
-          0.022,
-          0.016
-        )
+      const headbandGoldTrim = new THREE.Mesh(
+        new THREE.TorusGeometry(0.292, 0.009, 8, 26, Math.PI * 1.06),
+        p.royalGoldMat
       );
+      headbandGoldTrim.rotation.z = -Math.PI * 0.03;
+      headbandGoldTrim.position.set(0, -0.14, 0.014);
+      proto.add(headbandGoldTrim);
 
-      // Pivoted Golden Jingle Bell hanging under the main antler arch
-      const bellPivot = new THREE.Group();
-      bellPivot.position.set(side * 0.255, 0.18, 0.008);
-      reindeerAntlers.add(bellPivot);
+      const hollyCluster = new THREE.Group();
+      hollyCluster.position.set(0, 0.132, 0.155);
+      hollyCluster.rotation.x = 0.35;
+      for (const [lx, rotZ, scaleL] of [
+        [-0.048, 0.58, 1.0],
+        [0.048, -0.58, 1.0],
+        [0, 0, 0.88],
+      ] as const) {
+        const leaf = new THREE.Mesh(new THREE.OctahedronGeometry(0.046 * scaleL, 1), p.hollyLeafMat);
+        leaf.scale.set(0.68, 1.38, 0.28);
+        leaf.position.set(lx, lx === 0 ? 0.025 : 0.006, lx === 0 ? -0.006 : 0);
+        leaf.rotation.z = rotZ;
+        hollyCluster.add(leaf);
+      }
+      const berryGeo = new THREE.SphereGeometry(0.018, 10, 8);
+      for (const [bx, by, bz] of [
+        [0, 0.004, 0.018],
+        [-0.02, -0.01, 0.014],
+        [0.02, -0.01, 0.014],
+      ] as const) {
+        const berry = new THREE.Mesh(berryGeo, p.rubyGemMat);
+        berry.position.set(bx, by, bz);
+        hollyCluster.add(berry);
+      }
+      const bowLoopGeo = new THREE.TorusGeometry(0.028, 0.01, 8, 14);
+      for (const side of [-1, 1] as const) {
+        const bowLoop = new THREE.Mesh(bowLoopGeo, p.redVelvetMat);
+        bowLoop.scale.set(1.25, 0.82, 0.65);
+        bowLoop.position.set(side * 0.032, -0.018, -0.008);
+        bowLoop.rotation.z = side * -0.28;
+        hollyCluster.add(bowLoop);
+      }
+      const bowKnot = new THREE.Mesh(new THREE.SphereGeometry(0.014, 8, 8), p.royalGoldMat);
+      bowKnot.position.set(0, -0.016, -0.002);
+      hollyCluster.add(bowKnot);
+      proto.add(hollyCluster);
 
-      const ribbonLoop = new THREE.Mesh(
-        new THREE.TorusGeometry(0.022, 0.007, 8, 14),
-        redVelvetMat
-      );
-      ribbonLoop.position.y = -0.012;
-      bellPivot.add(ribbonLoop);
+      const makeTaperedBranch = (pts: THREE.Vector3[], rBase: number, rTip: number): THREE.Group => {
+        const grp = new THREE.Group();
+        const curve = new THREE.CatmullRomCurve3(pts);
+        const segs = 14;
+        const radSegs = 10;
+        const geo = new THREE.TubeGeometry(curve, segs, rBase, radSegs, false);
+        const gPos = geo.attributes.position as THREE.BufferAttribute;
+        const cpt = new THREE.Vector3();
+        for (let i = 0; i < gPos.count; i++) {
+          const ringIdx = Math.min(segs, Math.floor(i / (radSegs + 1)));
+          const u = ringIdx / segs;
+          curve.getPointAt(u, cpt);
+          const s = THREE.MathUtils.lerp(1, rTip / rBase, u);
+          gPos.setXYZ(
+            i,
+            cpt.x + (gPos.getX(i) - cpt.x) * s,
+            cpt.y + (gPos.getY(i) - cpt.y) * s,
+            cpt.z + (gPos.getZ(i) - cpt.z) * s
+          );
+        }
+        geo.computeVertexNormals();
+        const mesh = new THREE.Mesh(geo, p.antlerWoodMat);
+        mesh.castShadow = true;
+        grp.add(mesh);
+        const endPt = pts[pts.length - 1];
+        const tipCap = new THREE.Mesh(new THREE.SphereGeometry(rTip * 1.12, 10, 8), p.antlerTipMat);
+        tipCap.position.copy(endPt);
+        grp.add(tipCap);
+        return grp;
+      };
 
-      const bellSphere = new THREE.Mesh(
-        new THREE.SphereGeometry(0.044, 14, 12),
-        royalGoldMat
-      );
-      bellSphere.position.y = -0.056;
-      bellSphere.castShadow = true;
-      bellPivot.add(bellSphere);
+      const puffBaseGeo = new THREE.SphereGeometry(0.052, 10, 8);
+      const ribbonGeo = new THREE.TorusGeometry(0.022, 0.007, 8, 14);
+      const bellSphereGeo = new THREE.SphereGeometry(0.044, 14, 12);
+      const bellRimGeo = new THREE.TorusGeometry(0.043, 0.006, 8, 16);
+      const slitGeo = new THREE.BoxGeometry(0.052, 0.012, 0.09);
+      const clapperGeo = new THREE.SphereGeometry(0.014, 8, 8);
+      let bellIdx = 0;
+      for (const side of [-1, 1] as const) {
+        const basePuff = new THREE.Mesh(puffBaseGeo, p.snowFurTrimMat);
+        basePuff.scale.set(1.1, 0.78, 1.1);
+        basePuff.position.set(side * 0.175, 0.085, 0.01);
+        proto.add(basePuff);
 
-      const bellRim = new THREE.Mesh(
-        new THREE.TorusGeometry(0.043, 0.006, 8, 16),
-        royalGoldMat
-      );
-      bellRim.rotation.x = Math.PI / 2;
-      bellRim.position.y = -0.054;
-      bellPivot.add(bellRim);
+        proto.add(
+          makeTaperedBranch(
+            [
+              new THREE.Vector3(side * 0.175, 0.085, 0.01),
+              new THREE.Vector3(side * 0.265, 0.195, 0.0),
+              new THREE.Vector3(side * 0.345, 0.305, -0.02),
+              new THREE.Vector3(side * 0.375, 0.415, 0.01),
+            ],
+            0.036,
+            0.022
+          )
+        );
+        proto.add(
+          makeTaperedBranch(
+            [
+              new THREE.Vector3(side * 0.235, 0.165, 0.005),
+              new THREE.Vector3(side * 0.255, 0.235, 0.065),
+              new THREE.Vector3(side * 0.245, 0.295, 0.105),
+            ],
+            0.025,
+            0.018
+          )
+        );
+        proto.add(
+          makeTaperedBranch(
+            [
+              new THREE.Vector3(side * 0.315, 0.265, -0.012),
+              new THREE.Vector3(side * 0.285, 0.355, -0.01),
+              new THREE.Vector3(side * 0.255, 0.425, 0.01),
+            ],
+            0.024,
+            0.017
+          )
+        );
+        proto.add(
+          makeTaperedBranch(
+            [
+              new THREE.Vector3(side * 0.34, 0.29, -0.018),
+              new THREE.Vector3(side * 0.415, 0.33, -0.01),
+              new THREE.Vector3(side * 0.455, 0.38, 0.015),
+            ],
+            0.022,
+            0.016
+          )
+        );
 
-      const slitSlot = new THREE.Mesh(
-        new THREE.BoxGeometry(0.052, 0.012, 0.09),
-        bellSlitMat
-      );
-      slitSlot.position.y = -0.088;
-      bellPivot.add(slitSlot);
+        const bellPivot = new THREE.Group();
+        bellPivot.name = `__antlerBell_${bellIdx++}`;
+        bellPivot.position.set(side * 0.255, 0.18, 0.008);
+        proto.add(bellPivot);
 
-      const clapper = new THREE.Mesh(
-        new THREE.SphereGeometry(0.014, 8, 8),
-        brassMat
-      );
-      clapper.position.y = -0.096;
-      bellPivot.add(clapper);
+        const ribbonLoop = new THREE.Mesh(ribbonGeo, p.redVelvetMat);
+        ribbonLoop.position.y = -0.012;
+        bellPivot.add(ribbonLoop);
 
-      antlerBellPivots.push(bellPivot);
+        const bellSphere = new THREE.Mesh(bellSphereGeo, p.royalGoldMat);
+        bellSphere.position.y = -0.056;
+        bellSphere.castShadow = true;
+        bellPivot.add(bellSphere);
+
+        const bellRim = new THREE.Mesh(bellRimGeo, p.royalGoldMat);
+        bellRim.rotation.x = Math.PI / 2;
+        bellRim.position.y = -0.054;
+        bellPivot.add(bellRim);
+
+        const slitSlot = new THREE.Mesh(slitGeo, p.bellSlitMat);
+        slitSlot.position.y = -0.088;
+        bellPivot.add(slitSlot);
+
+        const clapper = new THREE.Mesh(clapperGeo, p.brassMat);
+        clapper.position.y = -0.096;
+        bellPivot.add(clapper);
+      }
     }
 
-    reindeerAntlers.visible = false;
-    headPivot.add(reindeerAntlers);
-
-    return {
-      accessoryNodes: {
-        santa_hat: santaHat,
-        reindeer_antlers: reindeerAntlers,
-        goggles,
-        sunglasses,
-        beanie,
-        crown,
-        scarf,
-        cape,
-        angel_wings: angelWings,
-      },
-      scarfTailPivot,
-      capePivot,
-      wingLeftPivot,
-      wingRightPivot,
-      santaPomPivot,
-      antlerBellPivots,
-    };
+    markSubtreeSharedRigCache(proto);
+    AnimalMeshFactory.sharedAccProtos.set(cacheKey, proto);
+    return proto;
   }
 
-  private buildGuardBubble(): THREE.Group {
-    const group = new THREE.Group();
-    group.position.set(0, 0.18, 0.02);
+  private populateAccessorySlot(
+    rig: AnimalRig,
+    slot: Exclude<AccessoryId, 'none'>,
+    targetGroup: THREE.Group
+  ): void {
+    const isReptile = rig.animal === 'croc' || rig.animal === 'dino';
+    const proto = AnimalMeshFactory.getSharedAccessoryProto(slot, isReptile);
+    const cloned = proto.clone(true);
+    while (cloned.children.length > 0) {
+      targetGroup.add(cloned.children[0]);
+    }
+    if (slot === 'scarf') {
+      const p = targetGroup.getObjectByName('__scarfTailPivot');
+      if (p instanceof THREE.Group) {
+        rig.scarfTailPivot = p;
+        rig.scarfTailPivot.rotation.set(rig.curScarfX, 0, rig.curScarfZ);
+      }
+    } else if (slot === 'cape') {
+      const p = targetGroup.getObjectByName('__capePivot');
+      if (p instanceof THREE.Group) {
+        rig.capePivot = p;
+        rig.capePivot.rotation.set(rig.curCapeX, 0, rig.curCapeZ);
+      }
+    } else if (slot === 'angel_wings') {
+      const l = targetGroup.getObjectByName('__wingLeftPivot');
+      const r = targetGroup.getObjectByName('__wingRightPivot');
+      if (l instanceof THREE.Group) rig.wingLeftPivot = l;
+      if (r instanceof THREE.Group) rig.wingRightPivot = r;
+    } else if (slot === 'santa_hat') {
+      const p = targetGroup.getObjectByName('__santaPomPivot');
+      if (p instanceof THREE.Group) rig.santaPomPivot = p;
+    } else if (slot === 'reindeer_antlers') {
+      const b0 = targetGroup.getObjectByName('__antlerBell_0');
+      const b1 = targetGroup.getObjectByName('__antlerBell_1');
+      rig.antlerBellPivots.length = 0;
+      if (b0 instanceof THREE.Group) rig.antlerBellPivots.push(b0);
+      if (b1 instanceof THREE.Group) rig.antlerBellPivots.push(b1);
+    }
+    freezeStaticSubtreeMatrices(targetGroup, AnimalMeshFactory.DYNAMIC_ACC_PIVOTS);
+  }
 
-    // Sleek iridescent geodesic Hex-Faceted Energy Dome
-    const domeGeo = new THREE.IcosahedronGeometry(0.77, 2);
+  private static sharedGuardGeos: {
+    domeGeo: THREE.IcosahedronGeometry;
+    wireGeo: THREE.EdgesGeometry;
+    hexRingGeo: THREE.TorusGeometry;
+    ringGeo: THREE.TorusGeometry;
+  } | null = null;
+
+  private populateGuardBubbleGroup(group: THREE.Group): void {
+    let g = AnimalMeshFactory.sharedGuardGeos;
+    if (!g) {
+      const domeGeo = new THREE.IcosahedronGeometry(0.77, 2);
+      const wireGeo = new THREE.EdgesGeometry(domeGeo, 1);
+      const hexRingGeo = new THREE.TorusGeometry(0.79, 0.013, 6, 6);
+      const ringGeo = new THREE.TorusGeometry(0.776, 0.013, 8, 36);
+      for (const geo of [domeGeo, wireGeo, hexRingGeo, ringGeo]) {
+        geo.userData.sharedRigCache = true;
+      }
+      g = { domeGeo, wireGeo, hexRingGeo, ringGeo };
+      AnimalMeshFactory.sharedGuardGeos = g;
+    }
+
     const shellMat = new THREE.MeshPhysicalMaterial({
       color: 0x38bdf8,
       emissive: new THREE.Color(0x0284c7),
@@ -10044,19 +10545,19 @@ export class AnimalMeshFactory {
       depthWrite: false,
       side: THREE.DoubleSide,
     });
-    const shell = new THREE.Mesh(domeGeo, shellMat);
+    const shell = new THREE.Mesh(g.domeGeo, shellMat);
     shell.renderOrder = 15;
+    shell.updateMatrix();
+    shell.matrixAutoUpdate = false;
     group.add(shell);
 
-    // Crisp wireframe geodesic hex-lattice overlay
-    const wireGeo = new THREE.EdgesGeometry(domeGeo, 1);
     const wireMat = new THREE.LineBasicMaterial({
       color: 0xbae6fd,
       transparent: true,
       opacity: 0.56,
       depthWrite: false,
     });
-    const hexWire = new THREE.LineSegments(wireGeo, wireMat);
+    const hexWire = new THREE.LineSegments(g.wireGeo, wireMat);
     hexWire.scale.setScalar(1.006);
     hexWire.renderOrder = 16;
     group.add(hexWire);
@@ -10067,19 +10568,17 @@ export class AnimalMeshFactory {
       opacity: 0.74,
       depthWrite: false,
     });
-    // Equatorial crisp 6-sided Hexagon Ring + crossed gyroscopic energy hoops
-    const hexRing = new THREE.Mesh(new THREE.TorusGeometry(0.79, 0.013, 6, 6), ringMat);
+    const hexRing = new THREE.Mesh(g.hexRingGeo, ringMat);
     hexRing.rotation.x = Math.PI * 0.5;
     hexRing.renderOrder = 16;
     group.add(hexRing);
 
-    const ringGeo = new THREE.TorusGeometry(0.776, 0.013, 8, 36);
-    const ringA = new THREE.Mesh(ringGeo, ringMat);
+    const ringA = new THREE.Mesh(g.ringGeo, ringMat);
     ringA.rotation.x = Math.PI * 0.5;
     ringA.renderOrder = 16;
     group.add(ringA);
 
-    const ringB = new THREE.Mesh(ringGeo, ringMat);
+    const ringB = new THREE.Mesh(g.ringGeo, ringMat);
     ringB.rotation.x = Math.PI * 0.36;
     ringB.rotation.y = Math.PI * 0.25;
     ringB.renderOrder = 16;
@@ -10090,11 +10589,33 @@ export class AnimalMeshFactory {
     group.userData.hexRing = hexRing;
     group.userData.ringA = ringA;
     group.userData.ringB = ringB;
-    return group;
   }
 
-  private buildChargeGlow(): THREE.Group {
-    const group = new THREE.Group();
+  private static sharedChargeGeos: {
+    coreGeo: THREE.SphereGeometry;
+    coronaGeo: THREE.SphereGeometry;
+    ring1Geo: THREE.TorusGeometry;
+    ring2Geo: THREE.TorusGeometry;
+    ring3Geo: THREE.TorusGeometry;
+    sparkGeo: THREE.OctahedronGeometry;
+  } | null = null;
+
+  private populateChargeGlowGroup(group: THREE.Group): void {
+    let g = AnimalMeshFactory.sharedChargeGeos;
+    if (!g) {
+      g = {
+        coreGeo: new THREE.SphereGeometry(0.148, 16, 14),
+        coronaGeo: new THREE.SphereGeometry(0.215, 14, 12),
+        ring1Geo: new THREE.TorusGeometry(0.185, 0.017, 6, 24),
+        ring2Geo: new THREE.TorusGeometry(0.232, 0.014, 6, 24),
+        ring3Geo: new THREE.TorusGeometry(0.278, 0.012, 6, 6),
+        sparkGeo: new THREE.OctahedronGeometry(0.032, 0),
+      };
+      for (const geo of Object.values(g)) {
+        geo.userData.sharedRigCache = true;
+      }
+      AnimalMeshFactory.sharedChargeGeos = g;
+    }
 
     const coreMat = new THREE.MeshBasicMaterial({
       color: 0xffca3a,
@@ -10103,8 +10624,10 @@ export class AnimalMeshFactory {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    const core = new THREE.Mesh(new THREE.SphereGeometry(0.148, 16, 14), coreMat);
+    const core = new THREE.Mesh(g.coreGeo, coreMat);
     core.renderOrder = 17;
+    core.updateMatrix();
+    core.matrixAutoUpdate = false;
     group.add(core);
 
     const coronaMat = new THREE.MeshBasicMaterial({
@@ -10114,7 +10637,7 @@ export class AnimalMeshFactory {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    const corona = new THREE.Mesh(new THREE.SphereGeometry(0.215, 14, 12), coronaMat);
+    const corona = new THREE.Mesh(g.coronaGeo, coronaMat);
     corona.renderOrder = 17;
     group.add(corona);
 
@@ -10125,24 +10648,23 @@ export class AnimalMeshFactory {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    const ring1 = new THREE.Mesh(new THREE.TorusGeometry(0.185, 0.017, 6, 24), haloMat);
+    const ring1 = new THREE.Mesh(g.ring1Geo, haloMat);
     ring1.renderOrder = 18;
     group.add(ring1);
 
-    const ring2 = new THREE.Mesh(new THREE.TorusGeometry(0.232, 0.014, 6, 24), haloMat);
+    const ring2 = new THREE.Mesh(g.ring2Geo, haloMat);
     ring2.rotation.x = Math.PI * 0.38;
     ring2.renderOrder = 18;
     group.add(ring2);
 
-    const ring3 = new THREE.Mesh(new THREE.TorusGeometry(0.278, 0.012, 6, 6), haloMat);
+    const ring3 = new THREE.Mesh(g.ring3Geo, haloMat);
     ring3.rotation.x = -Math.PI * 0.34;
     ring3.renderOrder = 18;
     group.add(ring3);
 
-    const sparkGeo = new THREE.OctahedronGeometry(0.032, 0);
     const sparks: THREE.Mesh[] = [];
     for (let i = 0; i < 6; i++) {
-      const sp = new THREE.Mesh(sparkGeo, haloMat);
+      const sp = new THREE.Mesh(g.sparkGeo, haloMat);
       sp.renderOrder = 18;
       group.add(sp);
       sparks.push(sp);
@@ -10154,7 +10676,6 @@ export class AnimalMeshFactory {
     group.userData.ring2 = ring2;
     group.userData.ring3 = ring3;
     group.userData.sparks = sparks;
-    return group;
   }
 
   private redrawSpeechSprite(rig: AnimalRig, text: string): void {
@@ -10206,228 +10727,249 @@ export class AnimalMeshFactory {
     rig.speechTexture.needsUpdate = true;
   }
 
-  private buildCrown(): THREE.Group {
-    const group = new THREE.Group();
-    const goldMat = makePbrMaterial('brushedGoldMetal', {
-      color: 0xffd54f,
-      repeatX: 3,
-      repeatY: 1.5,
-      roughness: 0.2,
-      metalness: 0.88,
-      clearcoat: 0.5,
-      emissive: new THREE.Color(0x8c5800),
-      emissiveIntensity: 0.18,
-    });
-    const velvetMat = plushMat('#c9184a', 0.76);
-    const pearlMat = acrylicMat(0xfffdf7, 0.06);
-    const gemMat = new THREE.MeshPhysicalMaterial({
-      color: 0xff2452,
-      roughness: 0.05,
-      metalness: 0.1,
-      ior: 1.62,
-      clearcoat: 1.0,
-      emissive: new THREE.Color(0x99112a),
-      emissiveIntensity: 0.3,
-    });
+  private static sharedStaticAuraProtos = new Map<string, THREE.Group>();
+  private static sharedPowerAssets: {
+    ringGeo: THREE.RingGeometry;
+    sparkGeo: THREE.OctahedronGeometry;
+    sparkMat: THREE.MeshBasicMaterial;
+  } | null = null;
 
-    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.142, 0.096, 24, 1, true), goldMat);
-    base.castShadow = true;
-    group.add(base);
+  private populateCrownGroup(group: THREE.Group): void {
+    let proto = AnimalMeshFactory.sharedStaticAuraProtos.get('crownMesh');
+    if (!proto) {
+      proto = new THREE.Group();
+      const p = AnimalMeshFactory.getAccPalette();
+      const base = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.165, 0.142, 0.096, 24, 1, true),
+        p.royalGoldMat
+      );
+      base.castShadow = true;
+      proto.add(base);
 
-    const cushion = new THREE.Mesh(
-      new THREE.SphereGeometry(0.138, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.55),
-      velvetMat
-    );
-    cushion.position.y = -0.01;
-    group.add(cushion);
+      const cushion = new THREE.Mesh(
+        new THREE.SphereGeometry(0.138, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.55),
+        p.royalVelvetMat
+      );
+      cushion.position.y = -0.01;
+      proto.add(cushion);
 
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.163, 0.012, 8, 24), goldMat);
-    rim.rotation.x = Math.PI / 2;
-    rim.position.y = 0.046;
-    group.add(rim);
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.163, 0.012, 8, 24), p.royalGoldMat);
+      rim.rotation.x = Math.PI / 2;
+      rim.position.y = 0.046;
+      proto.add(rim);
 
-    for (let i = 0; i < 5; i++) {
-      const a = (i / 5) * Math.PI * 2;
-      const point = new THREE.Mesh(new THREE.ConeGeometry(0.046, 0.115, 10), goldMat);
-      point.position.set(Math.sin(a) * 0.145, 0.095, Math.cos(a) * 0.145);
-      point.castShadow = true;
-      group.add(point);
+      const ptGeo = new THREE.ConeGeometry(0.046, 0.115, 10);
+      const pearlGeo = new THREE.SphereGeometry(0.02, 10, 8);
+      for (let i = 0; i < 5; i++) {
+        const a = (i / 5) * Math.PI * 2;
+        const point = new THREE.Mesh(ptGeo, p.royalGoldMat);
+        point.position.set(Math.sin(a) * 0.145, 0.095, Math.cos(a) * 0.145);
+        point.castShadow = true;
+        proto.add(point);
 
-      const pearl = new THREE.Mesh(new THREE.SphereGeometry(0.02, 10, 8), pearlMat);
-      pearl.position.set(Math.sin(a) * 0.145, 0.155, Math.cos(a) * 0.145);
-      group.add(pearl);
-    }
-
-    const cabochon = new THREE.Mesh(new THREE.SphereGeometry(0.036, 12, 10), gemMat);
-    cabochon.scale.set(0.95, 1.18, 0.6);
-    cabochon.position.set(0, 0.008, 0.158);
-    group.add(cabochon);
-    return group;
-  }
-
-  private buildDizzyRing(): THREE.Group {
-    const group = new THREE.Group();
-    const starMat = new THREE.MeshBasicMaterial({ color: 0xffde3b });
-
-    const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(0.36, 0.016, 6, 24),
-      new THREE.MeshBasicMaterial({ color: 0xfff3b0, transparent: true, opacity: 0.55 })
-    );
-    ring.rotation.x = Math.PI / 2;
-    group.add(ring);
-
-    for (let i = 0; i < 3; i++) {
-      const a = (i / 3) * Math.PI * 2;
-      const star = new THREE.Mesh(new THREE.OctahedronGeometry(0.075, 0), starMat);
-      star.position.set(Math.cos(a) * 0.36, 0, Math.sin(a) * 0.36);
-      group.add(star);
-    }
-    return group;
-  }
-
-  private buildFrozenCube(): THREE.Group {
-    const group = new THREE.Group();
-    group.position.set(0, 0.21, 0.02);
-
-    const iceMat = new THREE.MeshPhysicalMaterial({
-      color: 0x9cf0ff,
-      opacity: 0.56,
-      transparent: true,
-      roughness: 0.1,
-      metalness: 0.05,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.06,
-      emissive: new THREE.Color(0x168aad),
-      emissiveIntensity: 0.35,
-      depthWrite: false,
-    });
-
-    // Beveled translucent cyan-ice block
-    const hw = 0.44;
-    const hd = 0.43;
-    const cr = 0.09;
-    const shape = new THREE.Shape();
-    shape.moveTo(-hw + cr, -hd);
-    shape.lineTo(hw - cr, -hd);
-    shape.quadraticCurveTo(hw, -hd, hw, -hd + cr);
-    shape.lineTo(hw, hd - cr);
-    shape.quadraticCurveTo(hw, hd, hw - cr, hd);
-    shape.lineTo(-hw + cr, hd);
-    shape.quadraticCurveTo(-hw, hd, -hw, hd - cr);
-    shape.lineTo(-hw, -hd + cr);
-    shape.quadraticCurveTo(-hw, -hd, -hw + cr, -hd);
-
-    const blockGeo = new THREE.ExtrudeGeometry(shape, {
-      depth: 1.14,
-      bevelEnabled: true,
-      bevelThickness: 0.055,
-      bevelSize: 0.055,
-      bevelSegments: 3,
-    });
-    blockGeo.rotateX(-Math.PI / 2);
-    blockGeo.translate(0, -0.57, 0);
-
-    const iceMesh = new THREE.Mesh(blockGeo, iceMat);
-    iceMesh.renderOrder = 14;
-    group.add(iceMesh);
-
-    // Subtle frosted inner ice-shard fracture & edge lines
-    const edgeMat = new THREE.LineBasicMaterial({
-      color: 0xe8fdff,
-      transparent: true,
-      opacity: 0.68,
-    });
-    const innerBoxGeo = new THREE.BoxGeometry(0.9, 1.16, 0.88);
-    const edgeLines = new THREE.LineSegments(new THREE.EdgesGeometry(innerBoxGeo), edgeMat);
-    innerBoxGeo.dispose();
-    edgeLines.renderOrder = 15;
-    group.add(edgeLines);
-
-    // Diagonal internal frost fracture lines + top crystal shards
-    const shardPts = new Float32Array([
-      -0.42, -0.52, 0.43, 0.38, 0.54, 0.43,
-      -0.36, 0.48, -0.43, 0.41, -0.48, -0.43,
-      0.44, -0.35, -0.38, 0.44, 0.46, 0.36,
-      -0.44, 0.38, -0.35, -0.44, -0.44, 0.38,
-    ]);
-    const shardLineGeo = new THREE.BufferGeometry();
-    shardLineGeo.setAttribute('position', new THREE.BufferAttribute(shardPts, 3));
-    const shardLines = new THREE.LineSegments(shardLineGeo, edgeMat);
-    shardLines.renderOrder = 15;
-    group.add(shardLines);
-
-    for (const [sx, sz, rotZ] of [
-      [-0.36, 0.32, 0.35],
-      [0.38, -0.3, -0.38],
-      [-0.3, -0.35, 0.28],
-    ]) {
-      const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.11, 0), iceMat);
-      crystal.scale.set(0.65, 1.45, 0.65);
-      crystal.position.set(sx, 0.56, sz);
-      crystal.rotation.z = rotZ;
-      crystal.renderOrder = 14;
-      group.add(crystal);
-    }
-
-    return group;
-  }
-
-  private buildShockRing(): THREE.Group {
-    const group = new THREE.Group();
-    group.position.set(0, 0.14, 0);
-
-    const colors = [0xfff04d, 0x38e8ff];
-    for (let r = 0; r < 2; r++) {
-      const segs = 18;
-      const pts: number[] = [];
-      const radius = 0.56 + r * 0.06;
-      for (let i = 0; i < segs; i++) {
-        const a0 = (i / segs) * Math.PI * 2;
-        const a1 = ((i + 1) / segs) * Math.PI * 2;
-        const j0 = (i % 2 === 0 ? 1 : -1) * 0.08;
-        const j1 = ((i + 1) % 2 === 0 ? 1 : -1) * 0.08;
-        const r0 = radius + (i % 3 === 0 ? 0.06 : -0.04);
-        const r1 = radius + ((i + 1) % 3 === 0 ? 0.06 : -0.04);
-        pts.push(
-          Math.cos(a0) * r0,
-          j0,
-          Math.sin(a0) * r0,
-          Math.cos(a1) * r1,
-          j1,
-          Math.sin(a1) * r1
-        );
+        const pearl = new THREE.Mesh(pearlGeo, p.pearlTipMat);
+        pearl.position.set(Math.sin(a) * 0.145, 0.155, Math.cos(a) * 0.145);
+        proto.add(pearl);
       }
-      const boltGeo = new THREE.BufferGeometry();
-      boltGeo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-      const boltMat = new THREE.LineBasicMaterial({ color: colors[r] });
-      const ring = new THREE.LineSegments(boltGeo, boltMat);
-      ring.rotation.x = r === 0 ? 0.32 : -0.38;
-      ring.renderOrder = 16;
-      group.add(ring);
+
+      const cabochon = new THREE.Mesh(new THREE.SphereGeometry(0.036, 12, 10), p.rubyGemMat);
+      cabochon.scale.set(0.95, 1.18, 0.6);
+      cabochon.position.set(0, 0.008, 0.158);
+      proto.add(cabochon);
+      markSubtreeSharedRigCache(proto);
+      AnimalMeshFactory.sharedStaticAuraProtos.set('crownMesh', proto);
     }
-    return group;
+    const cloned = proto.clone(true);
+    while (cloned.children.length > 0) group.add(cloned.children[0]);
+    freezeStaticSubtreeMatrices(group);
   }
 
-  private buildPowerAura(): THREE.Group {
-    const group = new THREE.Group();
+  private populateDizzyRingGroup(group: THREE.Group): void {
+    let proto = AnimalMeshFactory.sharedStaticAuraProtos.get('dizzyRing');
+    if (!proto) {
+      proto = new THREE.Group();
+      const starMat = new THREE.MeshBasicMaterial({ color: 0xffde3b });
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(0.36, 0.016, 6, 24),
+        new THREE.MeshBasicMaterial({ color: 0xfff3b0, transparent: true, opacity: 0.55 })
+      );
+      ring.rotation.x = Math.PI / 2;
+      proto.add(ring);
+
+      const starGeo = new THREE.OctahedronGeometry(0.075, 0);
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI * 2;
+        const star = new THREE.Mesh(starGeo, starMat);
+        star.position.set(Math.cos(a) * 0.36, 0, Math.sin(a) * 0.36);
+        proto.add(star);
+      }
+      markSubtreeSharedRigCache(proto);
+      AnimalMeshFactory.sharedStaticAuraProtos.set('dizzyRing', proto);
+    }
+    const cloned = proto.clone(true);
+    while (cloned.children.length > 0) group.add(cloned.children[0]);
+    freezeStaticSubtreeMatrices(group);
+  }
+
+  private populateFrozenCubeGroup(group: THREE.Group): void {
+    let proto = AnimalMeshFactory.sharedStaticAuraProtos.get('frozenCube');
+    if (!proto) {
+      proto = new THREE.Group();
+      const iceMat = new THREE.MeshPhysicalMaterial({
+        color: 0x9cf0ff,
+        opacity: 0.56,
+        transparent: true,
+        roughness: 0.1,
+        metalness: 0.05,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.06,
+        emissive: new THREE.Color(0x168aad),
+        emissiveIntensity: 0.35,
+        depthWrite: false,
+      });
+
+      const hw = 0.44;
+      const hd = 0.43;
+      const cr = 0.09;
+      const shape = new THREE.Shape();
+      shape.moveTo(-hw + cr, -hd);
+      shape.lineTo(hw - cr, -hd);
+      shape.quadraticCurveTo(hw, -hd, hw, -hd + cr);
+      shape.lineTo(hw, hd - cr);
+      shape.quadraticCurveTo(hw, hd, hw - cr, hd);
+      shape.lineTo(-hw + cr, hd);
+      shape.quadraticCurveTo(-hw, hd, -hw, hd - cr);
+      shape.lineTo(-hw, -hd + cr);
+      shape.quadraticCurveTo(-hw, -hd, -hw + cr, -hd);
+
+      const blockGeo = new THREE.ExtrudeGeometry(shape, {
+        depth: 1.14,
+        bevelEnabled: true,
+        bevelThickness: 0.055,
+        bevelSize: 0.055,
+        bevelSegments: 3,
+      });
+      blockGeo.rotateX(-Math.PI / 2);
+      blockGeo.translate(0, -0.57, 0);
+
+      const iceMesh = new THREE.Mesh(blockGeo, iceMat);
+      iceMesh.renderOrder = 14;
+      proto.add(iceMesh);
+
+      const edgeMat = new THREE.LineBasicMaterial({
+        color: 0xe8fdff,
+        transparent: true,
+        opacity: 0.68,
+      });
+      const innerBoxGeo = new THREE.BoxGeometry(0.9, 1.16, 0.88);
+      const edgeLines = new THREE.LineSegments(new THREE.EdgesGeometry(innerBoxGeo), edgeMat);
+      innerBoxGeo.dispose();
+      edgeLines.renderOrder = 15;
+      proto.add(edgeLines);
+
+      const shardPts = new Float32Array([
+        -0.42, -0.52, 0.43, 0.38, 0.54, 0.43,
+        -0.36, 0.48, -0.43, 0.41, -0.48, -0.43,
+        0.44, -0.35, -0.38, 0.44, 0.46, 0.36,
+        -0.44, 0.38, -0.35, -0.44, -0.44, 0.38,
+      ]);
+      const shardLineGeo = new THREE.BufferGeometry();
+      shardLineGeo.setAttribute('position', new THREE.BufferAttribute(shardPts, 3));
+      const shardLines = new THREE.LineSegments(shardLineGeo, edgeMat);
+      shardLines.renderOrder = 15;
+      proto.add(shardLines);
+
+      const crystalGeo = new THREE.OctahedronGeometry(0.11, 0);
+      for (const [sx, sz, rotZ] of [
+        [-0.36, 0.32, 0.35],
+        [0.38, -0.3, -0.38],
+        [-0.3, -0.35, 0.28],
+      ]) {
+        const crystal = new THREE.Mesh(crystalGeo, iceMat);
+        crystal.scale.set(0.65, 1.45, 0.65);
+        crystal.position.set(sx, 0.56, sz);
+        crystal.rotation.z = rotZ;
+        crystal.renderOrder = 14;
+        proto.add(crystal);
+      }
+      markSubtreeSharedRigCache(proto);
+      AnimalMeshFactory.sharedStaticAuraProtos.set('frozenCube', proto);
+    }
+    const cloned = proto.clone(true);
+    while (cloned.children.length > 0) group.add(cloned.children[0]);
+    freezeStaticSubtreeMatrices(group);
+  }
+
+  private populateShockRingGroup(group: THREE.Group): void {
+    let proto = AnimalMeshFactory.sharedStaticAuraProtos.get('shockRing');
+    if (!proto) {
+      proto = new THREE.Group();
+      const colors = [0xfff04d, 0x38e8ff];
+      for (let r = 0; r < 2; r++) {
+        const segs = 18;
+        const pts: number[] = [];
+        const radius = 0.56 + r * 0.06;
+        for (let i = 0; i < segs; i++) {
+          const a0 = (i / segs) * Math.PI * 2;
+          const a1 = ((i + 1) / segs) * Math.PI * 2;
+          const j0 = (i % 2 === 0 ? 1 : -1) * 0.08;
+          const j1 = ((i + 1) % 2 === 0 ? 1 : -1) * 0.08;
+          const r0 = radius + (i % 3 === 0 ? 0.06 : -0.04);
+          const r1 = radius + ((i + 1) % 3 === 0 ? 0.06 : -0.04);
+          pts.push(
+            Math.cos(a0) * r0,
+            j0,
+            Math.sin(a0) * r0,
+            Math.cos(a1) * r1,
+            j1,
+            Math.sin(a1) * r1
+          );
+        }
+        const boltGeo = new THREE.BufferGeometry();
+        boltGeo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+        const boltMat = new THREE.LineBasicMaterial({ color: colors[r] });
+        const ring = new THREE.LineSegments(boltGeo, boltMat);
+        ring.rotation.x = r === 0 ? 0.32 : -0.38;
+        ring.renderOrder = 16;
+        proto.add(ring);
+      }
+      markSubtreeSharedRigCache(proto);
+      AnimalMeshFactory.sharedStaticAuraProtos.set('shockRing', proto);
+    }
+    const cloned = proto.clone(true);
+    while (cloned.children.length > 0) group.add(cloned.children[0]);
+    freezeStaticSubtreeMatrices(group);
+  }
+
+  private populatePowerAuraGroup(group: THREE.Group): void {
+    let a = AnimalMeshFactory.sharedPowerAssets;
+    if (!a) {
+      const ringGeo = new THREE.RingGeometry(0.54, 0.7, 24);
+      const sparkGeo = new THREE.OctahedronGeometry(0.08, 0);
+      const sparkMat = new THREE.MeshBasicMaterial({ color: 0xfff07c });
+      ringGeo.userData.sharedRigCache = true;
+      sparkGeo.userData.sharedRigCache = true;
+      sparkMat.userData.sharedRigCache = true;
+      a = { ringGeo, sparkGeo, sparkMat };
+      AnimalMeshFactory.sharedPowerAssets = a;
+    }
     const ringMat = new THREE.MeshBasicMaterial({
       color: 0xffd13b,
       transparent: true,
       opacity: 0.78,
       side: THREE.DoubleSide,
     });
-    const innerRing = new THREE.Mesh(new THREE.RingGeometry(0.54, 0.7, 24), ringMat);
+    const innerRing = new THREE.Mesh(a.ringGeo, ringMat);
     innerRing.rotation.x = -Math.PI / 2;
     group.add(innerRing);
 
-    const sparkMat = new THREE.MeshBasicMaterial({ color: 0xfff07c });
     for (let i = 0; i < 4; i++) {
-      const a = (i / 4) * Math.PI * 2;
-      const spark = new THREE.Mesh(new THREE.OctahedronGeometry(0.08, 0), sparkMat);
-      spark.position.set(Math.cos(a) * 0.68, 0.25 + (i % 2) * 0.3, Math.sin(a) * 0.68);
+      const ang = (i / 4) * Math.PI * 2;
+      const spark = new THREE.Mesh(a.sparkGeo, a.sparkMat);
+      spark.position.set(Math.cos(ang) * 0.68, 0.25 + (i % 2) * 0.3, Math.sin(ang) * 0.68);
       group.add(spark);
     }
-    return group;
+    freezeStaticSubtreeMatrices(group);
   }
 
   private redrawHudSprite(
@@ -10567,8 +11109,27 @@ export class AnimalMeshFactory {
     rig.nameTexture.needsUpdate = true;
   }
 
-  private buildUltAura(): THREE.Group {
-    const group = new THREE.Group();
+  private static sharedUltGeos: {
+    baseRingGeo: THREE.RingGeometry;
+    crestRingGeo: THREE.RingGeometry;
+    orbitGeo: THREE.TorusGeometry;
+    pillarGeo: THREE.ConeGeometry;
+    sparkGeo: THREE.OctahedronGeometry;
+  } | null = null;
+
+  private populateUltAuraGroup(group: THREE.Group): void {
+    let g = AnimalMeshFactory.sharedUltGeos;
+    if (!g) {
+      const baseRingGeo = new THREE.RingGeometry(0.66, 0.94, 36);
+      baseRingGeo.rotateX(-Math.PI / 2);
+      const crestRingGeo = new THREE.RingGeometry(0.84, 0.98, 6);
+      const orbitGeo = new THREE.TorusGeometry(0.74, 0.022, 8, 32);
+      const pillarGeo = new THREE.ConeGeometry(0.068, 0.52, 5);
+      const sparkGeo = new THREE.OctahedronGeometry(0.062, 0);
+      g = { baseRingGeo, crestRingGeo, orbitGeo, pillarGeo, sparkGeo };
+      for (const geo of Object.values(g)) geo.userData.sharedRigCache = true;
+      AnimalMeshFactory.sharedUltGeos = g;
+    }
 
     const floorGroup = new THREE.Group();
     floorGroup.position.set(0, -0.488, 0);
@@ -10581,10 +11142,10 @@ export class AnimalMeshFactory {
       side: THREE.DoubleSide,
       depthWrite: false,
     });
-    const baseRingGeo = new THREE.RingGeometry(0.66, 0.94, 36);
-    baseRingGeo.rotateX(-Math.PI / 2);
-    const baseRing = new THREE.Mesh(baseRingGeo, baseRingMat);
+    const baseRing = new THREE.Mesh(g.baseRingGeo, baseRingMat);
     baseRing.renderOrder = 6;
+    baseRing.updateMatrix();
+    baseRing.matrixAutoUpdate = false;
     floorGroup.add(baseRing);
 
     const crestMat = new THREE.MeshBasicMaterial({
@@ -10594,7 +11155,7 @@ export class AnimalMeshFactory {
       side: THREE.DoubleSide,
       depthWrite: false,
     });
-    const crestRing = new THREE.Mesh(new THREE.RingGeometry(0.84, 0.98, 6), crestMat);
+    const crestRing = new THREE.Mesh(g.crestRingGeo, crestMat);
     crestRing.rotation.x = -Math.PI / 2;
     crestRing.position.y = 0.008;
     crestRing.renderOrder = 7;
@@ -10606,13 +11167,12 @@ export class AnimalMeshFactory {
       opacity: 0.56,
       depthWrite: false,
     });
-    const orbitGeo = new THREE.TorusGeometry(0.74, 0.022, 8, 32);
-    const orbitA = new THREE.Mesh(orbitGeo, orbitMat);
+    const orbitA = new THREE.Mesh(g.orbitGeo, orbitMat);
     orbitA.position.set(0, 0.16, 0);
     orbitA.renderOrder = 14;
     group.add(orbitA);
 
-    const orbitB = new THREE.Mesh(orbitGeo, orbitMat);
+    const orbitB = new THREE.Mesh(g.orbitGeo, orbitMat);
     orbitB.position.set(0, 0.16, 0);
     orbitB.renderOrder = 14;
     group.add(orbitB);
@@ -10623,10 +11183,9 @@ export class AnimalMeshFactory {
       opacity: 0.48,
       depthWrite: false,
     });
-    const pillarGeo = new THREE.ConeGeometry(0.068, 0.52, 5);
     const pillars: THREE.Mesh[] = [];
     for (let i = 0; i < 6; i++) {
-      const p = new THREE.Mesh(pillarGeo, pillarMat);
+      const p = new THREE.Mesh(g.pillarGeo, pillarMat);
       p.renderOrder = 13;
       group.add(p);
       pillars.push(p);
@@ -10638,10 +11197,9 @@ export class AnimalMeshFactory {
       opacity: 0.78,
       depthWrite: false,
     });
-    const sparkGeo = new THREE.OctahedronGeometry(0.062, 0);
     const sparks: THREE.Mesh[] = [];
     for (let i = 0; i < 8; i++) {
-      const sp = new THREE.Mesh(sparkGeo, sparkMat);
+      const sp = new THREE.Mesh(g.sparkGeo, sparkMat);
       sp.renderOrder = 15;
       group.add(sp);
       sparks.push(sp);
@@ -10660,13 +11218,39 @@ export class AnimalMeshFactory {
       pillarMat,
       sparkMat,
     };
-    return group;
   }
 
-  private buildReviveHalo(): THREE.Group {
-    const group = new THREE.Group();
+  private static sharedReviveAssets: {
+    outerGeo: THREE.RingGeometry;
+    fillGeo: THREE.CircleGeometry;
+    segGeo: THREE.BoxGeometry;
+    barHGeo: THREE.BoxGeometry;
+    barVGeo: THREE.BoxGeometry;
+    crossMat: THREE.MeshBasicMaterial;
+  } | null = null;
 
-    // Outer pulsing emerald rescue zone beacon ring
+  private populateReviveHaloGroup(group: THREE.Group): void {
+    let a = AnimalMeshFactory.sharedReviveAssets;
+    if (!a) {
+      const outerGeo = new THREE.RingGeometry(0.92, 1.04, 40);
+      const fillGeo = new THREE.CircleGeometry(0.9, 36);
+      const segGeo = new THREE.BoxGeometry(0.24, 0.026, 0.11);
+      const barHGeo = new THREE.BoxGeometry(0.15, 0.046, 0.042);
+      const barVGeo = new THREE.BoxGeometry(0.046, 0.15, 0.042);
+      const crossMat = new THREE.MeshBasicMaterial({
+        color: 0xa7f3d0,
+        transparent: true,
+        opacity: 0.84,
+        depthWrite: false,
+      });
+      for (const geo of [outerGeo, fillGeo, segGeo, barHGeo, barVGeo]) {
+        geo.userData.sharedRigCache = true;
+      }
+      crossMat.userData.sharedRigCache = true;
+      a = { outerGeo, fillGeo, segGeo, barHGeo, barVGeo, crossMat };
+      AnimalMeshFactory.sharedReviveAssets = a;
+    }
+
     const outerMat = new THREE.MeshBasicMaterial({
       color: 0x10b981,
       transparent: true,
@@ -10674,12 +11258,11 @@ export class AnimalMeshFactory {
       side: THREE.DoubleSide,
       depthWrite: false,
     });
-    const outerRing = new THREE.Mesh(new THREE.RingGeometry(0.92, 1.04, 40), outerMat);
+    const outerRing = new THREE.Mesh(a.outerGeo, outerMat);
     outerRing.rotation.x = -Math.PI / 2;
     outerRing.renderOrder = 5;
     group.add(outerRing);
 
-    // Expanding inner emerald healing fill disc scaled by reviveProgress (0..1)
     const fillMat = new THREE.MeshBasicMaterial({
       color: 0x34d399,
       transparent: true,
@@ -10687,90 +11270,90 @@ export class AnimalMeshFactory {
       side: THREE.DoubleSide,
       depthWrite: false,
     });
-    const fillDisc = new THREE.Mesh(new THREE.CircleGeometry(0.9, 36), fillMat);
+    const fillDisc = new THREE.Mesh(a.fillGeo, fillMat);
     fillDisc.rotation.x = -Math.PI / 2;
     fillDisc.position.y = -0.003;
     fillDisc.renderOrder = 4;
     group.add(fillDisc);
 
-    // 16 zero-GC radial progress arc blocks lighting up clockwise from 0% to 100%
-    const segGeo = new THREE.BoxGeometry(0.24, 0.026, 0.11);
     const arcSegs: THREE.Mesh[] = [];
     const segCount = 16;
     for (let i = 0; i < segCount; i++) {
-      const a = (i / segCount) * Math.PI * 2;
+      const ang = (i / segCount) * Math.PI * 2;
       const segMat = new THREE.MeshBasicMaterial({
         color: 0x6ee7b7,
         transparent: true,
         opacity: 0.4,
         depthWrite: false,
       });
-      const seg = new THREE.Mesh(segGeo, segMat);
-      seg.position.set(Math.sin(a) * 0.78, 0.014, -Math.cos(a) * 0.78);
-      seg.rotation.y = -a;
+      const seg = new THREE.Mesh(a.segGeo, segMat);
+      seg.position.set(Math.sin(ang) * 0.78, 0.014, -Math.cos(ang) * 0.78);
+      seg.rotation.y = -ang;
       seg.renderOrder = 6;
       group.add(seg);
       arcSegs.push(seg);
     }
 
-    // 4 floating 3D emerald '+' healing crosses rising around the downed teammate
-    const crossMat = new THREE.MeshBasicMaterial({
-      color: 0xa7f3d0,
-      transparent: true,
-      opacity: 0.84,
-      depthWrite: false,
-    });
-    const barHGeo = new THREE.BoxGeometry(0.15, 0.046, 0.042);
-    const barVGeo = new THREE.BoxGeometry(0.046, 0.15, 0.042);
     const crosses: THREE.Group[] = [];
     for (let i = 0; i < 4; i++) {
       const cr = new THREE.Group();
-      const bh = new THREE.Mesh(barHGeo, crossMat);
-      const bv = new THREE.Mesh(barVGeo, crossMat);
+      const bh = new THREE.Mesh(a.barHGeo, a.crossMat);
+      const bv = new THREE.Mesh(a.barVGeo, a.crossMat);
       bh.renderOrder = 14;
       bv.renderOrder = 14;
+      bh.updateMatrix();
+      bh.matrixAutoUpdate = false;
+      bv.updateMatrix();
+      bv.matrixAutoUpdate = false;
       cr.add(bh, bv);
       group.add(cr);
       crosses.push(cr);
     }
 
     group.userData = { outerRing, fillDisc, arcSegs, crosses };
-    return group;
   }
 
-  private buildExhaustSweat(): THREE.Group {
-    const group = new THREE.Group();
-    const dropMat = new THREE.MeshPhysicalMaterial({
-      color: 0x48cae4,
-      emissive: new THREE.Color(0x0077b6),
-      emissiveIntensity: 0.25,
-      roughness: 0.06,
-      metalness: 0.02,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.04,
-      transparent: true,
-      opacity: 0.88,
-    });
+  private static sharedSweatAssets: {
+    dropGeo: THREE.SphereGeometry;
+    dropMat: THREE.MeshPhysicalMaterial;
+  } | null = null;
 
-    // Sculpted teardrop sweat droplet geometry (tapered tip at +Y, plump round base at -Y)
-    const dropGeo = new THREE.SphereGeometry(0.038, 12, 10);
-    const dPos = dropGeo.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < dPos.count; i++) {
-      const vx = dPos.getX(i);
-      const vy = dPos.getY(i);
-      const vz = dPos.getZ(i);
-      const u = (vy / 0.038 + 1) * 0.5;
-      const taper = 1 - 0.68 * Math.pow(u, 1.35);
-      dPos.setXYZ(i, vx * taper, vy * (u > 0.5 ? 1.45 : 1.0), vz * taper);
+  private populateExhaustSweatGroup(group: THREE.Group): void {
+    let a = AnimalMeshFactory.sharedSweatAssets;
+    if (!a) {
+      const dropMat = new THREE.MeshPhysicalMaterial({
+        color: 0x48cae4,
+        emissive: new THREE.Color(0x0077b6),
+        emissiveIntensity: 0.25,
+        roughness: 0.06,
+        metalness: 0.02,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.04,
+        transparent: true,
+        opacity: 0.88,
+      });
+      const dropGeo = new THREE.SphereGeometry(0.038, 12, 10);
+      const dPos = dropGeo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < dPos.count; i++) {
+        const vx = dPos.getX(i);
+        const vy = dPos.getY(i);
+        const vz = dPos.getZ(i);
+        const u = (vy / 0.038 + 1) * 0.5;
+        const taper = 1 - 0.68 * Math.pow(u, 1.35);
+        dPos.setXYZ(i, vx * taper, vy * (u > 0.5 ? 1.45 : 1.0), vz * taper);
+      }
+      dropGeo.computeVertexNormals();
+      dropGeo.userData.sharedRigCache = true;
+      dropMat.userData.sharedRigCache = true;
+      a = { dropGeo, dropMat };
+      AnimalMeshFactory.sharedSweatAssets = a;
     }
-    dropGeo.computeVertexNormals();
 
     for (let i = 0; i < 4; i++) {
-      const drop = new THREE.Mesh(dropGeo, dropMat);
+      const drop = new THREE.Mesh(a.dropGeo, a.dropMat);
       drop.renderOrder = 17;
       group.add(drop);
     }
-    return group;
   }
 
   private roundRect(

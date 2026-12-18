@@ -385,6 +385,8 @@ export class UIManager {
   private matchScreenEl: HTMLElement | null = null;
   private scoreStripEl: HTMLElement | null = null;
   private fighterPillMap = new Map<string, HTMLElement>();
+  private readonly hudSeenFighterIds = new Set<string>();
+  private lastManyPlayers: boolean | null = null;
   private roundBadgeEl: HTMLElement | null = null;
   private timerValueEl: HTMLElement | null = null;
   private teamScoreEl: HTMLElement | null = null;
@@ -2419,12 +2421,35 @@ export class UIManager {
   updateMatchHUD(snapshot: GameSnapshot, soloSummary?: SoloMatchSummary | null): void {
     if (this.screenMode !== 'match') return;
 
-    // 1. Score strip
+    // Single pass over snapshot.fighters: sync score strip pills + collect localFighter, match-point, & downed refs
+    let localFighter: FighterSnapshot | undefined;
+    let anyMatchPointFighter = false;
+    let selfDowned: FighterSnapshot | undefined;
+    let allyDowned: FighterSnapshot | undefined;
+    const matchPointThreshold = snapshot.targetScore - 1;
+
     if (this.scoreStripEl) {
-      this.scoreStripEl.classList.toggle('is-many-players', snapshot.fighters.length > 6);
-      const seenIds = new Set<string>();
+      const manyPlayers = snapshot.fighters.length > 6;
+      if (manyPlayers !== this.lastManyPlayers) {
+        this.lastManyPlayers = manyPlayers;
+        this.scoreStripEl.classList.toggle('is-many-players', manyPlayers);
+      }
+      this.hudSeenFighterIds.clear();
       for (const fighter of snapshot.fighters) {
-        seenIds.add(fighter.id);
+        this.hudSeenFighterIds.add(fighter.id);
+        if (this.localPlayerId && fighter.id === this.localPlayerId) {
+          localFighter = fighter;
+        }
+        if (fighter.score >= matchPointThreshold) {
+          anyMatchPointFighter = true;
+        }
+        if (fighter.alive && (fighter.action === 'downed' || (fighter.downedTimer ?? 0) > 0)) {
+          if (fighter.id === this.localPlayerId) {
+            selfDowned = fighter;
+          } else if (!allyDowned) {
+            allyDowned = fighter;
+          }
+        }
         let pill = this.fighterPillMap.get(fighter.id);
         if (!pill) {
           pill = this.createFighterPill(fighter);
@@ -2434,9 +2459,25 @@ export class UIManager {
         this.syncFighterPill(pill, fighter, snapshot.targetScore);
       }
       for (const [id, pill] of this.fighterPillMap.entries()) {
-        if (!seenIds.has(id)) {
+        if (!this.hudSeenFighterIds.has(id)) {
           pill.remove();
           this.fighterPillMap.delete(id);
+        }
+      }
+    } else {
+      for (const fighter of snapshot.fighters) {
+        if (this.localPlayerId && fighter.id === this.localPlayerId) {
+          localFighter = fighter;
+        }
+        if (fighter.score >= matchPointThreshold) {
+          anyMatchPointFighter = true;
+        }
+        if (fighter.alive && (fighter.action === 'downed' || (fighter.downedTimer ?? 0) > 0)) {
+          if (fighter.id === this.localPlayerId) {
+            selfDowned = fighter;
+          } else if (!allyDowned) {
+            allyDowned = fighter;
+          }
         }
       }
     }
@@ -2516,7 +2557,7 @@ export class UIManager {
       (isTeamMode && snapshot.teamScores
         ? snapshot.teamScores.red >= snapshot.targetScore - 1 ||
           snapshot.teamScores.blue >= snapshot.targetScore - 1
-        : snapshot.fighters.some((f) => f.score >= snapshot.targetScore - 1));
+        : anyMatchPointFighter);
     if (this.matchPointBadgeEl && hasMatchPoint !== this.lastMatchPointActive) {
       this.lastMatchPointActive = hasMatchPoint;
       this.matchPointBadgeEl.classList.toggle('ap-hidden', !hasMatchPoint);
@@ -2588,9 +2629,7 @@ export class UIManager {
 
     if (this.raceBarEl) {
       if (activeMode === 'obstacle_race' && snapshot.phase === 'playing') {
-        const localRacer = this.localPlayerId
-          ? snapshot.fighters.find((f) => f.id === this.localPlayerId)
-          : snapshot.fighters[0];
+        const localRacer = localFighter ?? snapshot.fighters[0];
         const pct = Math.min(100, Math.max(0, Math.round(localRacer?.raceProgress ?? 0)));
         let lead = snapshot.fighters[0];
         for (const f of snapshot.fighters) {
@@ -2615,16 +2654,8 @@ export class UIManager {
       }
     }
 
-    const localFighterForRevive = this.localPlayerId
-      ? snapshot.fighters.find((f) => f.id === this.localPlayerId)
-      : undefined;
     if (this.reviveBannerEl) {
       if (snapshot.phase === 'playing') {
-        const downedList = snapshot.fighters.filter(
-          (f) => f.alive && (f.action === 'downed' || (f.downedTimer ?? 0) > 0)
-        );
-        const selfDowned = downedList.find((f) => f.id === this.localPlayerId);
-        const allyDowned = downedList.find((f) => f.id !== this.localPlayerId);
         const grabKeyLabel = this.formatKeyCode(this.keybinds.grab);
         if (selfDowned) {
           const secs = Math.max(1, Math.ceil(selfDowned.downedTimer ?? 0));
@@ -2638,7 +2669,7 @@ export class UIManager {
                 : `🆘 BẠN ĐANG GỤC NGÃ — Chờ đồng đội giữ ${grabKeyLabel} / Chuột phải cứu (${secs}s)!`;
             this.reviveBannerEl.classList.remove('ap-hidden');
           }
-        } else if (allyDowned && localFighterForRevive?.alive) {
+        } else if (allyDowned && localFighter?.alive) {
           const secs = Math.max(1, Math.ceil(allyDowned.downedTimer ?? 0));
           const revPct = Math.round((allyDowned.reviveProgress ?? 0) * 100);
           const rk = `ally|${allyDowned.id}|${secs}|${revPct}|${grabKeyLabel}`;
@@ -2743,9 +2774,6 @@ export class UIManager {
       }
     }
 
-    const localFighter = this.localPlayerId
-      ? snapshot.fighters.find((f) => f.id === this.localPlayerId)
-      : undefined;
     const isQueueSpectator = Boolean(
       !localFighter && this.isMultiplayerMatch && snapshot.phase === 'playing'
     );
@@ -5908,6 +5936,8 @@ export class UIManager {
     this.matchScreenEl = null;
     this.scoreStripEl = null;
     this.fighterPillMap.clear();
+    this.hudSeenFighterIds.clear();
+    this.lastManyPlayers = null;
     this.roundBadgeEl = null;
     this.timerValueEl = null;
     this.teamScoreEl = null;

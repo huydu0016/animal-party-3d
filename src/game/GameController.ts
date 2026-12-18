@@ -34,7 +34,6 @@ import type {
   ControlPresetId,
   CustomMapDefinition,
   CustomMatchRules,
-  DestructibleTileSnapshot,
   EmoteType,
   FighterSnapshot,
   GameEvent,
@@ -180,7 +179,7 @@ export class GameController {
   private matchOutcomeRecorded = false;
   private matchLocalKos = 0;
   private polaroidDataUrl: string | null = null;
-  private graphicsQuality: GraphicsQuality = this.loadGraphicsQuality();
+  private graphicsQuality: GraphicsQuality = 'high';
   private snowfallEnabled = this.loadSnowfallPref();
   private menuStageTheme: MenuStageTheme = this.loadMenuStagePref();
   private photoModeActive = false;
@@ -204,8 +203,10 @@ export class GameController {
   private p2pHostSim: GameSimulation | null = null;
   private p2pHostTimer: number | null = null;
   private lastHostStepMs = 0;
+  private hostStepAccum = 0;
   private hostBroadcastAccum = 0;
   private hostPrevPhase: GameSnapshot['phase'] | null = null;
+  private hostPrevRound = 1;
   private p2pBroadcastTick = 0;
 
   private activeMap: MapId | null = null;
@@ -224,8 +225,15 @@ export class GameController {
   private mapVoteTransitionTimer: number | null = null;
   private podiumFireworkTimer: number | null = null;
 
+  private static readonly REPLAY_MAX_FRAMES = 36;
   private replayBuffer: GameSnapshot[] = [];
+  private replayWriteIdx = 0;
+  private replayCount = 0;
+  private replayRecordCounter = 0;
   private replayFrames: GameSnapshot[] = [];
+  private lastHudPublishMs = 0;
+  private lastHudPhase: GameSnapshot['phase'] | null = null;
+  private lastHudRound = -1;
   private replayActive = false;
   private replayIndex = 0;
   private replayAccumSec = 0;
@@ -360,6 +368,7 @@ export class GameController {
     mount.append(canvasHost, uiHost);
 
     this.scene = new SceneManager(canvasHost, this.selectedAnimal);
+    this.graphicsQuality = this.loadGraphicsQuality(this.scene.getRendererGpuName());
     this.scene.setGraphicsQuality(this.graphicsQuality);
     this.scene.setSnowfallEnabled(this.snowfallEnabled);
     this.scene.setMenuStageTheme(this.menuStageTheme);
@@ -1439,7 +1448,7 @@ export class GameController {
       if (
         !this.replayPlayedForMatch &&
         snapshot.gameMode !== 'dojo' &&
-        this.replayBuffer.length > 20
+        this.replayCount > 8
       ) {
         this.startInstantReplay(snapshot);
         return;
@@ -1744,6 +1753,19 @@ export class GameController {
   }
 
   private publishMatchSnapshotToUI(snapshot: GameSnapshot): void {
+    const now = performance.now();
+    const forceHud =
+      snapshot.phase !== this.lastHudPhase ||
+      snapshot.round !== this.lastHudRound ||
+      snapshot.events.length > 0 ||
+      snapshot.phase !== 'playing';
+    if (!forceHud && now - this.lastHudPublishMs < 55) {
+      return;
+    }
+    this.lastHudPublishMs = now;
+    this.lastHudPhase = snapshot.phase;
+    this.lastHudRound = snapshot.round;
+
     const soloSummary =
       snapshot.phase === 'match_end' && this.localClient
         ? { ...this.localClient.getSoloStats(), winStreak: this.soloWinStreak }
@@ -1773,20 +1795,39 @@ export class GameController {
   }
 
   private recordReplayFrame(snapshot: GameSnapshot): void {
-    this.replayBuffer.push({
+    // Record at ~20Hz (every 3rd 60Hz tick) into O(1) circular buffer — zero Array.shift(), -67% clones
+    this.replayRecordCounter = (this.replayRecordCounter + 1) % 3;
+    if (this.replayRecordCounter !== 0) return;
+
+    const frame: GameSnapshot = {
       ...snapshot,
       events: [],
       fighters: snapshot.fighters.map((f) => ({ ...f })),
-    });
-    if (this.replayBuffer.length > 105) {
-      this.replayBuffer.shift();
+    };
+    if (this.replayBuffer.length < GameController.REPLAY_MAX_FRAMES) {
+      this.replayBuffer.push(frame);
+      this.replayCount = this.replayBuffer.length;
+      this.replayWriteIdx = this.replayCount % GameController.REPLAY_MAX_FRAMES;
+    } else {
+      this.replayBuffer[this.replayWriteIdx] = frame;
+      this.replayWriteIdx = (this.replayWriteIdx + 1) % GameController.REPLAY_MAX_FRAMES;
+      this.replayCount = GameController.REPLAY_MAX_FRAMES;
     }
   }
 
   private startInstantReplay(endSnapshot: GameSnapshot): void {
     this.setPhotoMode(false);
     this.replayPlayedForMatch = true;
-    this.replayFrames = [...this.replayBuffer];
+    if (this.replayBuffer.length < GameController.REPLAY_MAX_FRAMES) {
+      this.replayFrames = [...this.replayBuffer];
+    } else {
+      const ordered: GameSnapshot[] = new Array(GameController.REPLAY_MAX_FRAMES);
+      for (let i = 0; i < GameController.REPLAY_MAX_FRAMES; i++) {
+        ordered[i] =
+          this.replayBuffer[(this.replayWriteIdx + i) % GameController.REPLAY_MAX_FRAMES];
+      }
+      this.replayFrames = ordered;
+    }
     this.replayActive = true;
     this.replayIndex = 0;
     this.replayAccumSec = 0;
@@ -1810,7 +1851,7 @@ export class GameController {
       this.finishReplayAndEnterPodium();
       return;
     }
-    const frameStep = Math.min(0.055, 3.5 / Math.max(1, this.replayFrames.length));
+    const frameStep = Math.min(0.11, 3.5 / Math.max(1, this.replayFrames.length));
     this.replayAccumSec += dt;
     while (this.replayAccumSec >= frameStep) {
       this.replayAccumSec -= frameStep;
@@ -1848,11 +1889,17 @@ export class GameController {
 
   private resetReplayState(): void {
     this.replayBuffer = [];
+    this.replayWriteIdx = 0;
+    this.replayCount = 0;
+    this.replayRecordCounter = 0;
     this.replayFrames = [];
     this.replayActive = false;
     this.replayIndex = 0;
     this.replayAccumSec = 0;
     this.replayFocusId = null;
+    this.lastHudPublishMs = 0;
+    this.lastHudPhase = null;
+    this.lastHudRound = -1;
     this.lastHighlightFighterId = null;
     this.replayPlayedForMatch = false;
     this.replayPendingEndSnapshot = null;
@@ -2892,12 +2939,17 @@ export class GameController {
       this.ui.updatePerfBadge(this.currentFps, 0, 'p2p-host');
 
       const initialSnap = this.p2pHostSim.flushSnapshot();
+      this.hostStepAccum = 0;
       this.hostPrevPhase = initialSnap.phase;
+      this.hostPrevRound = initialSnap.round;
       this.handleSnapshot(initialSnap);
       if (initialSnap.events.length > 0) {
         this.netClient?.broadcastP2PEvents(initialSnap.events);
       }
-      this.netClient?.broadcastP2PSnapshot(this.compactP2PSnapshot(initialSnap));
+      this.netClient?.broadcastP2PSnapshot(
+        { ...initialSnap, tick: ++this.p2pBroadcastTick, events: [] },
+        true
+      );
 
       this.lastHostStepMs = performance.now();
       this.p2pHostTimer = window.setInterval(() => {
@@ -2932,7 +2984,16 @@ export class GameController {
   private stepP2PHost(dt: number, nowMs: number): void {
     if (!this.p2pHostSim) return;
     this.lastHostStepMs = nowMs;
-    this.p2pHostSim.step(dt);
+    const clampedDt = Math.min(Math.max(dt, 0), 0.1);
+    this.hostStepAccum += clampedDt;
+    let steps = 0;
+    while (this.hostStepAccum >= PHYSICS.FIXED_DT && steps < 6) {
+      this.hostStepAccum -= PHYSICS.FIXED_DT;
+      steps += 1;
+    }
+    this.p2pHostSim.step(clampedDt);
+    // Skip redundant 0-tick flush on >60Hz monitors so host SceneManager interpolates cleanly
+    if (steps === 0) return;
 
     const snap = this.p2pHostSim.flushSnapshot();
     this.handleSnapshot(snap);
@@ -2941,25 +3002,36 @@ export class GameController {
       this.netClient?.broadcastP2PEvents(snap.events);
     }
 
-    this.hostBroadcastAccum += dt;
-    if (snap.phase !== this.hostPrevPhase || this.hostBroadcastAccum >= 0.015) {
+    this.hostBroadcastAccum += steps * PHYSICS.FIXED_DT;
+    const phaseOrRoundChanged =
+      snap.phase !== this.hostPrevPhase || snap.round !== this.hostPrevRound;
+    if (phaseOrRoundChanged || this.hostBroadcastAccum >= 0.033) {
       this.hostPrevPhase = snap.phase;
+      this.hostPrevRound = snap.round;
       this.hostBroadcastAccum = 0;
-      this.netClient?.broadcastP2PSnapshot(this.compactP2PSnapshot(snap));
+      this.netClient?.broadcastP2PSnapshot(
+        { ...snap, tick: ++this.p2pBroadcastTick, events: [] },
+        phaseOrRoundChanged
+      );
     }
   }
 
   private resetP2PHostMatch(nextMap?: MapChoice): void {
     if (!this.p2pHostSim) return;
     this.p2pHostSim.resetMatch(nextMap ? { map: nextMap } : undefined);
+    this.hostStepAccum = 0;
     this.hostBroadcastAccum = 0;
     const snap = this.p2pHostSim.flushSnapshot();
     this.hostPrevPhase = snap.phase;
+    this.hostPrevRound = snap.round;
     this.handleSnapshot(snap);
     if (snap.events.length > 0) {
       this.netClient?.broadcastP2PEvents(snap.events);
     }
-    this.netClient?.broadcastP2PSnapshot(this.compactP2PSnapshot(snap));
+    this.netClient?.broadcastP2PSnapshot(
+      { ...snap, tick: ++this.p2pBroadcastTick, events: [] },
+      true
+    );
   }
 
   private disposeP2PHostSim(): void {
@@ -2971,295 +3043,10 @@ export class GameController {
       this.p2pHostSim.dispose();
       this.p2pHostSim = null;
     }
+    this.hostStepAccum = 0;
     this.hostPrevPhase = null;
+    this.hostPrevRound = 1;
     this.hostBroadcastAccum = 0;
-  }
-
-  private compactP2PSnapshot(snap: GameSnapshot): GameSnapshot {
-    const r2 = (n: number): number => Math.round(n * 100) / 100;
-    const hazard =
-      snap.hazard.map === 'submarine'
-        ? {
-            ...snap.hazard,
-            waterLevel: r2(snap.hazard.waterLevel),
-          }
-        : snap.hazard.map === 'iceberg'
-          ? {
-              ...snap.hazard,
-              tiles: snap.hazard.tiles.map((t) => ({
-                ...t,
-                x: r2(t.x),
-                z: r2(t.z),
-                sinkY: r2(t.sinkY),
-              })),
-            }
-          : snap.hazard.map === 'train'
-            ? {
-                ...snap.hazard,
-                speed: r2(snap.hazard.speed),
-                swayX: r2(snap.hazard.swayX),
-                tunnelX: r2(snap.hazard.tunnelX),
-              }
-            : snap.hazard.map === 'volcano'
-              ? {
-                  ...snap.hazard,
-                  lavaLevel: r2(snap.hazard.lavaLevel),
-                  geysers: snap.hazard.geysers.map((g) => ({
-                    ...g,
-                    timer: r2(g.timer),
-                  })),
-                }
-              : snap.hazard.map === 'stadium'
-                ? {
-                    ...snap.hazard,
-                    goalFlashTimer: r2(snap.hazard.goalFlashTimer),
-                  }
-                : snap.hazard.map === 'hotpot'
-                  ? {
-                      ...snap.hazard,
-                      time: r2(snap.hazard.time),
-                      steamIntensity: r2(snap.hazard.steamIntensity),
-                    }
-                  : snap.hazard.map === 'pirate'
-                    ? {
-                        ...snap.hazard,
-                        time: r2(snap.hazard.time),
-                        waveRoll: r2(snap.hazard.waveRoll),
-                        cannonCooldown: r2(snap.hazard.cannonCooldown),
-                      }
-                    : snap.hazard.map === 'blackhole'
-                      ? {
-                          ...snap.hazard,
-                          time: r2(snap.hazard.time),
-                          pullStrength: r2(snap.hazard.pullStrength),
-                          timeToNext: r2(snap.hazard.timeToNext),
-                        }
-                      : snap.hazard.map === 'candy_factory'
-                        ? {
-                            ...snap.hazard,
-                            time: r2(snap.hazard.time),
-                            beltOffset: r2(snap.hazard.beltOffset),
-                          }
-                          : snap.hazard.map === 'ice_rink'
-                            ? {
-                                ...snap.hazard,
-                                time: r2(snap.hazard.time),
-                                goalFlashTimer: r2(snap.hazard.goalFlashTimer),
-                              }
-                            : snap.hazard.map === 'gauntlet'
-                              ? {
-                                  ...snap.hazard,
-                                  time: r2(snap.hazard.time),
-                                  sweeperAngle1: r2(snap.hazard.sweeperAngle1),
-                                  sweeperAngle2: r2(snap.hazard.sweeperAngle2),
-                                  hammerAngle1: r2(snap.hazard.hammerAngle1),
-                                  hammerAngle2: r2(snap.hazard.hammerAngle2),
-                                  beltOffset: r2(snap.hazard.beltOffset),
-                                }
-                              : snap.hazard.map === 'sky_tower'
-                                ? {
-                                    ...snap.hazard,
-                                    time: r2(snap.hazard.time),
-                                  }
-                                : snap.hazard.map === 'plaza'
-                                  ? {
-                                      ...snap.hazard,
-                                      time: r2(snap.hazard.time),
-                                    }
-                                  : snap.hazard.map === 'custom'
-                                    ? {
-                                        ...snap.hazard,
-                                        time: r2(snap.hazard.time),
-                                      }
-                                    : snap.hazard.map === 'north_pole'
-                                      ? {
-                                          ...snap.hazard,
-                                          time: r2(snap.hazard.time),
-                                          beltOffset: r2(snap.hazard.beltOffset),
-                                          sleighX: r2(snap.hazard.sleighX),
-                                          sleighZ: r2(snap.hazard.sleighZ),
-                                          hearthRadius: r2(snap.hazard.hearthRadius),
-                                        }
-                                      : snap.hazard.map === 'studio'
-                                        ? {
-                                            ...snap.hazard,
-                                            time: r2(snap.hazard.time),
-                                            spotlightAngle: r2(snap.hazard.spotlightAngle),
-                                            flashPulse: r2(snap.hazard.flashPulse),
-                                          }
-                                        : {
-                                            ...snap.hazard,
-                                            windX: r2(snap.hazard.windX),
-                                            windZ: r2(snap.hazard.windZ),
-                                            windStrength: r2(snap.hazard.windStrength),
-                                            planeTiltZ: r2(snap.hazard.planeTiltZ),
-                                          };
-
-    return {
-      ...snap,
-      roundTimer: r2(snap.roundTimer),
-      phaseTimer: r2(snap.phaseTimer),
-      slowMoTimer: snap.slowMoTimer !== undefined ? r2(snap.slowMoTimer) : undefined,
-      podiumBrawlTimer:
-        snap.podiumBrawlTimer !== undefined ? r2(snap.podiumBrawlTimer) : undefined,
-      fogRadius: snap.fogRadius !== undefined && snap.fogRadius !== null ? r2(snap.fogRadius) : snap.fogRadius,
-      activeMutator: snap.activeMutator
-        ? {
-            ...snap.activeMutator,
-            timeLeft: r2(snap.activeMutator.timeLeft),
-          }
-        : snap.activeMutator,
-      mapVote: snap.mapVote
-        ? {
-            ...snap.mapVote,
-            countdown: r2(snap.mapVote.countdown),
-          }
-        : snap.mapVote,
-      boss: snap.boss
-        ? {
-            ...snap.boss,
-            x: r2(snap.boss.x),
-            y: r2(snap.boss.y),
-            z: r2(snap.boss.z),
-            facing: r2(snap.boss.facing),
-            hp: Math.round(snap.boss.hp),
-            actionTimer: r2(snap.boss.actionTimer),
-            stunnedTimer: r2(snap.boss.stunnedTimer),
-            telegraphs: snap.boss.telegraphs.map((tg) => ({
-              ...tg,
-              x: r2(tg.x),
-              y: r2(tg.y),
-              z: r2(tg.z),
-              radius: r2(tg.radius),
-              angle: tg.angle !== undefined ? r2(tg.angle) : undefined,
-              length: tg.length !== undefined ? r2(tg.length) : undefined,
-              progress: r2(tg.progress),
-            })),
-          }
-        : snap.boss,
-      destructibleTiles: snap.destructibleTiles?.map((tile: DestructibleTileSnapshot) => ({
-        ...tile,
-        x: r2(tile.x),
-        y: r2(tile.y),
-        z: r2(tile.z),
-        hp: Math.round(tile.hp),
-      })),
-      candies: snap.candies?.map((c) => ({
-        ...c,
-        x: r2(c.x),
-        y: r2(c.y),
-        z: r2(c.z),
-        vx: r2(c.vx),
-        vy: r2(c.vy),
-        vz: r2(c.vz),
-        yaw: r2(c.yaw),
-      })),
-      tick: ++this.p2pBroadcastTick,
-      events: [],
-      hazard,
-      fighters: snap.fighters.map((f) => ({
-        ...f,
-        x: r2(f.x),
-        y: r2(f.y),
-        z: r2(f.z),
-        vx: r2(f.vx),
-        vy: r2(f.vy),
-        vz: r2(f.vz),
-        facing: r2(f.facing),
-        tiltX: r2(f.tiltX),
-        tiltZ: r2(f.tiltZ),
-        spinY: r2(f.spinY),
-        stamina: r2(f.stamina),
-        hp: r2(f.hp),
-        koTimer: r2(f.koTimer),
-        actionTimer: r2(f.actionTimer),
-        powerTimer: r2(f.powerTimer),
-        emoteTimer: r2(f.emoteTimer),
-        invulnTimer: r2(f.invulnTimer),
-        frozenTimer: f.frozenTimer !== undefined ? r2(f.frozenTimer) : undefined,
-        shockedTimer: f.shockedTimer !== undefined ? r2(f.shockedTimer) : undefined,
-        struggleProgress:
-          f.struggleProgress !== undefined ? r2(f.struggleProgress) : undefined,
-        chargeRatio: f.chargeRatio !== undefined ? r2(f.chargeRatio) : undefined,
-        guardHp: f.guardHp !== undefined ? r2(f.guardHp) : undefined,
-        dodgeTimer: f.dodgeTimer !== undefined ? r2(f.dodgeTimer) : undefined,
-        sizeScale: f.sizeScale !== undefined ? r2(f.sizeScale) : undefined,
-        stumbleTimer: f.stumbleTimer !== undefined ? r2(f.stumbleTimer) : undefined,
-        chillProgress: f.chillProgress !== undefined ? r2(f.chillProgress) : undefined,
-        ultCharge: f.ultCharge !== undefined ? Math.round(f.ultCharge) : undefined,
-        ultActiveTimer: f.ultActiveTimer !== undefined ? r2(f.ultActiveTimer) : undefined,
-        downedTimer: f.downedTimer !== undefined ? r2(f.downedTimer) : undefined,
-        reviveProgress: f.reviveProgress !== undefined ? r2(f.reviveProgress) : undefined,
-        raceProgress: f.raceProgress !== undefined ? r2(f.raceProgress) : undefined,
-      })),
-      weapons: snap.weapons.map((w) => ({
-        ...w,
-        x: r2(w.x),
-        y: r2(w.y),
-        z: r2(w.z),
-        vx: r2(w.vx),
-        vy: r2(w.vy),
-        vz: r2(w.vz),
-        rotY: r2(w.rotY),
-        fuseTimer: r2(w.fuseTimer),
-        dropTargetY: r2(w.dropTargetY),
-      })),
-      projectiles: snap.projectiles?.map((p) => ({
-        ...p,
-        x: r2(p.x),
-        y: r2(p.y),
-        z: r2(p.z),
-        vx: r2(p.vx),
-        vy: r2(p.vy),
-        vz: r2(p.vz),
-        rotY: r2(p.rotY),
-        fuseTimer: p.fuseTimer !== undefined ? r2(p.fuseTimer) : undefined,
-      })),
-      crates: snap.crates?.map((c) => ({
-        ...c,
-        x: r2(c.x),
-        y: r2(c.y),
-        z: r2(c.z),
-        vx: r2(c.vx),
-        vy: r2(c.vy),
-        vz: r2(c.vz),
-        hp: r2(c.hp),
-        yaw: r2(c.yaw),
-      })),
-      mapProps: snap.mapProps?.map((mp) => ({
-        ...mp,
-        x: r2(mp.x),
-        y: r2(mp.y),
-        z: r2(mp.z),
-        rotY: r2(mp.rotY),
-        cooldown: r2(mp.cooldown),
-        activeTimer: mp.activeTimer !== undefined ? r2(mp.activeTimer) : undefined,
-      })),
-      ball: snap.ball
-        ? {
-            ...snap.ball,
-            x: r2(snap.ball.x),
-            y: r2(snap.ball.y),
-            z: r2(snap.ball.z),
-            vx: r2(snap.ball.vx),
-            vy: r2(snap.ball.vy),
-            vz: r2(snap.ball.vz),
-            spinX: r2(snap.ball.spinX),
-            spinZ: r2(snap.ball.spinZ),
-          }
-        : snap.ball,
-      koth: snap.koth
-        ? {
-            ...snap.koth,
-            x: r2(snap.koth.x),
-            y: r2(snap.koth.y),
-            z: r2(snap.koth.z),
-            progressByKey: Object.fromEntries(
-              Object.entries(snap.koth.progressByKey).map(([k, v]) => [k, r2(v)])
-            ),
-          }
-        : snap.koth,
-    };
   }
 
   private loadProfile(): StoredProfile {
@@ -3326,25 +3113,47 @@ export class GameController {
     }
   }
 
-  private loadGraphicsQuality(): GraphicsQuality {
+  private loadGraphicsQuality(gpuName = ''): GraphicsQuality {
     try {
       const saved = window.localStorage?.getItem('ap_quality');
       if (saved === 'smooth') return 'smooth';
       if (saved === 'high') return 'high';
       if (saved === 'ultra') return 'ultra';
+
+      const gpu = gpuName.toLowerCase();
+      // Software rasterizers -> smooth immediately for playable FPS
+      if (
+        gpu.includes('swiftshader') ||
+        gpu.includes('llvmpipe') ||
+        gpu.includes('softpipe') ||
+        gpu.includes('microsoft basic render') ||
+        gpu.includes('mesa offscreen')
+      ) {
+        return 'smooth';
+      }
+
       if (typeof window !== 'undefined') {
         const isCoarsePointer =
           window.matchMedia?.('(hover: none) and (pointer: coarse)')?.matches ||
           window.matchMedia?.('(pointer: coarse)')?.matches;
         const isTouchNarrow =
           window.innerWidth <= 1024 && (isCoarsePointer || (navigator?.maxTouchPoints ?? 0) > 0);
-        if (isCoarsePointer && isTouchNarrow) {
+        const lowCores =
+          typeof navigator !== 'undefined' &&
+          typeof navigator.hardwareConcurrency === 'number' &&
+          navigator.hardwareConcurrency > 0 &&
+          navigator.hardwareConcurrency <= 4;
+        const isIntegratedOrMobileGpu =
+          /intel.*(uhd|hd|iris|xe|graphics)|radeon\(tm\) graphics|vega\s*[3-8]\b|mali|adreno|powervr/i.test(
+            gpu
+          );
+        if ((isCoarsePointer && isTouchNarrow) || lowCores || isIntegratedOrMobileGpu) {
           return 'high';
         }
       }
       return 'ultra';
     } catch {
-      return 'ultra';
+      return 'high';
     }
   }
 

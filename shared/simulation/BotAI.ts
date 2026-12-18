@@ -212,17 +212,24 @@ export class BotAI {
       }
     }
 
-    // Check recent nearby enemy KO / elimination events for reactive emotes
+    // Check recent nearby enemy KO / elimination events for reactive emotes (mutate cached state in-place)
     let nearbyHeavyOutcome = false;
-    for (const f of snapshot.fighters) {
+    for (let i = 0; i < snapshot.fighters.length; i++) {
+      const f = snapshot.fighters[i];
       if (f.id === bot.id) continue;
       const prev = mem.lastEnemyStates.get(f.id);
-      if (prev && this.distXZ(bot, f) <= 4.5) {
-        if ((prev.alive && !f.alive) || (prev.action !== 'ko' && f.action === 'ko')) {
+      if (prev) {
+        if (
+          ((prev.alive && !f.alive) || (prev.action !== 'ko' && f.action === 'ko')) &&
+          this.distXZ(bot, f) <= 4.5
+        ) {
           nearbyHeavyOutcome = true;
         }
+        prev.alive = f.alive;
+        prev.action = f.action;
+      } else {
+        mem.lastEnemyStates.set(f.id, { alive: f.alive, action: f.action });
       }
-      mem.lastEnemyStates.set(f.id, { alive: f.alive, action: f.action });
     }
 
     // 0. Ledge grab -> climb right back up!
@@ -276,38 +283,38 @@ export class BotAI {
       mem.emoteCooldown = 7.0 + this.nextRand(mem) * 4.0;
     }
 
-    const enemies = snapshot.fighters.filter(
-      (f) => f.id !== bot.id && f.alive && !(bot.team && f.team && bot.team === f.team),
-    );
+    const enemies: FighterSnapshot[] = [];
+    for (let i = 0; i < snapshot.fighters.length; i++) {
+      const f = snapshot.fighters[i];
+      if (f.id !== bot.id && f.alive && !(bot.team && f.team && bot.team === f.team)) {
+        enemies.push(f);
+      }
+    }
     const nearestEnemy = this.findClosestFighter(bot, enemies, snapshot.fighters.length >= 7);
 
     const huntRadius =
       personality === 'grappler'
         ? Math.max(7.0, tuning.koHuntRange * 1.4)
         : tuning.koHuntRange;
-    const koEnemy = this.findClosestFighter(
-      bot,
-      enemies.filter(
-        (e) =>
-          e.action === 'ko' &&
-          !e.grabbedById &&
-          arena.isOverSafeGround(e.x, e.z, 0.15) &&
-          this.distXZ(bot, e) <= huntRadius,
-      ),
-    );
-    const bruisedEnemy =
-      personality === 'grappler'
-        ? this.findClosestFighter(
-            bot,
-            enemies.filter(
-              (e) =>
-                e.action !== 'ko' &&
-                e.hp <= 55 &&
-                !e.grabbedById &&
-                this.distXZ(bot, e) <= 7.0,
-            ),
-          )
-        : null;
+    let koEnemy: FighterSnapshot | null = null;
+    let koBestDist = Infinity;
+    let bruisedEnemy: FighterSnapshot | null = null;
+    let bruisedBestDist = Infinity;
+    const checkBruised = personality === 'grappler';
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (e.grabbedById) continue;
+      const d = this.distXZ(bot, e);
+      if (e.action === 'ko') {
+        if (d <= huntRadius && d < koBestDist && arena.isOverSafeGround(e.x, e.z, 0.15)) {
+          koBestDist = d;
+          koEnemy = e;
+        }
+      } else if (checkBruised && e.hp <= 55 && d <= 7.0 && d < bruisedBestDist) {
+        bruisedBestDist = d;
+        bruisedEnemy = e;
+      }
+    }
 
     const safeAnchor = this.getSafeAnchor(bot, snapshot, arena);
 

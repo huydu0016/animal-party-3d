@@ -31,6 +31,7 @@ const cachedTextures = new Map<string, THREE.Texture>();
 const cachedMarqueeTextures = new Map<string, THREE.CanvasTexture>();
 let fallbackCycloramaGeo: THREE.BufferGeometry | null = null;
 let cachedMarqueeFaceGeo: THREE.BufferGeometry | null = null;
+let cachedSpotPoolGeo: THREE.BufferGeometry | null = null;
 let cachedEnvProbeImage: HTMLImageElement | null = null;
 let preloadPromise: Promise<void> | null = null;
 let preloadDone = false;
@@ -323,6 +324,8 @@ export function createStudioCycloramaBackdrop(opts: {
 
   const ditherTex = getStudioTexture('ditherNoise');
   const alphaMask = getStudioTexture('alphaMask');
+  const backdropGeo = cachedGeos.get(STUDIO_BACKDROP_URL);
+  const opacity = opts.opacity ?? 0.96;
 
   const mat = new THREE.MeshStandardMaterial({
     color: opts.colorHex ?? 0x1c253b,
@@ -334,15 +337,23 @@ export function createStudioCycloramaBackdrop(opts: {
     bumpScale: ditherTex ? 0.01 : 0,
     transparent: Boolean(alphaMask),
     depthWrite: !alphaMask,
-    opacity: opts.opacity ?? 0.96,
-    side: THREE.DoubleSide,
+    opacity,
+    // stage_backdrop.glb is 100% front-facing (3584/3584 tris); keep DoubleSide only for curved cylinder fallback
+    side: backdropGeo ? THREE.FrontSide : THREE.DoubleSide,
   });
 
   if (alphaMask) {
     mat.alphaMap = alphaMask;
   }
+  mat.userData = {
+    ...(mat.userData ?? {}),
+    isStudioCyclorama: true,
+    origAlphaMap: alphaMask ?? null,
+    origBumpMap: ditherTex ?? null,
+    origBumpScale: ditherTex ? 0.01 : 0,
+    origOpacity: opacity,
+  };
 
-  const backdropGeo = cachedGeos.get(STUDIO_BACKDROP_URL);
   if (backdropGeo) {
     const mesh = new THREE.Mesh(backdropGeo, mat);
     // stage_backdrop_plane.glb curves up at +Y_orig, which maps to -Z_world after -90 deg X rotation
@@ -376,8 +387,11 @@ export function createStudioSpotPool(
   opacity = 0.45
 ): THREE.Mesh {
   const spotTex = getStudioTexture('spotFalloff');
-  const geo = new THREE.CircleGeometry(radius, 36);
-  geo.rotateX(-Math.PI / 2);
+  if (!cachedSpotPoolGeo) {
+    const geo = new THREE.CircleGeometry(1, 36);
+    geo.rotateX(-Math.PI / 2);
+    cachedSpotPoolGeo = tagSharedGeo(geo);
+  }
   const mat = new THREE.MeshBasicMaterial({
     color: colorHex,
     map: spotTex ?? null,
@@ -386,7 +400,8 @@ export function createStudioSpotPool(
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
-  const mesh = new THREE.Mesh(geo, mat);
+  const mesh = new THREE.Mesh(cachedSpotPoolGeo, mat);
+  mesh.scale.set(radius, 1, radius);
   mesh.renderOrder = 2;
   return mesh;
 }

@@ -387,6 +387,11 @@ export class SceneManager {
   private lastSnapshotTick = -1;
   private lastSnapshotSimDt = 1 / 60;
   private snapshotAge = 0;
+  private netIntervalAvg = 1 / 60;
+  private netIntervalJitter = 0;
+  private shadowFrameCounter = 0;
+  private lastMatchFighterCount = 1;
+  private vfxPrewarmTimer: number | null = null;
 
   // Client-side local player prediction for zero-latency online feel
   private prevPredInput: PlayerInput | null = null;
@@ -790,29 +795,68 @@ export class SceneManager {
     this.applyCinemaGrading('menu');
     this.applySkyTheme('menu');
     this.arenaRenderer.setLightingQuality(this.graphicsQuality);
+    this.vfx.setQuality(this.graphicsQuality);
+    this.customModels.setQualityProfile(this.graphicsQuality, 1, true);
     this.resize();
+    this.vfxPrewarmTimer = window.setTimeout(() => {
+      this.vfxPrewarmTimer = null;
+      if (!this.disposed) {
+        this.vfx.prewarmCommonPopups();
+      }
+    }, 450);
+  }
+
+  public getRendererGpuName(): string {
+    try {
+      const gl = this.renderer.getContext();
+      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      if (dbg) {
+        const name = gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL);
+        if (typeof name === 'string') return name;
+      }
+      const fallback = gl.getParameter(gl.RENDERER);
+      return typeof fallback === 'string' ? fallback : '';
+    } catch {
+      return '';
+    }
+  }
+
+  private resolvePixelRatio(quality: GraphicsQuality, mode: SceneMode): number {
+    if (quality === 'smooth') return 1;
+    const rawDpr = window.devicePixelRatio || 1;
+    if (quality === 'ultra') {
+      const cap = mode === 'match' ? 1.25 : 1.5;
+      return Math.min(rawDpr, cap);
+    }
+    const isHighResViewport =
+      typeof window !== 'undefined' && window.innerWidth * window.innerHeight > 1920 * 1080;
+    const cap = mode === 'match' && isHighResViewport ? 1.0 : 1.25;
+    return Math.min(rawDpr, cap);
   }
 
   public setGraphicsQuality(quality: GraphicsQuality): void {
     this.graphicsQuality = quality;
     const isHighOrUltra = quality !== 'smooth';
+    const isUltra = quality === 'ultra';
+    this.vfx.setQuality(quality);
+    this.customModels.setQualityProfile(
+      quality,
+      this.mode === 'menu' ? 1 : this.lastMatchFighterCount,
+      this.mode === 'menu'
+    );
+
     if (isHighOrUltra) {
-      const cap =
-        quality === 'ultra'
-          ? this.mode === 'match'
-            ? 1.5
-            : 1.75
-          : this.mode === 'match'
-          ? 1.25
-          : 1.5;
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap));
+      this.renderer.setPixelRatio(this.resolvePixelRatio(quality, this.mode));
       this.renderer.shadowMap.enabled = true;
       this.sunLight.castShadow = true;
-      if (this.sunLight.shadow.mapSize.x !== 2048) {
-        this.sunLight.shadow.mapSize.set(2048, 2048);
+      const targetShadowSize = isUltra ? 2048 : 1024;
+      if (this.sunLight.shadow.mapSize.x !== targetShadowSize) {
+        this.sunLight.shadow.mapSize.set(targetShadowSize, targetShadowSize);
         this.sunLight.shadow.map?.dispose();
         this.sunLight.shadow.map = null;
       }
+      const throttleShadows = !isUltra && this.mode === 'match' && this.lastMatchFighterCount > 6;
+      this.renderer.shadowMap.autoUpdate = !throttleShadows;
       this.renderer.shadowMap.needsUpdate = true;
       const envKey =
         this.mode === 'match'
@@ -828,14 +872,15 @@ export class SceneManager {
     } else {
       this.renderer.setPixelRatio(1);
       this.renderer.shadowMap.enabled = false;
+      this.renderer.shadowMap.autoUpdate = false;
       this.sunLight.castShadow = false;
       this.scene.environment = null;
     }
     if (this.cinemaPass) {
-      this.cinemaPass.enabled = quality === 'ultra';
+      this.cinemaPass.enabled = isUltra;
     }
     if (this.fxaaPass) {
-      this.fxaaPass.enabled = isHighOrUltra;
+      this.fxaaPass.enabled = isUltra;
     }
     this.weatherGroup.visible = isHighOrUltra;
     this.applySnowVisibility();
@@ -869,9 +914,11 @@ export class SceneManager {
     this.matchGroup.visible = false;
     this.podiumGroup.visible = false;
     this.renderer.domElement.style.cursor = 'grab';
+    this.lastMatchFighterCount = 1;
+    this.customModels.setQualityProfile(this.graphicsQuality, 1, true);
     if (this.graphicsQuality !== 'smooth') {
-      const cap = this.graphicsQuality === 'ultra' ? 1.75 : 1.5;
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap));
+      this.renderer.shadowMap.autoUpdate = true;
+      this.renderer.setPixelRatio(this.resolvePixelRatio(this.graphicsQuality, 'menu'));
       this.resize();
     }
 
@@ -1152,8 +1199,8 @@ export class SceneManager {
     this.renderer.domElement.style.cursor = '';
 
     if (this.graphicsQuality !== 'smooth') {
-      const cap = this.graphicsQuality === 'ultra' ? 1.5 : 1.25;
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap));
+      this.renderer.shadowMap.autoUpdate = true;
+      this.renderer.setPixelRatio(this.resolvePixelRatio(this.graphicsQuality, 'match'));
       this.resize();
     }
 
@@ -1222,8 +1269,8 @@ export class SceneManager {
       this.editorAutoSpinPause = 0;
 
       if (this.graphicsQuality !== 'smooth') {
-        const cap = this.graphicsQuality === 'ultra' ? 1.75 : 1.5;
-        this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap));
+        this.renderer.shadowMap.autoUpdate = true;
+        this.renderer.setPixelRatio(this.resolvePixelRatio(this.graphicsQuality, 'editor'));
         this.resize();
       }
       if (this.camera.fov !== 45) {
@@ -1270,9 +1317,12 @@ export class SceneManager {
     this.menuDragging = false;
     this.renderer.domElement.style.cursor = '';
 
+    const podiumCount = Math.max(1, Math.min(3, snapshot.fighters.length));
+    this.lastMatchFighterCount = podiumCount;
+    this.customModels.setQualityProfile(this.graphicsQuality, podiumCount, false);
     if (this.graphicsQuality !== 'smooth') {
-      const cap = this.graphicsQuality === 'ultra' ? 1.75 : 1.5;
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap));
+      this.renderer.shadowMap.autoUpdate = true;
+      this.renderer.setPixelRatio(this.resolvePixelRatio(this.graphicsQuality, 'podium'));
       this.resize();
     }
 
@@ -1460,8 +1510,28 @@ export class SceneManager {
     }
 
     this.latestHazard = snapshot.hazard;
+    const fighterCount = snapshot.fighters.length;
+    this.lastMatchFighterCount = fighterCount;
+    this.customModels.setQualityProfile(this.graphicsQuality, fighterCount, false);
+    if (this.graphicsQuality === 'high' && this.renderer.shadowMap.enabled) {
+      if (fighterCount > 6) {
+        this.renderer.shadowMap.autoUpdate = false;
+        this.shadowFrameCounter = (this.shadowFrameCounter + 1) & 1;
+        if (this.shadowFrameCounter === 0) {
+          this.renderer.shadowMap.needsUpdate = true;
+        }
+      } else if (!this.renderer.shadowMap.autoUpdate) {
+        this.renderer.shadowMap.autoUpdate = true;
+        this.renderer.shadowMap.needsUpdate = true;
+      }
+    }
+
     const isNewSnapshot = snapshot !== this.lastSnapshotRef;
     if (isNewSnapshot) {
+      const arrivalDt = Math.max(1 / 240, Math.min(0.25, this.snapshotAge + dt));
+      this.netIntervalAvg = this.netIntervalAvg * 0.85 + arrivalDt * 0.15;
+      this.netIntervalJitter =
+        this.netIntervalJitter * 0.8 + Math.abs(arrivalDt - this.netIntervalAvg) * 0.2;
       if (
         snapshot.tick !== undefined &&
         this.lastSnapshotTick >= 0 &&
@@ -1472,7 +1542,7 @@ export class SceneManager {
           Math.min(0.1, (snapshot.tick - this.lastSnapshotTick) * (1 / 60))
         );
       } else {
-        this.lastSnapshotSimDt = Math.max(1 / 120, Math.min(0.08, this.snapshotAge + dt));
+        this.lastSnapshotSimDt = Math.max(1 / 120, Math.min(0.08, arrivalDt));
       }
       this.lastSnapshotRef = snapshot;
       this.lastSnapshotTick = snapshot.tick ?? -1;
@@ -1480,7 +1550,9 @@ export class SceneManager {
     } else {
       this.snapshotAge = Math.min(0.12, this.snapshotAge + dt);
     }
-    const lead = Math.min(this.snapshotAge, 0.055);
+    const jitterFactor = THREE.MathUtils.clamp((this.netIntervalJitter - 0.008) / 0.045, 0, 1);
+    const maxLead = THREE.MathUtils.lerp(0.055, 0.026, jitterFactor);
+    const lead = Math.min(this.snapshotAge, maxLead);
 
     if (isNewSnapshot || snapshot.slowMoTimer !== undefined) {
       this.slowMoTimer = snapshot.slowMoTimer ?? 0;
@@ -1983,7 +2055,9 @@ export class SceneManager {
               interp.pos.set(predX, predY, predZ);
               interp.facing = f.facing;
             } else {
-              const blendRate = isLocal ? 22 : 18;
+              const blendRate = isLocal
+                ? THREE.MathUtils.lerp(22, 16, jitterFactor)
+                : THREE.MathUtils.lerp(18, 12.5, jitterFactor);
               const alpha = 1 - Math.exp(-blendRate * dt);
               interp.pos.x += dx * alpha;
               interp.pos.y += dy * alpha;
@@ -2733,7 +2807,7 @@ export class SceneManager {
       this.cinemaPass.uniforms['uLetterbox'].value =
         this.mode === 'match' ? this.letterboxCurrent : 0;
     }
-    if (this.graphicsQuality !== 'smooth' && this.composer && this.composerEnabled) {
+    if (this.graphicsQuality === 'ultra' && this.composer && this.composerEnabled) {
       try {
         this.composer.render();
         return;
@@ -2753,9 +2827,16 @@ export class SceneManager {
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height, false);
     const dpr = this.renderer.getPixelRatio();
-    if (this.composer && this.composerEnabled) {
+    if (this.composer && this.composerEnabled && this.graphicsQuality === 'ultra') {
       this.composer.setPixelRatio(dpr);
       this.composer.setSize(width, height);
+      if (this.bloomPass) {
+        // Half-resolution bloom: visually identical studio glow at ~60% lower GPU fillrate
+        this.bloomPass.setSize(
+          Math.max(1, Math.floor(width * dpr * 0.5)),
+          Math.max(1, Math.floor(height * dpr * 0.5))
+        );
+      }
     }
     if (this.fxaaPass) {
       this.fxaaPass.uniforms['resolution'].value.set(1 / (width * dpr), 1 / (height * dpr));
@@ -2780,6 +2861,10 @@ export class SceneManager {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    if (this.vfxPrewarmTimer !== null) {
+      window.clearTimeout(this.vfxPrewarmTimer);
+      this.vfxPrewarmTimer = null;
+    }
     this.onAnimalModelReady = null;
     this.onManifestSettled = null;
 
@@ -5136,6 +5221,9 @@ export class SceneManager {
     this.lastSnapshotTick = -1;
     this.lastSnapshotSimDt = 1 / 60;
     this.snapshotAge = 0;
+    this.netIntervalAvg = 1 / 60;
+    this.netIntervalJitter = 0;
+    this.shadowFrameCounter = 0;
     this.prevPredInput = null;
     this.pendingPredInputs = [];
     this.localPredAction = null;

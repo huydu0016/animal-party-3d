@@ -3,9 +3,50 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import { WebSocketServer } from 'ws';
 import type { LanInfo } from '../shared/types';
 import { RoomManager } from './RoomManager';
+
+const COMPRESSIBLE_EXTS = new Set(['.html', '.js', '.mjs', '.css', '.svg', '.json', '.webmanifest']);
+const MAX_GZIP_CACHE_BYTES = 8 * 1024 * 1024;
+const MAX_STATIC_CACHE_ENTRIES = 64;
+
+interface CachedStaticAsset {
+  mtimeMs: number;
+  size: number;
+  etag: string;
+  raw: Buffer;
+  gzip: Buffer | null;
+}
+
+const staticAssetCache = new Map<string, CachedStaticAsset>();
+
+function buildWeakOrStrongEtag(size: number, mtimeMs: number): string {
+  return `"${size.toString(16)}-${Math.floor(mtimeMs).toString(16)}"`;
+}
+
+function getCachedStaticAsset(filePath: string, stat: fs.Stats): CachedStaticAsset {
+  const cached = staticAssetCache.get(filePath);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    return cached;
+  }
+  const raw = fs.readFileSync(filePath);
+  const gzip = raw.length >= 1024 ? gzipSync(raw, { level: 6 }) : null;
+  const entry: CachedStaticAsset = {
+    mtimeMs: stat.mtimeMs,
+    size: stat.size,
+    etag: buildWeakOrStrongEtag(stat.size, stat.mtimeMs),
+    raw,
+    gzip: gzip && gzip.length < raw.length ? gzip : null,
+  };
+  if (staticAssetCache.size >= MAX_STATIC_CACHE_ENTRIES && !staticAssetCache.has(filePath)) {
+    const oldestKey = staticAssetCache.keys().next().value;
+    if (oldestKey) staticAssetCache.delete(oldestKey);
+  }
+  staticAssetCache.set(filePath, entry);
+  return entry;
+}
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -65,14 +106,19 @@ function resolvePublicDir(): string | null {
   return null;
 }
 
-function tryServeFromDir(rootDir: string, relPath: string, res: http.ServerResponse): boolean {
+function tryServeFromDir(
+  rootDir: string,
+  relPath: string,
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+): boolean {
   if (relPath.includes('\0')) return false;
   try {
     const candidatePath = path.resolve(rootDir, relPath);
     const insideRoot =
       candidatePath === rootDir || candidatePath.startsWith(rootDir + path.sep);
     if (insideRoot && fs.existsSync(candidatePath) && fs.statSync(candidatePath).isFile()) {
-      sendFile(res, candidatePath);
+      sendFile(req, res, candidatePath);
       return true;
     }
   } catch {
@@ -115,19 +161,71 @@ function getLanIps(): string[] {
   return ips;
 }
 
-function sendFile(res: http.ServerResponse, filePath: string): void {
+function sendFile(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  filePath: string,
+): void {
   const ext = path.extname(filePath).toLowerCase();
   const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
-  const headers: Record<string, string> = { 'Content-Type': contentType };
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(filePath);
+  } catch {
+    if (!res.headersSent) {
+      res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'Not Found' }));
+    }
+    return;
+  }
+
+  const etag = buildWeakOrStrongEtag(stat.size, stat.mtimeMs);
+  const headers: Record<string, string> = {
+    'Content-Type': contentType,
+    ETag: etag,
+  };
+
+  const isModelsAsset = /[\\/]models[\\/]/.test(filePath);
   if (
     ext === '.html' ||
-    /[\\/]models[\\/]/.test(filePath) ||
     /(?:^|[\\/])(sw\.js|manifest\.webmanifest)$/.test(filePath)
   ) {
     headers['Cache-Control'] = 'no-cache, no-store, must-revalidate';
   } else if (/[\\/]assets[\\/]/.test(filePath)) {
     headers['Cache-Control'] = 'public, max-age=31536000, immutable';
+  } else if (isModelsAsset) {
+    headers['Cache-Control'] = 'public, max-age=3600, must-revalidate';
+  } else {
+    headers['Cache-Control'] = 'public, max-age=300';
   }
+
+  const ifNoneMatch = req.headers['if-none-match'];
+  if (typeof ifNoneMatch === 'string' && ifNoneMatch.trim() === etag) {
+    res.writeHead(304, headers);
+    res.end();
+    return;
+  }
+
+  if (COMPRESSIBLE_EXTS.has(ext) && stat.size <= MAX_GZIP_CACHE_BYTES) {
+    try {
+      const entry = getCachedStaticAsset(filePath, stat);
+      const acceptEncoding = String(req.headers['accept-encoding'] ?? '').toLowerCase();
+      const useGzip = Boolean(entry.gzip && acceptEncoding.includes('gzip'));
+      const body = useGzip ? entry.gzip! : entry.raw;
+      headers['Vary'] = 'Accept-Encoding';
+      if (useGzip) {
+        headers['Content-Encoding'] = 'gzip';
+      }
+      headers['Content-Length'] = String(body.length);
+      res.writeHead(200, headers);
+      res.end(body);
+      return;
+    } catch {
+      // Fall through to streaming on transient read error
+    }
+  }
+
+  headers['Content-Length'] = String(stat.size);
   const stream = fs.createReadStream(filePath);
   stream.on('error', () => {
     if (!res.headersSent) {
@@ -190,14 +288,14 @@ const server = http.createServer((req, res) => {
 
     const relPath = decodedPath === '/' ? 'index.html' : decodedPath.replace(/^\/+/, '');
 
-    if (clientDistDir && tryServeFromDir(clientDistDir, relPath, res)) {
+    if (clientDistDir && tryServeFromDir(clientDistDir, relPath, req, res)) {
       return;
     }
 
     // Fallback to public/models/* if dist/client/models does not have the requested model asset
     if (decodedPath.startsWith('/models/')) {
       const publicDir = resolvePublicDir();
-      if (publicDir && tryServeFromDir(publicDir, relPath, res)) {
+      if (publicDir && tryServeFromDir(publicDir, relPath, req, res)) {
         return;
       }
       res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -209,7 +307,7 @@ const server = http.createServer((req, res) => {
     if (clientDistDir) {
       const indexPath = path.join(clientDistDir, 'index.html');
       if (fs.existsSync(indexPath)) {
-        sendFile(res, indexPath);
+        sendFile(req, res, indexPath);
         return;
       }
     }

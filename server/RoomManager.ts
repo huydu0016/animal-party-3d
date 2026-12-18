@@ -13,7 +13,6 @@ import type {
   CustomMatchRules,
   GameMode,
   GameSnapshot,
-  HazardSnapshot,
   LobbyChatMessage,
   LobbyPlayer,
   LobbySettings,
@@ -54,10 +53,19 @@ import {
   WEAPON_TYPES,
 } from '../shared/constants';
 import { GameSimulation } from '../shared/simulation/GameSimulation';
+import {
+  createWireSnapshotEncoder,
+  type WireSnapshot,
+  type WireSnapshotEncoder,
+} from '../shared/snapshotCodec';
 
 const ROOM_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const BROADCAST_INTERVAL = 1 / 40;
-const PLAZA_BROADCAST_INTERVAL = 1 / 25;
+const MATCH_BROADCAST_INTERVAL_FAST = 1 / 30;
+const MATCH_BROADCAST_INTERVAL_HEAVY = 1 / 25;
+const PLAZA_BROADCAST_INTERVAL = 1 / 15;
+const PLAZA_STEP_INTERVAL = 1 / 30;
+const SERVER_MAX_SIM_STEPS = 2;
+const WS_BACKPRESSURE_LIMIT_BYTES = 32 * 1024;
 const MAX_ROOM_PLAYERS = 12;
 const CUSTOM_MAP_THEMES: CustomMapTheme[] = ['ocean', 'lava', 'space', 'candy', 'ice'];
 const CUSTOM_MAP_PIECE_KINDS: CustomMapPieceKind[] = [
@@ -76,336 +84,25 @@ function r2(n: number): number {
   return Math.round(n * 100) / 100 || 0;
 }
 
-function compactHazard(h: HazardSnapshot): HazardSnapshot {
-  if (h.map === 'submarine') {
-    return { ...h, waterLevel: r2(h.waterLevel) };
+function isDroppablePeriodicWireSnapshot(wire: WireSnapshot): boolean {
+  if (wire._f === 1) return false;
+  if (wire.phase && wire.phase !== 'playing') return false;
+  if (wire.events && wire.events.length > 0) return false;
+  if (
+    wire.mapProps !== undefined ||
+    wire.destructibleTiles !== undefined ||
+    wire.teamScores !== undefined ||
+    wire.matchStats !== undefined ||
+    wire.sessionLeaderboard !== undefined ||
+    wire.awards !== undefined ||
+    wire.mapVote !== undefined
+  ) {
+    return false;
   }
-  if (h.map === 'iceberg') {
-    return {
-      ...h,
-      tiles: h.tiles.map((t) => ({
-        ...t,
-        x: r2(t.x),
-        z: r2(t.z),
-        sinkY: r2(t.sinkY),
-      })),
-    };
+  for (let i = 0; i < wire.fighters.length; i++) {
+    if (wire.fighters[i].m) return false;
   }
-  if (h.map === 'train') {
-    return {
-      ...h,
-      speed: r2(h.speed),
-      swayX: r2(h.swayX),
-      tunnelX: r2(h.tunnelX),
-    };
-  }
-  if (h.map === 'volcano') {
-    return {
-      ...h,
-      lavaLevel: r2(h.lavaLevel),
-      geysers: h.geysers.map((g) => ({
-        ...g,
-        x: r2(g.x),
-        z: r2(g.z),
-        timer: r2(g.timer),
-      })),
-    };
-  }
-  if (h.map === 'stadium') {
-    return {
-      ...h,
-      goalFlashTimer: r2(h.goalFlashTimer),
-    };
-  }
-  if (h.map === 'hotpot') {
-    return {
-      ...h,
-      time: r2(h.time),
-      steamIntensity: r2(h.steamIntensity),
-    };
-  }
-  if (h.map === 'pirate') {
-    return {
-      ...h,
-      time: r2(h.time),
-      waveRoll: r2(h.waveRoll),
-      cannonCooldown: r2(h.cannonCooldown),
-    };
-  }
-  if (h.map === 'blackhole') {
-    return {
-      ...h,
-      time: r2(h.time),
-      pullStrength: r2(h.pullStrength),
-      timeToNext: r2(h.timeToNext),
-    };
-  }
-  if (h.map === 'candy_factory') {
-    return {
-      ...h,
-      time: r2(h.time),
-      beltOffset: r2(h.beltOffset),
-    };
-  }
-  if (h.map === 'ice_rink') {
-    return {
-      ...h,
-      time: r2(h.time),
-      goalFlashTimer: r2(h.goalFlashTimer),
-    };
-  }
-  if (h.map === 'gauntlet') {
-    return {
-      ...h,
-      time: r2(h.time),
-      sweeperAngle1: r2(h.sweeperAngle1),
-      sweeperAngle2: r2(h.sweeperAngle2),
-      hammerAngle1: r2(h.hammerAngle1),
-      hammerAngle2: r2(h.hammerAngle2),
-      beltOffset: r2(h.beltOffset),
-    };
-  }
-  if (h.map === 'sky_tower') {
-    return {
-      ...h,
-      time: r2(h.time),
-    };
-  }
-  if (h.map === 'plaza') {
-    return {
-      ...h,
-      time: r2(h.time),
-      padVotes: h.padVotes.map((pv) => ({
-        ...pv,
-        x: r2(pv.x),
-        z: r2(pv.z),
-      })),
-    };
-  }
-  if (h.map === 'custom') {
-    return {
-      ...h,
-      time: r2(h.time),
-    };
-  }
-  if (h.map === 'north_pole') {
-    return {
-      ...h,
-      time: r2(h.time),
-      beltOffset: r2(h.beltOffset),
-      sleighX: r2(h.sleighX),
-      sleighZ: r2(h.sleighZ),
-      hearthRadius: r2(h.hearthRadius),
-    };
-  }
-  if (h.map === 'studio') {
-    return {
-      ...h,
-      time: r2(h.time),
-      spotlightAngle: r2(h.spotlightAngle),
-      flashPulse: r2(h.flashPulse),
-    };
-  }
-  return {
-    ...h,
-    windX: r2(h.windX),
-    windZ: r2(h.windZ),
-    windStrength: r2(h.windStrength),
-    planeTiltZ: r2(h.planeTiltZ),
-  };
-}
-
-function compactSnapshot(s: GameSnapshot): GameSnapshot {
-  const roundedProgress = s.koth
-    ? Object.fromEntries(
-        Object.entries(s.koth.progressByKey).map(([k, v]) => [k, r2(v)]),
-      )
-    : undefined;
-
-  return {
-    ...s,
-    roundTimer: r2(s.roundTimer),
-    phaseTimer: r2(s.phaseTimer),
-    slowMoTimer: s.slowMoTimer !== undefined ? r2(s.slowMoTimer) : undefined,
-    podiumBrawlTimer: s.podiumBrawlTimer !== undefined ? r2(s.podiumBrawlTimer) : undefined,
-    fogRadius: s.fogRadius !== undefined && s.fogRadius !== null ? r2(s.fogRadius) : s.fogRadius,
-    activeMutator: s.activeMutator
-      ? {
-          ...s.activeMutator,
-          timeLeft: r2(s.activeMutator.timeLeft),
-        }
-      : s.activeMutator,
-    fighters: s.fighters.map((f) => ({
-      ...f,
-      x: r2(f.x),
-      y: r2(f.y),
-      z: r2(f.z),
-      vx: r2(f.vx),
-      vy: r2(f.vy),
-      vz: r2(f.vz),
-      facing: r2(f.facing),
-      tiltX: r2(f.tiltX),
-      tiltZ: r2(f.tiltZ),
-      spinY: r2(f.spinY),
-      stamina: r2(f.stamina),
-      hp: r2(f.hp),
-      koTimer: r2(f.koTimer),
-      actionTimer: r2(f.actionTimer),
-      powerTimer: r2(f.powerTimer),
-      emoteTimer: r2(f.emoteTimer),
-      invulnTimer: r2(f.invulnTimer),
-      frozenTimer: f.frozenTimer !== undefined ? r2(f.frozenTimer) : undefined,
-      shockedTimer: f.shockedTimer !== undefined ? r2(f.shockedTimer) : undefined,
-      struggleProgress: f.struggleProgress !== undefined ? r2(f.struggleProgress) : undefined,
-      chargeRatio: f.chargeRatio !== undefined ? r2(f.chargeRatio) : undefined,
-      guardHp: f.guardHp !== undefined ? r2(f.guardHp) : undefined,
-      dodgeTimer: f.dodgeTimer !== undefined ? r2(f.dodgeTimer) : undefined,
-      sizeScale: f.sizeScale !== undefined ? r2(f.sizeScale) : undefined,
-      stumbleTimer: f.stumbleTimer !== undefined ? r2(f.stumbleTimer) : undefined,
-      chillProgress: f.chillProgress !== undefined ? r2(f.chillProgress) : undefined,
-      ultCharge: f.ultCharge !== undefined ? r2(f.ultCharge) : undefined,
-      ultActiveTimer: f.ultActiveTimer !== undefined ? r2(f.ultActiveTimer) : undefined,
-      downedTimer: f.downedTimer !== undefined ? r2(f.downedTimer) : undefined,
-      reviveProgress: f.reviveProgress !== undefined ? r2(f.reviveProgress) : undefined,
-      raceProgress: f.raceProgress !== undefined ? r2(f.raceProgress) : undefined,
-    })),
-    weapons: s.weapons.map((w) => ({
-      ...w,
-      x: r2(w.x),
-      y: r2(w.y),
-      z: r2(w.z),
-      vx: r2(w.vx),
-      vy: r2(w.vy),
-      vz: r2(w.vz),
-      rotY: r2(w.rotY),
-      fuseTimer: r2(w.fuseTimer),
-      maxFuse: r2(w.maxFuse),
-      dropTargetY: r2(w.dropTargetY),
-    })),
-    projectiles: s.projectiles
-      ? s.projectiles.map((p) => ({
-          ...p,
-          x: r2(p.x),
-          y: r2(p.y),
-          z: r2(p.z),
-          vx: r2(p.vx),
-          vy: r2(p.vy),
-          vz: r2(p.vz),
-          rotY: r2(p.rotY),
-          fuseTimer: p.fuseTimer !== undefined ? r2(p.fuseTimer) : undefined,
-        }))
-      : undefined,
-    candies: s.candies
-      ? s.candies.map((cd) => ({
-          ...cd,
-          x: r2(cd.x),
-          y: r2(cd.y),
-          z: r2(cd.z),
-          vx: r2(cd.vx),
-          vy: r2(cd.vy),
-          vz: r2(cd.vz),
-          yaw: r2(cd.yaw),
-        }))
-      : undefined,
-    mapVote: s.mapVote
-      ? {
-          ...s.mapVote,
-          countdown: r2(s.mapVote.countdown),
-        }
-      : s.mapVote,
-    crates: s.crates
-      ? s.crates.map((c) => ({
-          ...c,
-          x: r2(c.x),
-          y: r2(c.y),
-          z: r2(c.z),
-          vx: r2(c.vx),
-          vy: r2(c.vy),
-          vz: r2(c.vz),
-          hp: r2(c.hp),
-          yaw: r2(c.yaw),
-        }))
-      : undefined,
-    mapProps: s.mapProps
-      ? s.mapProps.map((mp) => ({
-          ...mp,
-          x: r2(mp.x),
-          y: r2(mp.y),
-          z: r2(mp.z),
-          rotY: r2(mp.rotY),
-          cooldown: r2(mp.cooldown),
-          activeTimer: mp.activeTimer !== undefined ? r2(mp.activeTimer) : undefined,
-        }))
-      : undefined,
-    ball: s.ball
-      ? {
-          ...s.ball,
-          x: r2(s.ball.x),
-          y: r2(s.ball.y),
-          z: r2(s.ball.z),
-          vx: r2(s.ball.vx),
-          vy: r2(s.ball.vy),
-          vz: r2(s.ball.vz),
-          radius: r2(s.ball.radius),
-          spinX: r2(s.ball.spinX),
-          spinZ: r2(s.ball.spinZ),
-        }
-      : s.ball,
-    koth:
-      s.koth && roundedProgress
-        ? {
-            ...s.koth,
-            x: r2(s.koth.x),
-            y: r2(s.koth.y),
-            z: r2(s.koth.z),
-            radius: r2(s.koth.radius),
-            progressByKey: roundedProgress,
-          }
-        : s.koth,
-    boss: s.boss
-      ? {
-          ...s.boss,
-          x: r2(s.boss.x),
-          y: r2(s.boss.y),
-          z: r2(s.boss.z),
-          facing: r2(s.boss.facing),
-          hp: r2(s.boss.hp),
-          maxHp: r2(s.boss.maxHp),
-          actionTimer: r2(s.boss.actionTimer),
-          stunnedTimer: r2(s.boss.stunnedTimer),
-          telegraphs: s.boss.telegraphs.map((t) => ({
-            ...t,
-            x: r2(t.x),
-            y: r2(t.y),
-            z: r2(t.z),
-            radius: r2(t.radius),
-            angle: t.angle !== undefined ? r2(t.angle) : undefined,
-            length: t.length !== undefined ? r2(t.length) : undefined,
-            progress: r2(t.progress),
-          })),
-        }
-      : s.boss,
-    destructibleTiles: s.destructibleTiles
-      ? s.destructibleTiles.map((dt) => ({
-          ...dt,
-          x: r2(dt.x),
-          y: r2(dt.y),
-          z: r2(dt.z),
-          wx: r2(dt.wx),
-          wz: r2(dt.wz),
-          hp: r2(dt.hp),
-          maxHp: r2(dt.maxHp),
-        }))
-      : undefined,
-    hazard: compactHazard(s.hazard),
-    events: s.events.map((e) => ({
-      ...e,
-      x: r2(e.x),
-      y: r2(e.y),
-      z: r2(e.z),
-      intensity: e.intensity !== undefined ? r2(e.intensity) : undefined,
-    })),
-  };
+  return true;
 }
 
 interface RoomPlayer extends LobbyPlayer {
@@ -426,7 +123,10 @@ interface Room {
   settings: LobbySettings;
   players: RoomPlayer[];
   simulation: GameSimulation | null;
+  snapshotEncoder: WireSnapshotEncoder;
   plazaSim: GameSimulation | null;
+  plazaEncoder: WireSnapshotEncoder;
+  plazaStepAccum: number;
   plazaBroadcastAccum: number;
   plazaLastMapSync: string | null;
   lastTickMs: number;
@@ -434,6 +134,7 @@ interface Room {
   voteRematchTimer: number;
   voteRematchWinner: MapId | null;
   sessionLeaderboard: Map<string, SessionLeaderEntry>;
+  leaderboardCache: SessionLeaderEntry[] | null;
   matchAppliedStats: Map<string, { kos: number; selfBonks: number }>;
   matchOutcomeRecorded: boolean;
 }
@@ -448,11 +149,10 @@ export class RoomManager {
   private sessions = new Map<WebSocket, ClientSession>();
   private playerSeq = 0;
   private chatSeq = 0;
-  private tickHandle: ReturnType<typeof setInterval>;
+  private tickHandle: ReturnType<typeof setInterval> | null = null;
   private pingHandle: ReturnType<typeof setInterval>;
 
   constructor() {
-    this.tickHandle = setInterval(() => this.tickAllRooms(), 1000 / 60);
     this.pingHandle = setInterval(() => {
       for (const ws of this.sessions.keys()) {
         if (ws.readyState === WebSocket.OPEN) {
@@ -464,6 +164,19 @@ export class RoomManager {
         }
       }
     }, 25000);
+  }
+
+  private ensureTickLoop(): void {
+    if (this.tickHandle === null && this.rooms.size > 0) {
+      this.tickHandle = setInterval(() => this.tickAllRooms(), 1000 / 60);
+    }
+  }
+
+  private stopTickLoopIfEmpty(): void {
+    if (this.tickHandle !== null && this.rooms.size === 0) {
+      clearInterval(this.tickHandle);
+      this.tickHandle = null;
+    }
   }
 
   handleConnection(ws: WebSocket): void {
@@ -484,6 +197,26 @@ export class RoomManager {
   }
 
   private handleRawMessage(ws: WebSocket, raw: string): void {
+    // Fast-path ping/pong responder (zero router/stringify allocations)
+    if (raw.length < 64 && raw.startsWith('{"type":"ping"')) {
+      try {
+        const parsed = JSON.parse(raw) as { type?: unknown; t?: unknown };
+        if (parsed && parsed.type === 'ping') {
+          const t = typeof parsed.t === 'number' && Number.isFinite(parsed.t) ? parsed.t : 0;
+          if (ws.readyState === WebSocket.OPEN) {
+            try {
+              ws.send(`{"type":"pong","t":${t}}`);
+            } catch {
+              // ignore closed socket race
+            }
+          }
+          return;
+        }
+      } catch {
+        // fall through to standard invalid-JSON error path
+      }
+    }
+
     let msg: ClientMessage;
     try {
       msg = JSON.parse(raw) as ClientMessage;
@@ -568,7 +301,10 @@ export class RoomManager {
           },
           players: [hostPlayer],
           simulation: null,
+          snapshotEncoder: createWireSnapshotEncoder(),
           plazaSim: null,
+          plazaEncoder: createWireSnapshotEncoder(),
+          plazaStepAccum: 0,
           plazaBroadcastAccum: 0,
           plazaLastMapSync: null,
           lastTickMs: Date.now(),
@@ -576,11 +312,13 @@ export class RoomManager {
           voteRematchTimer: 0,
           voteRematchWinner: null,
           sessionLeaderboard,
+          leaderboardCache: null,
           matchAppliedStats: new Map(),
           matchOutcomeRecorded: false,
         };
 
         this.rooms.set(code, room);
+        this.ensureTickLoop();
         session.roomCode = code;
         this.ensurePlazaSim(room);
         const lobby = this.toLobbyState(room);
@@ -593,10 +331,7 @@ export class RoomManager {
         if (room.plazaSim) {
           const snap = room.plazaSim.flushSnapshot();
           snap.isPlaza = true;
-          this.send(ws, {
-            type: 'game_snapshot',
-            snapshot: compactSnapshot(snap),
-          });
+          this.sendWireSnapshot(ws, room.plazaEncoder.encode(snap, true));
         }
         break;
       }
@@ -692,10 +427,7 @@ export class RoomManager {
         if (room.plazaSim) {
           const snap = room.plazaSim.flushSnapshot();
           snap.isPlaza = true;
-          this.send(ws, {
-            type: 'game_snapshot',
-            snapshot: compactSnapshot(snap),
-          });
+          this.broadcastWireSnapshot(room, room.plazaEncoder.encode(snap, true), true);
         }
         break;
       }
@@ -707,7 +439,10 @@ export class RoomManager {
         if (!player) return;
         player.animal = this.sanitizeAnimal(msg.animal);
         const leaderEntry = room.sessionLeaderboard.get(player.id);
-        if (leaderEntry) leaderEntry.animal = player.animal;
+        if (leaderEntry) {
+          leaderEntry.animal = player.animal;
+          room.leaderboardCache = null;
+        }
         this.syncPlazaIfLobby(room);
         this.broadcastLobby(room);
         break;
@@ -935,6 +670,7 @@ export class RoomManager {
             : { ...DEFAULT_CUSTOM_RULES },
         });
         this.applyStreakFlags(room);
+        room.snapshotEncoder.reset();
         room.phase = 'playing';
         room.lastTickMs = Date.now();
         room.broadcastAccum = 0;
@@ -942,10 +678,8 @@ export class RoomManager {
         room.voteRematchWinner = null;
 
         this.broadcastLobby(room);
-        this.broadcastToRoom(room, {
-          type: 'game_snapshot',
-          snapshot: compactSnapshot(this.enrichSnapshot(room, room.simulation.flushSnapshot())),
-        });
+        const initSnap = this.enrichSnapshotInPlace(room, room.simulation.flushSnapshot());
+        this.broadcastWireSnapshot(room, room.snapshotEncoder.encode(initSnap, true), true);
         break;
       }
 
@@ -1020,13 +754,12 @@ export class RoomManager {
             : { ...DEFAULT_CUSTOM_RULES },
         });
         this.applyStreakFlags(room);
+        room.snapshotEncoder.reset();
         room.lastTickMs = Date.now();
         room.broadcastAccum = 0;
         this.broadcastLobby(room);
-        this.broadcastToRoom(room, {
-          type: 'game_snapshot',
-          snapshot: compactSnapshot(this.enrichSnapshot(room, room.simulation.flushSnapshot())),
-        });
+        const rematchSnap = this.enrichSnapshotInPlace(room, room.simulation.flushSnapshot());
+        this.broadcastWireSnapshot(room, room.snapshotEncoder.encode(rematchSnap, true), true);
         break;
       }
 
@@ -1036,10 +769,8 @@ export class RoomManager {
         const votedMap = this.sanitizeMapChoice(msg.map);
         if (votedMap === 'random') return;
         room.simulation.castMapVote(session.playerId, votedMap);
-        this.broadcastToRoom(room, {
-          type: 'game_snapshot',
-          snapshot: compactSnapshot(this.enrichSnapshot(room, room.simulation.flushSnapshot())),
-        });
+        const voteSnap = this.enrichSnapshotInPlace(room, room.simulation.flushSnapshot());
+        this.broadcastWireSnapshot(room, room.snapshotEncoder.encode(voteSnap), true);
         break;
       }
 
@@ -1050,10 +781,8 @@ export class RoomManager {
         const weapon = this.sanitizeWeaponType(msg.weapon);
         if (!weapon) return;
         room.simulation.spawnDojoWeapon(weapon, session.playerId);
-        this.broadcastToRoom(room, {
-          type: 'game_snapshot',
-          snapshot: compactSnapshot(this.enrichSnapshot(room, room.simulation.flushSnapshot())),
-        });
+        const dojoSnap = this.enrichSnapshotInPlace(room, room.simulation.flushSnapshot());
+        this.broadcastWireSnapshot(room, room.snapshotEncoder.encode(dojoSnap), true);
         break;
       }
 
@@ -1091,13 +820,11 @@ export class RoomManager {
           const raw = sim.flushSnapshot();
           if (room.phase === 'lobby') {
             raw.isPlaza = true;
+            this.broadcastWireSnapshot(room, room.plazaEncoder.encode(raw), true);
+          } else {
+            this.enrichSnapshotInPlace(room, raw);
+            this.broadcastWireSnapshot(room, room.snapshotEncoder.encode(raw), true);
           }
-          this.broadcastToRoom(room, {
-            type: 'game_snapshot',
-            snapshot: compactSnapshot(
-              room.phase === 'playing' ? this.enrichSnapshot(room, raw) : raw,
-            ),
-          });
         }
         break;
       }
@@ -1134,6 +861,7 @@ export class RoomManager {
         room.simulation = null;
       }
       this.rooms.delete(room.code);
+      this.stopTickLoopIfEmpty();
       return;
     }
 
@@ -1165,46 +893,59 @@ export class RoomManager {
     const now = Date.now();
     for (const room of this.rooms.values()) {
       if (room.phase === 'lobby' && room.plazaSim) {
-        const dt = Math.min(0.1, Math.max(0.001, (now - room.lastTickMs) / 1000));
+        const dt = Math.min(0.05, Math.max(0.001, (now - room.lastTickMs) / 1000));
         room.lastTickMs = now;
-        room.plazaSim.step(dt);
+        room.plazaStepAccum += dt;
+        if (room.plazaStepAccum >= PLAZA_STEP_INTERVAL) {
+          const stepDt = Math.min(0.066, room.plazaStepAccum);
+          room.plazaStepAccum = 0;
+          room.plazaSim.step(stepDt, SERVER_MAX_SIM_STEPS);
+        }
         room.plazaBroadcastAccum += dt;
-        const hasEvents = room.plazaSim.hasPendingEvents();
-        if (hasEvents || room.plazaBroadcastAccum >= PLAZA_BROADCAST_INTERVAL) {
-          room.plazaBroadcastAccum = hasEvents
+        const hasCritical = room.plazaSim.hasCriticalPendingEvents();
+        if (hasCritical || room.plazaBroadcastAccum >= PLAZA_BROADCAST_INTERVAL) {
+          room.plazaBroadcastAccum = hasCritical
             ? 0
             : room.plazaBroadcastAccum % PLAZA_BROADCAST_INTERVAL;
           const rawPlaza = room.plazaSim.flushSnapshot();
           rawPlaza.isPlaza = true;
           this.syncPlazaVoteToRoomSettings(room, rawPlaza);
-          this.broadcastToRoom(room, {
-            type: 'game_snapshot',
-            snapshot: compactSnapshot(rawPlaza),
-          });
+          this.broadcastWireSnapshot(
+            room,
+            room.plazaEncoder.encode(rawPlaza),
+            hasCritical,
+          );
         }
         continue;
       }
 
       if (room.phase !== 'playing' || !room.simulation) continue;
 
-      const dt = Math.min(0.1, Math.max(0.001, (now - room.lastTickMs) / 1000));
+      const dt = Math.min(0.05, Math.max(0.001, (now - room.lastTickMs) / 1000));
       room.lastTickMs = now;
 
       const prevPhase = room.simulation.getPhase();
-      room.simulation.step(dt);
+      room.simulation.step(dt, SERVER_MAX_SIM_STEPS);
       const currPhase = room.simulation.getPhase();
 
+      const broadcastInterval =
+        room.players.length <= 4 && room.simulation.getFighterCount() <= 6
+          ? MATCH_BROADCAST_INTERVAL_FAST
+          : MATCH_BROADCAST_INTERVAL_HEAVY;
+
       room.broadcastAccum += dt;
-      const hasEvents = room.simulation.hasPendingEvents();
-      if (currPhase !== prevPhase || hasEvents || room.broadcastAccum >= BROADCAST_INTERVAL) {
+      const phaseChanged = currPhase !== prevPhase;
+      const hasCritical = room.simulation.hasCriticalPendingEvents();
+      if (phaseChanged || hasCritical || room.broadcastAccum >= broadcastInterval) {
         room.broadcastAccum =
-          currPhase !== prevPhase || hasEvents ? 0 : room.broadcastAccum % BROADCAST_INTERVAL;
-        const rawSnap = this.enrichSnapshot(room, room.simulation.flushSnapshot());
+          phaseChanged || hasCritical ? 0 : room.broadcastAccum % broadcastInterval;
+        const rawSnap = this.enrichSnapshotInPlace(room, room.simulation.flushSnapshot());
         const winnerMap = rawSnap.mapVote?.winnerMap ?? null;
-        this.broadcastToRoom(room, {
-          type: 'game_snapshot',
-          snapshot: compactSnapshot(rawSnap),
-        });
+        this.broadcastWireSnapshot(
+          room,
+          room.snapshotEncoder.encode(rawSnap, phaseChanged),
+          phaseChanged || hasCritical,
+        );
         if (currPhase === 'match_end' && winnerMap && room.voteRematchTimer === 0) {
           room.voteRematchTimer = 1.4;
           room.voteRematchWinner = winnerMap;
@@ -1246,13 +987,12 @@ export class RoomManager {
                 : { ...DEFAULT_CUSTOM_RULES },
             });
             this.applyStreakFlags(room);
+            room.snapshotEncoder.reset();
             room.lastTickMs = Date.now();
             room.broadcastAccum = 0;
             this.broadcastLobby(room);
-            this.broadcastToRoom(room, {
-              type: 'game_snapshot',
-              snapshot: compactSnapshot(this.enrichSnapshot(room, room.simulation.flushSnapshot())),
-            });
+            const resetSnap = this.enrichSnapshotInPlace(room, room.simulation.flushSnapshot());
+            this.broadcastWireSnapshot(room, room.snapshotEncoder.encode(resetSnap, true), true);
           }
         }
       }
@@ -1392,6 +1132,8 @@ export class RoomManager {
           weaponRate: 'off',
         },
       });
+      room.plazaEncoder.reset();
+      room.plazaStepAccum = 0;
       room.plazaBroadcastAccum = 0;
       room.plazaLastMapSync = null;
     } else {
@@ -1410,6 +1152,8 @@ export class RoomManager {
       room.plazaSim.dispose();
       room.plazaSim = null;
     }
+    room.plazaEncoder.reset();
+    room.plazaStepAccum = 0;
     room.plazaBroadcastAccum = 0;
     room.plazaLastMapSync = null;
   }
@@ -1546,17 +1290,24 @@ export class RoomManager {
         winStreak: 0,
       };
       room.sessionLeaderboard.set(p.id, entry);
+      room.leaderboardCache = null;
     } else {
-      entry.name = p.name;
-      entry.animal = p.animal;
+      if (entry.name !== p.name || entry.animal !== p.animal) {
+        entry.name = p.name;
+        entry.animal = p.animal;
+        room.leaderboardCache = null;
+      }
     }
     return entry;
   }
 
   private getSortedLeaderboard(room: Room): SessionLeaderEntry[] {
-    return Array.from(room.sessionLeaderboard.values())
-      .map((e) => ({ ...e }))
-      .sort((a, b) => b.points - a.points || b.wins - a.wins || b.kos - a.kos);
+    if (!room.leaderboardCache) {
+      room.leaderboardCache = Array.from(room.sessionLeaderboard.values())
+        .map((e) => ({ ...e }))
+        .sort((a, b) => b.points - a.points || b.wins - a.wins || b.kos - a.kos);
+    }
+    return room.leaderboardCache;
   }
 
   private applyStreakFlags(room: Room): void {
@@ -1570,7 +1321,8 @@ export class RoomManager {
     room.simulation.setOnFireStreaks(hotIds);
   }
 
-  private enrichSnapshot(room: Room, rawSnap: GameSnapshot): GameSnapshot {
+  private enrichSnapshotInPlace(room: Room, rawSnap: GameSnapshot): GameSnapshot {
+    let leaderboardDirty = false;
     if (rawSnap.matchStats) {
       for (const [fid, mstats] of Object.entries(rawSnap.matchStats)) {
         const entry = room.sessionLeaderboard.get(fid);
@@ -1583,12 +1335,14 @@ export class RoomManager {
           entry.selfBonks += dSelfBonks;
           entry.points += dKos * 2;
           room.matchAppliedStats.set(fid, { kos: mstats.kos, selfBonks: mstats.selfBonks });
+          leaderboardDirty = true;
         }
       }
     }
 
     if (rawSnap.phase === 'match_end' && !room.matchOutcomeRecorded) {
       room.matchOutcomeRecorded = true;
+      leaderboardDirty = true;
       const winFighter = rawSnap.winnerId
         ? rawSnap.fighters.find((f) => f.id === rawSnap.winnerId)
         : undefined;
@@ -1627,19 +1381,21 @@ export class RoomManager {
       this.applyStreakFlags(room);
     }
 
-    const hotSet = new Set<string>();
-    for (const entry of room.sessionLeaderboard.values()) {
-      if (entry.winStreak >= 2) hotSet.add(entry.playerId);
+    if (leaderboardDirty) {
+      room.leaderboardCache = null;
     }
 
-    return {
-      ...rawSnap,
-      fighters: rawSnap.fighters.map((f) => ({
-        ...f,
-        onFireStreak: f.onFireStreak || hotSet.has(f.id),
-      })),
-      sessionLeaderboard: this.getSortedLeaderboard(room),
-    };
+    for (let i = 0; i < rawSnap.fighters.length; i++) {
+      const f = rawSnap.fighters[i];
+      if (!f.onFireStreak) {
+        const entry = room.sessionLeaderboard.get(f.id);
+        if (entry && entry.winStreak >= 2) {
+          f.onFireStreak = true;
+        }
+      }
+    }
+    rawSnap.sessionLeaderboard = this.getSortedLeaderboard(room);
+    return rawSnap;
   }
 
   private broadcastLobby(room: Room): void {
@@ -1647,6 +1403,37 @@ export class RoomManager {
       type: 'lobby_state',
       lobby: this.toLobbyState(room),
     });
+  }
+
+  private sendWireSnapshot(ws: WebSocket, wire: WireSnapshot): void {
+    if (ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(JSON.stringify({ type: 'game_snapshot', snapshot: wire }));
+      } catch {
+        // ignore closed socket race
+      }
+    }
+  }
+
+  private broadcastWireSnapshot(
+    room: Room,
+    wire: WireSnapshot,
+    isCritical: boolean,
+  ): void {
+    const payload = JSON.stringify({ type: 'game_snapshot', snapshot: wire });
+    const droppable = !isCritical && isDroppablePeriodicWireSnapshot(wire);
+    for (let i = 0; i < room.players.length; i++) {
+      const ws = room.players[i].ws;
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      if (droppable && ws.bufferedAmount > WS_BACKPRESSURE_LIMIT_BYTES) {
+        continue;
+      }
+      try {
+        ws.send(payload);
+      } catch {
+        // ignore mid-tick closed socket race
+      }
+    }
   }
 
   private broadcastToRoom(room: Room, message: ServerMessage): void {
@@ -1848,7 +1635,10 @@ export class RoomManager {
   }
 
   dispose(): void {
-    clearInterval(this.tickHandle);
+    if (this.tickHandle !== null) {
+      clearInterval(this.tickHandle);
+      this.tickHandle = null;
+    }
     clearInterval(this.pingHandle);
     for (const room of this.rooms.values()) {
       this.disposePlazaSim(room);

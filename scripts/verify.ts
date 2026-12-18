@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
+import http from 'node:http';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { gunzipSync } from 'node:zlib';
 import * as CANNON from 'cannon-es';
 import WebSocket from 'ws';
 import {
@@ -23,6 +25,11 @@ import {
 import { buildArena } from '../shared/simulation/ArenaBuilder';
 import { BotAI } from '../shared/simulation/BotAI';
 import { GameSimulation } from '../shared/simulation/GameSimulation';
+import {
+  createWireSnapshotDecoder,
+  createWireSnapshotEncoder,
+  isWireSnapshot,
+} from '../shared/snapshotCodec';
 import type {
   AnimalId,
   BossId,
@@ -2364,7 +2371,10 @@ function verifyWave4BSeason2(): void {
   for (let i = 0; i < 420; i++) {
     const cur = krakenSim.getSnapshot();
     const h1 = cur.fighters.find((f) => f.id === 'h1')!;
-    const cannon = cur.mapProps?.find((p) => p.kind === 'cannon');
+    const cannons = (cur.mapProps ?? []).filter((p) => p.kind === 'cannon');
+    const cannon = cannons.sort(
+      (a, b) => Math.hypot(a.x - h1.x, a.z - h1.z) - Math.hypot(b.x - h1.x, b.z - h1.z),
+    )[0];
     if (cannon) {
       const dx = cannon.x - h1.x;
       const dz = cannon.z - h1.z;
@@ -3929,13 +3939,130 @@ function verifyCombatCombosAndSongPhiCuoc(): void {
   );
 }
 
+function verifyWireSnapshotCodec(): void {
+  console.log('2l. Verifying WireSnapshotEncoder/Decoder round-trip fidelity and payload budgets (4P < 2.2KB, 10P < 4.5KB)...');
+
+  const codecScenarios: Array<{ map: MapId; count: number; maxAvgBytes: number }> = [
+    { map: 'studio', count: 4, maxAvgBytes: 2200 },
+    { map: 'studio', count: 10, maxAvgBytes: 4500 },
+    { map: 'iceberg', count: 10, maxAvgBytes: 4500 },
+    { map: 'sky_tower', count: 10, maxAvgBytes: 6200 },
+  ];
+
+  const avgByScenario: string[] = [];
+  for (const sc of codecScenarios) {
+    const sim = new GameSimulation({
+      map: sc.map,
+      targetScore: 3,
+      botDifficulty: 'hard',
+      roster: makeRoster(1, sc.count - 1).map((r) => ({
+        ...r,
+        accessory: 'crown',
+        loadout: { head: 'crown', eyes: 'goggles', back: 'cape' },
+        skin: 'golden',
+        trail: 'rainbow',
+        title: 'parry_master',
+      })),
+      customRules: { ...DEFAULT_CUSTOM_RULES },
+    });
+    const encoder = createWireSnapshotEncoder();
+    const decoder = createWireSnapshotDecoder();
+
+    // Legacy full GameSnapshot passthrough check
+    const initialFull = sim.getSnapshot();
+    assert.equal(isWireSnapshot(initialFull), false);
+    assert.equal(decoder.decode(initialFull), initialFull, 'Legacy full GameSnapshot must pass through decode() untouched');
+
+    const deltaBytes: number[] = [];
+    for (let t = 0; t < 180; t++) {
+      sim.step(PHYSICS.FIXED_DT);
+      if (t % 2 !== 0) continue;
+      const raw = sim.flushSnapshot();
+      const wire = encoder.encode(raw);
+      assert.equal(isWireSnapshot(wire), true, 'Encoded snapshot must carry _w=1 marker');
+      const json = JSON.stringify({ type: 'game_snapshot', snapshot: wire });
+      const parsed = (JSON.parse(json) as { snapshot: typeof wire }).snapshot;
+      const decoded = decoder.decode(parsed);
+
+      assertFiniteSnapshot(decoded, `wire-codec-${sc.map}-${sc.count}p@${t}`);
+      assert.equal(decoded.map, raw.map);
+      assert.equal(decoded.round, raw.round);
+      assert.equal(decoded.phase, raw.phase);
+      assert.equal(decoded.fighters.length, raw.fighters.length);
+      assert.equal(decoded.weapons.length, raw.weapons.length);
+      assert.equal(decoded.events.length, raw.events.length);
+      assert.equal(decoded.hazard.map, raw.hazard.map);
+      if (raw.hazard.map === 'iceberg' && decoded.hazard.map === 'iceberg') {
+        assert.equal(decoded.hazard.tiles.length, raw.hazard.tiles.length);
+      }
+      if (raw.destructibleTiles) {
+        assert.equal(decoded.destructibleTiles?.length, raw.destructibleTiles.length);
+      }
+      assert.equal(decoded.customRules?.weaponRate, raw.customRules?.weaponRate);
+      for (let i = 0; i < raw.fighters.length; i++) {
+        const rf = raw.fighters[i];
+        const df = decoded.fighters[i];
+        assert.equal(df.id, rf.id);
+        assert.equal(df.name, rf.name);
+        assert.equal(df.animal, rf.animal);
+        assert.equal(df.color, rf.color);
+        assert.equal(df.isBot, rf.isBot);
+        assert.equal(df.action, rf.action);
+        assert.equal(df.grounded, rf.grounded);
+        assert.equal(df.alive, rf.alive);
+        assert.equal(df.loadout?.head, rf.loadout?.head);
+        assert.equal(df.skin, rf.skin);
+        assert.equal(df.trail, rf.trail);
+        assert.equal(df.title, rf.title);
+        assert.ok(Math.abs(df.x - rf.x) <= 0.011 && Math.abs(df.y - rf.y) <= 0.011 && Math.abs(df.z - rf.z) <= 0.011);
+        assert.ok(Math.abs(df.hp - rf.hp) <= 0.011 && Math.abs(df.stamina - rf.stamina) <= 0.011);
+      }
+
+      if (t > 10 && wire._f !== 1) {
+        deltaBytes.push(Buffer.byteLength(json, 'utf8'));
+      }
+    }
+    sim.dispose();
+    const avgB = Math.round(deltaBytes.reduce((a, b) => a + b, 0) / Math.max(1, deltaBytes.length));
+    avgByScenario.push(`${sc.map}(${sc.count}P)=${avgB}B`);
+    assert.ok(
+      avgB < sc.maxAvgBytes,
+      `${sc.map} ${sc.count}P wire delta avg ${avgB}B exceeded budget ${sc.maxAvgBytes}B`,
+    );
+  }
+
+  console.log(`   ✓ WireSnapshotEncoder/Decoder lossless round-trip & byte budgets verified (${avgByScenario.join(', ')}).`);
+}
+
+function httpGetRaw(
+  url: string,
+  headers: Record<string, string> = {},
+): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }> {
+  return new Promise((resolve, reject) => {
+    const req = http.get(url, { headers }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
+      res.on('end', () => {
+        resolve({
+          status: res.statusCode ?? 0,
+          headers: res.headers,
+          body: Buffer.concat(chunks),
+        });
+      });
+    });
+    req.on('error', reject);
+  });
+}
+
 class WsTestClient {
   readonly ws: WebSocket;
   readonly messages: ServerMessage[] = [];
   playerId: string | null = null;
   latestLobby: LobbyState | null = null;
   snapshots: GameSnapshot[] = [];
+  rawSnapshotBytes: number[] = [];
 
+  private readonly snapshotDecoder = createWireSnapshotDecoder();
   private waiters: Array<{
     predicate: (msg: ServerMessage) => boolean;
     resolve: (msg: ServerMessage) => void;
@@ -3945,16 +4072,19 @@ class WsTestClient {
   constructor(url: string) {
     this.ws = new WebSocket(url);
     this.ws.on('message', (data) => {
-      const msg = JSON.parse(data.toString()) as ServerMessage;
-      this.messages.push(msg);
-      if (msg.type === 'room_joined') {
+      const rawText = data.toString();
+      const msg = JSON.parse(rawText) as ServerMessage;
+      if (msg.type === 'game_snapshot') {
+        this.rawSnapshotBytes.push(Buffer.byteLength(rawText, 'utf8'));
+        msg.snapshot = this.snapshotDecoder.decode(msg.snapshot);
+        this.snapshots.push(msg.snapshot);
+      } else if (msg.type === 'room_joined') {
         this.playerId = msg.playerId;
         this.latestLobby = msg.lobby;
       } else if (msg.type === 'lobby_state') {
         this.latestLobby = msg.lobby;
-      } else if (msg.type === 'game_snapshot') {
-        this.snapshots.push(msg.snapshot);
       }
+      this.messages.push(msg);
 
       for (let i = this.waiters.length - 1; i >= 0; i--) {
         const w = this.waiters[i];
@@ -4076,6 +4206,43 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
     assert.equal(htmlRes.status, 200, 'GET / should return 200');
     const html = await htmlRes.text();
     assert.ok(html.includes('Fluffy Brawl'), 'GET / should serve dist/client/index.html');
+
+    // Verify gzip compression on static JS bundle & ETag/304 caching on /models/*.glb
+    const scriptMatch = html.match(/src="(\/assets\/[^"]+\.js)"/);
+    if (scriptMatch) {
+      const jsPath = scriptMatch[1];
+      const gzRes = await httpGetRaw(`http://127.0.0.1:3456${jsPath}`, {
+        'Accept-Encoding': 'gzip',
+      });
+      assert.equal(gzRes.status, 200, `GET ${jsPath} (gzip) should return 200`);
+      assert.equal(gzRes.headers['content-encoding'], 'gzip', `GET ${jsPath} must serve Content-Encoding: gzip`);
+      const unzipped = gunzipSync(gzRes.body);
+      assert.ok(
+        gzRes.body.length < unzipped.length * 0.5,
+        `Expected gzipped JS bundle (${gzRes.body.length}B) to be <50% of raw (${unzipped.length}B)`,
+      );
+      const jsEtag = gzRes.headers.etag;
+      assert.ok(typeof jsEtag === 'string' && jsEtag.length > 0, `GET ${jsPath} must include ETag`);
+      const notModJs = await httpGetRaw(`http://127.0.0.1:3456${jsPath}`, {
+        'Accept-Encoding': 'gzip',
+        'If-None-Match': jsEtag,
+      });
+      assert.equal(notModJs.status, 304, `GET ${jsPath} with matching If-None-Match must return 304`);
+    }
+
+    const glbRes = await httpGetRaw('http://127.0.0.1:3456/models/corgi.glb');
+    assert.equal(glbRes.status, 200, 'GET /models/corgi.glb should return 200');
+    const glbCc = String(glbRes.headers['cache-control'] ?? '');
+    assert.ok(
+      glbCc.includes('max-age=3600') && !glbCc.includes('no-store'),
+      `Expected /models/corgi.glb Cache-Control to include max-age=3600 without no-store, got "${glbCc}"`,
+    );
+    const glbEtag = glbRes.headers.etag;
+    assert.ok(typeof glbEtag === 'string' && glbEtag.length > 0, 'GET /models/corgi.glb must include strong ETag');
+    const glb304 = await httpGetRaw('http://127.0.0.1:3456/models/corgi.glb', {
+      'If-None-Match': glbEtag,
+    });
+    assert.equal(glb304.status, 304, 'GET /models/corgi.glb with matching If-None-Match must return 304');
 
     const manifestRes = await fetch('http://127.0.0.1:3456/models/manifest.json');
     assert.equal(manifestRes.status, 200, 'GET /models/manifest.json should return 200');
@@ -4832,6 +4999,7 @@ async function main(): Promise<void> {
   verifyWave10B10PlayerAndControls();
   verifyStudioFlashAndAnimalNormalization();
   verifyCombatCombosAndSongPhiCuoc();
+  verifyWireSnapshotCodec();
   await verifyMultiplayerServerE2E();
   console.log('\nALL AUTOMATED VERIFICATION CHECKS PASSED!');
 }

@@ -5,13 +5,15 @@ import type {
   PlayerInput,
   RtcSignalPayload,
 } from '../../shared/types';
+import type { WireSnapshot } from '../../shared/snapshotCodec';
 
 export interface P2PManagerCallbacks {
   onSignalSend: (targetId: string, signal: RtcSignalPayload) => void;
   onReadyChange: (ready: boolean) => void;
+  onGuestChannelOpen?: () => void;
   onPeerInput: (peerId: string, input: PlayerInput) => void;
   onPeerPlayAgain: (peerId: string) => void;
-  onSnapshot: (snapshot: GameSnapshot) => void;
+  onSnapshot: (snapshot: WireSnapshot | GameSnapshot) => void;
   onEvents: (events: GameEvent[]) => void;
   onHostBye: () => void;
   onPing: (pingMs: number) => void;
@@ -19,7 +21,7 @@ export interface P2PManagerCallbacks {
 
 type UnreliableWireMessage =
   | { t: 'in'; d: PlayerInput }
-  | { t: 'snap'; d: GameSnapshot }
+  | { t: 'snap'; d: WireSnapshot | GameSnapshot }
   | { t: 'ping'; ts: number }
   | { t: 'pong'; ts: number };
 
@@ -55,6 +57,7 @@ const PING_INTERVAL_MS = 1000;
 const LOBBY_RETRY_MS = 4000;
 const UNRELIABLE_MAX_BUFFER = 65536;
 const INPUT_MAX_BUFFER = 32768;
+const RTT_WINDOW_SIZE = 5;
 
 export class P2PManager {
   private readonly callbacks: P2PManagerCallbacks;
@@ -70,6 +73,7 @@ export class P2PManager {
 
   private pingTimer: number | null = null;
   private smoothedRttMs: number | null = null;
+  private readonly rttSamples: number[] = [];
   private disposed = false;
 
   constructor(callbacks: P2PManagerCallbacks) {
@@ -244,7 +248,7 @@ export class P2PManager {
     }
   }
 
-  broadcastSnapshot(snapshot: GameSnapshot): void {
+  broadcastSnapshot(snapshot: WireSnapshot | GameSnapshot): void {
     if (this.disposed || !this.isHost || this.peers.size === 0) return;
     const payload = JSON.stringify({ t: 'snap', d: snapshot } satisfies UnreliableWireMessage);
     for (const link of this.peers.values()) {
@@ -431,7 +435,10 @@ export class P2PManager {
         this.retryTimers.delete(link.peerId);
       }
     };
-    unreliable.onopen = clearRetry;
+    unreliable.onopen = () => {
+      clearRetry();
+      this.callbacks.onGuestChannelOpen?.();
+    };
     reliable.onopen = clearRetry;
     unreliable.onmessage = (ev) => {
       if (this.disposed || this.peers.get(link.peerId)?.pc !== link.pc) return;
@@ -487,9 +494,17 @@ export class P2PManager {
           if (msg.t === 'snap') {
             this.callbacks.onSnapshot(msg.d);
           } else if (msg.t === 'pong') {
+            if (typeof document !== 'undefined' && document.hidden) return;
             const sample = Math.max(0, performance.now() - msg.ts);
+            if (sample > 4000 && this.rttSamples.length > 0) return;
+            this.rttSamples.push(sample);
+            if (this.rttSamples.length > RTT_WINDOW_SIZE) {
+              this.rttSamples.shift();
+            }
+            const sorted = [...this.rttSamples].sort((a, b) => a - b);
+            const median = sorted[Math.floor(sorted.length / 2)];
             this.smoothedRttMs =
-              this.smoothedRttMs === null ? sample : this.smoothedRttMs * 0.7 + sample * 0.3;
+              this.smoothedRttMs === null ? median : this.smoothedRttMs * 0.45 + median * 0.55;
             this.callbacks.onPing(Math.round(this.smoothedRttMs));
           }
         } catch {
@@ -562,6 +577,7 @@ export class P2PManager {
 
   private sendGuestPing(): void {
     if (this.disposed || this.isHost || !this.hostId) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
     const ch = this.peers.get(this.hostId)?.unreliable;
     if (!ch || ch.readyState !== 'open') return;
     try {
@@ -577,6 +593,7 @@ export class P2PManager {
       this.pingTimer = null;
     }
     this.smoothedRttMs = null;
+    this.rttSamples.length = 0;
   }
 
   private closePeer(peerId: string): void {

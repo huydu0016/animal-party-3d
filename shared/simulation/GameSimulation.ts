@@ -73,6 +73,7 @@ import {
   COL_FIGHTER,
   COL_WEAPON,
   type ArenaHandle,
+  type ArenaHazardFighterInput,
   type ClimbableWall,
 } from './ArenaBuilder';
 import { BotAI } from './BotAI';
@@ -424,6 +425,10 @@ export class GameSimulation {
   private rayTo = new CANNON.Vec3();
   private scratchForce = new CANNON.Vec3();
   private scratchImpulse = new CANNON.Vec3();
+  private groundedContactBodies = new Set<CANNON.Body>();
+  private readonly groundRayOptions = { collisionFilterMask: COL_ARENA, skipBackfaces: true };
+  private hazardFighterInputs: ArenaHazardFighterInput[] = [];
+  private botAiTickParity = 0;
 
   constructor(config: MatchConfig) {
     this.config = this.cloneConfig(config);
@@ -436,7 +441,7 @@ export class GameSimulation {
     this.world.gravity.set(0, this.getBaseGravityY(), 0);
     this.world.broadphase = new CANNON.SAPBroadphase(this.world);
     this.world.allowSleep = false;
-    (this.world.solver as CANNON.GSSolver).iterations = 8;
+    (this.world.solver as CANNON.GSSolver).iterations = 5;
 
     this.fighterMaterial = new CANNON.Material('fighter');
     this.weaponMaterial = new CANNON.Material('weapon');
@@ -1246,7 +1251,7 @@ export class GameSimulation {
     this.mapVote.votesByPlayerId[playerId] = map;
   }
 
-  step(dt: number): void {
+  step(dt: number, maxSteps = 6): void {
     if (this.disposed) return;
     const clampedDt = Number.isFinite(dt) ? Math.max(0, Math.min(dt, 0.1)) : 0;
     if (this.slowMoTimer > 0) {
@@ -1254,11 +1259,16 @@ export class GameSimulation {
     }
     this.accumulator += clampedDt;
 
+    const stepCap = Math.max(1, maxSteps);
     let steps = 0;
-    while (this.accumulator >= PHYSICS.FIXED_DT && steps < 6) {
+    while (this.accumulator >= PHYSICS.FIXED_DT && steps < stepCap) {
       this.fixedStep(PHYSICS.FIXED_DT);
       this.accumulator -= PHYSICS.FIXED_DT;
       steps += 1;
+    }
+    // Prevent stale backlog accumulation when stepCap throttles server catch-up
+    if (steps >= stepCap && this.accumulator > PHYSICS.FIXED_DT * stepCap) {
+      this.accumulator = PHYSICS.FIXED_DT * 0.5;
     }
   }
 
@@ -1326,17 +1336,36 @@ export class GameSimulation {
       }
     }
     this.prevBlackholePhase = bhPhase;
+    const needsHazardInputs = Boolean(
+      this.arena.getFighterHazardForces || this.arena.stepDestructibleFloor,
+    );
+    if (needsHazardInputs) {
+      const n = this.fighters.length;
+      while (this.hazardFighterInputs.length < n) {
+        this.hazardFighterInputs.push({
+          id: '',
+          x: 0,
+          y: 0,
+          z: 0,
+          alive: false,
+          knockedOut: false,
+        });
+      }
+      this.hazardFighterInputs.length = n;
+      for (let i = 0; i < n; i++) {
+        const f = this.fighters[i];
+        const slot = this.hazardFighterInputs[i];
+        slot.id = f.id;
+        slot.x = f.body.position.x;
+        slot.y = f.body.position.y;
+        slot.z = f.body.position.z;
+        slot.alive = f.alive && f.action !== 'downed';
+        slot.knockedOut = f.action === 'ko';
+      }
+    }
+
     const hazardForces = this.arena.getFighterHazardForces
-      ? this.arena.getFighterHazardForces(
-          this.fighters.map((f) => ({
-            id: f.id,
-            x: f.body.position.x,
-            y: f.body.position.y,
-            z: f.body.position.z,
-            alive: f.alive && f.action !== 'downed',
-            knockedOut: f.action === 'ko',
-          })),
-        )
+      ? this.arena.getFighterHazardForces(this.hazardFighterInputs)
       : undefined;
     if (hazardForces && hazardForces.length > 0) {
       for (const hf of hazardForces) {
@@ -1370,18 +1399,19 @@ export class GameSimulation {
 
     this.updateNorthPoleMechanics(dt);
 
+    if (this.arena.stepDestructibleFloor && needsHazardInputs) {
+      for (let i = 0; i < this.fighters.length; i++) {
+        const f = this.fighters[i];
+        const slot = this.hazardFighterInputs[i];
+        slot.x = f.body.position.x;
+        slot.y = f.body.position.y;
+        slot.z = f.body.position.z;
+        slot.alive = f.alive && f.action !== 'downed';
+        slot.knockedOut = f.action === 'ko';
+      }
+    }
     const tileBreakEvents = this.arena.stepDestructibleFloor
-      ? this.arena.stepDestructibleFloor(
-          this.fighters.map((f) => ({
-            id: f.id,
-            x: f.body.position.x,
-            y: f.body.position.y,
-            z: f.body.position.z,
-            alive: f.alive && f.action !== 'downed',
-            knockedOut: f.action === 'ko',
-          })),
-          dt,
-        )
+      ? this.arena.stepDestructibleFloor(this.hazardFighterInputs, dt)
       : undefined;
     if (tileBreakEvents && tileBreakEvents.length > 0) {
       for (const te of tileBreakEvents) {
@@ -1393,15 +1423,43 @@ export class GameSimulation {
     this.updatePlazaState(dt);
     this.updateRaceProgress();
 
-    // Update bot AI inputs (skip full snapshot build when zero bots are alive)
-    if (this.fighters.some((f) => f.isBot && f.alive)) {
-      const snapshotBefore = this.buildSnapshot([], true);
-      for (const f of this.fighters) {
-        if (f.isBot && f.alive) {
-          const snap = snapshotBefore.fighters.find((s) => s.id === f.id);
-          if (snap) {
-            f.input = this.botAI.computeInput(snap, snapshotBefore, this.arena, dt, this.botDifficulty);
+    // Update bot AI inputs at 30Hz (every 2nd tick with dt*2, clearing edge triggers on off-ticks for crisp 1-tick tap release)
+    let hasAliveBot = false;
+    for (let i = 0; i < this.fighters.length; i++) {
+      if (this.fighters[i].isBot && this.fighters[i].alive) {
+        hasAliveBot = true;
+        break;
+      }
+    }
+    if (hasAliveBot) {
+      const runBotAiNow = (this.botAiTickParity & 1) === 0;
+      this.botAiTickParity += 1;
+      if (runBotAiNow) {
+        const snapshotBefore = this.buildSnapshot([], true);
+        const aiDt = dt * 2;
+        for (let i = 0; i < this.fighters.length; i++) {
+          const f = this.fighters[i];
+          if (f.isBot && f.alive) {
+            const snap = snapshotBefore.fighters[i];
+            if (snap) {
+              f.input = this.botAI.computeInput(snap, snapshotBefore, this.arena, aiDt, this.botDifficulty);
+            }
           }
+        }
+      } else {
+        for (let i = 0; i < this.fighters.length; i++) {
+          const f = this.fighters[i];
+          if (!f.isBot || !f.alive) continue;
+          // Preserve movement/sprint/grab/guard holds while releasing tap buttons cleanly on off-tick
+          if (f.weaponType !== 'leaf_blower') {
+            f.input.punch = false;
+          }
+          f.input.dropkick = false;
+          f.input.headbutt = false;
+          f.input.jump = false;
+          f.input.dodge = false;
+          f.input.ult = false;
+          f.input.emote = null;
         }
       }
     }
@@ -1462,6 +1520,18 @@ export class GameSimulation {
     this.world.step(dt);
     this.sanitizeBodies();
     this.applyWallBounces();
+
+    // Single-pass grounded arena contact lookup before per-fighter post-step (avoids ~85% of Cannon-ES raycasts)
+    this.groundedContactBodies.clear();
+    const worldContacts = this.world.contacts;
+    for (let i = 0; i < worldContacts.length; i++) {
+      const c = worldContacts[i];
+      if (c.bj.collisionFilterGroup === COL_ARENA && -c.ni.y > 0.45) {
+        this.groundedContactBodies.add(c.bi);
+      } else if (c.bi.collisionFilterGroup === COL_ARENA && c.ni.y > 0.45) {
+        this.groundedContactBodies.add(c.bj);
+      }
+    }
 
     // Post-step checks: grounding, active attack hitboxes, carried positions, weapons, crates, projectiles, ball, candies, koth, eliminations
     for (const f of this.fighters) {
@@ -3210,6 +3280,9 @@ export class GameSimulation {
 
   private checkGrounded(f: FighterState): boolean {
     if (!f.body.world || f.body.velocity.y > 3.2) return false;
+    if (this.groundedContactBodies.has(f.body)) {
+      return true;
+    }
     const p = f.body.position;
     const rayLen = PHYSICS.FIGHTER_RADIUS + 0.18;
 
@@ -3221,20 +3294,10 @@ export class GameSimulation {
       const hit = this.world.raycastClosest(
         this.rayFrom,
         this.rayTo,
-        { collisionFilterMask: COL_ARENA, skipBackfaces: true },
+        this.groundRayOptions,
         this.rayResult,
       );
       if (hit && this.rayResult.hitNormalWorld.y > 0.45) {
-        return true;
-      }
-    }
-
-    // Contact normal fallback
-    for (const c of this.world.contacts) {
-      if (c.bi === f.body && c.bj.collisionFilterGroup === COL_ARENA && -c.ni.y > 0.45) {
-        return true;
-      }
-      if (c.bj === f.body && c.bi.collisionFilterGroup === COL_ARENA && c.ni.y > 0.45) {
         return true;
       }
     }
@@ -7599,6 +7662,30 @@ export class GameSimulation {
 
   hasPendingEvents(): boolean {
     return this.pendingEvents.length > 0;
+  }
+
+  hasCriticalPendingEvents(): boolean {
+    for (let i = 0; i < this.pendingEvents.length; i++) {
+      const t = this.pendingEvents[i].type;
+      if (
+        t === 'ko' ||
+        t === 'goal' ||
+        t === 'roundStart' ||
+        t === 'roundEnd' ||
+        t === 'matchEnd' ||
+        t === 'bossDefeat' ||
+        t === 'raceFinish' ||
+        t === 'plazaGacha' ||
+        t === 'mapVoteWin'
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  getFighterCount(): number {
+    return this.fighters.length;
   }
 
   getSnapshot(): GameSnapshot {

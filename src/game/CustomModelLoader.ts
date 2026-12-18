@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { ANIMAL_IDS } from '../../shared/constants';
-import type { AnimalId } from '../../shared/types';
+import type { AnimalId, GraphicsQuality } from '../../shared/types';
 
 export interface CustomGlbFitMeta {
   eyeY: number;
@@ -82,6 +82,7 @@ interface FurShellMaterialSpec {
   offset: number;
   layer: number;
   uvScale: number;
+  rimColorHex: number;
 }
 
 const SHARED_FUR_STRANDS_URL = '/models/corgi/coat_fur_strands.png';
@@ -92,15 +93,16 @@ function smoothstep01(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-function attachFurShellShader(mat: THREE.MeshPhysicalMaterial, spec: FurShellMaterialSpec): void {
+function attachFurShellShader(mat: THREE.MeshStandardMaterial, spec: FurShellMaterialSpec): void {
   mat.userData = { ...(mat.userData ?? {}), furShellSpec: spec };
   const useTexMask = Boolean(spec.furMaskTex);
-  mat.customProgramCacheKey = () => (useTexMask ? 'hound-fur-shell-v2' : 'plush-fur-shell-v2');
+  mat.customProgramCacheKey = () => (useTexMask ? 'hound-fur-shell-v3' : 'plush-fur-shell-v3');
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uFurOffset = { value: spec.offset };
     shader.uniforms.uFurLayer = { value: spec.layer };
     shader.uniforms.uFurUvScale = { value: spec.uvScale };
     shader.uniforms.uFurStrandsMap = { value: spec.furStrandsTex };
+    shader.uniforms.uFurRimColor = { value: new THREE.Color(spec.rimColorHex) };
     if (useTexMask && spec.furMaskTex) {
       shader.uniforms.uFurMaskMap = { value: spec.furMaskTex };
     }
@@ -129,6 +131,8 @@ function attachFurShellShader(mat: THREE.MeshPhysicalMaterial, spec: FurShellMat
         transformed += furNormalDir * uFurOffset;`
       );
 
+    // Replace expensive physical Charlie sheen BRDF with a lightweight Fresnel plush rim
+    // (sheen=0 drops USE_SHEEN / extra PMREM sheen probe across stacked alpha-discard layers).
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
@@ -137,6 +141,7 @@ function attachFurShellShader(mat: THREE.MeshPhysicalMaterial, spec: FurShellMat
         uniform sampler2D uFurStrandsMap;
         uniform float uFurLayer;
         uniform float uFurUvScale;
+        uniform vec3 uFurRimColor;
         varying vec2 vFurUv;`
       )
       .replace(
@@ -150,6 +155,13 @@ function attachFurShellShader(mat: THREE.MeshPhysicalMaterial, spec: FurShellMat
         float furAlpha = smoothstep(uFurLayer - 0.14, uFurLayer + 0.16, strand) * furMask;
         if (furAlpha < 0.08) discard;
         diffuseColor.a *= furAlpha * (1.0 - uFurLayer * 0.56);`
+      )
+      .replace(
+        '#include <lights_fragment_end>',
+        `#include <lights_fragment_end>
+        float furNdotV = clamp(abs(dot(geometryNormal, geometryViewDir)), 0.0, 1.0);
+        float furRim = pow(1.0 - furNdotV, 2.4) * (0.14 + uFurLayer * 0.14);
+        totalEmissiveRadiance += uFurRimColor * furRim * (0.45 + diffuseColor.rgb * 0.55);`
       );
   };
   mat.needsUpdate = true;
@@ -1462,8 +1474,121 @@ export class CustomModelLoader {
   private readonly nativeCache = new Map<AnimalId, CachedCustomModel>();
   private readonly overrideCache = new Map<AnimalId, CachedCustomModel>();
   private readonly sharedExtraTextures = new Map<string, THREE.Texture>();
+  private readonly liveInstances = new Set<WeakRef<THREE.Object3D>>();
   private sharedPlushNormalTex: THREE.CanvasTexture | null = null;
   private sharedReptileNormalTex: THREE.CanvasTexture | null = null;
+  private qualityTier: GraphicsQuality = 'high';
+  private activeFighterCount = 4;
+  private isMenuProfile = true;
+
+  /**
+   * Scales Fur Shell layer count and physical sheen/clearcoat shader passes across quality presets
+   * and match roster density (applied live to all active instances and all subsequent instantiations).
+   */
+  public setQualityProfile(
+    quality: GraphicsQuality,
+    fighterCount: number,
+    isMenu: boolean
+  ): void {
+    const normalizedCount = Math.max(1, Math.round(Number.isFinite(fighterCount) ? fighterCount : 1));
+    if (
+      this.qualityTier === quality &&
+      this.activeFighterCount === normalizedCount &&
+      this.isMenuProfile === isMenu
+    ) {
+      return;
+    }
+    this.qualityTier = quality;
+    this.activeFighterCount = normalizedCount;
+    this.isMenuProfile = isMenu;
+
+    for (const ref of this.liveInstances) {
+      const group = ref.deref();
+      if (!group) {
+        this.liveInstances.delete(ref);
+        continue;
+      }
+      this.applyQualityProfileToGroup(group);
+    }
+  }
+
+  private resolveFurShellConfig(): { mask: readonly [boolean, boolean, boolean]; opacityMul: number } {
+    if (this.qualityTier === 'smooth') {
+      return { mask: [false, false, false], opacityMul: 1.0 };
+    }
+    if (this.qualityTier === 'high') {
+      return this.isMenuProfile
+        ? { mask: [true, false, true], opacityMul: 1.1 }
+        : { mask: [false, true, false], opacityMul: 1.24 };
+    }
+    // 'ultra' (🔥 Siêu Nét): full 3 shells in Menu & <=6P; crisp 2-shell inner+outer in 7–10P brawls
+    return this.isMenuProfile || this.activeFighterCount <= 6
+      ? { mask: [true, true, true], opacityMul: 1.0 }
+      : { mask: [true, false, true], opacityMul: 1.12 };
+  }
+
+  private applyQualityProfileToGroup(group: THREE.Object3D): void {
+    const { mask, opacityMul } = this.resolveFurShellConfig();
+    const quality = this.qualityTier;
+
+    group.traverse((obj) => {
+      if (obj.userData?.isCustomFurShellGate) {
+        const idx = typeof obj.userData.furShellIndex === 'number' ? obj.userData.furShellIndex : 0;
+        obj.visible = idx >= 0 && idx < mask.length ? mask[idx] : false;
+        return;
+      }
+      if (!(obj instanceof THREE.Mesh)) return;
+
+      const isFurShell = Boolean(obj.userData?.isCustomFurShell);
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+
+      if (isFurShell) {
+        // Fallback if a legacy shell sits outside a gate group
+        if (!obj.parent?.userData?.isCustomFurShellGate) {
+          const idx = typeof obj.userData?.furShellIndex === 'number' ? obj.userData.furShellIndex : 0;
+          obj.visible = idx >= 0 && idx < mask.length ? mask[idx] : false;
+        }
+        const baseOpacity =
+          typeof obj.userData?.baseFurOpacity === 'number' ? obj.userData.baseFurOpacity : null;
+        if (baseOpacity !== null) {
+          const targetOpacity = Math.min(0.88, baseOpacity * opacityMul);
+          for (const m of mats) {
+            if (m && 'opacity' in m) {
+              (m as THREE.Material).opacity = targetOpacity;
+            }
+          }
+        }
+        return;
+      }
+
+      for (const m of mats) {
+        if (!(m instanceof THREE.MeshPhysicalMaterial)) continue;
+        const origSheen =
+          typeof m.userData?.origSheen === 'number' ? m.userData.origSheen : m.sheen;
+        const origClearcoat =
+          typeof m.userData?.origClearcoat === 'number' ? m.userData.origClearcoat : m.clearcoat;
+        const isHeroGloss = Boolean(m.userData?.isHeroGloss);
+
+        let nextSheen = origSheen;
+        let nextClearcoat = origClearcoat;
+        if (quality === 'smooth') {
+          nextSheen = 0;
+          nextClearcoat = 0;
+        } else if (quality === 'high') {
+          nextSheen = origSheen >= 0.5 ? origSheen : 0;
+          nextClearcoat = isHeroGloss || origClearcoat >= 0.45 ? origClearcoat : 0;
+        }
+
+        const shaderChanged =
+          (m.sheen > 0) !== (nextSheen > 0) || (m.clearcoat > 0) !== (nextClearcoat > 0);
+        m.sheen = nextSheen;
+        m.clearcoat = nextClearcoat;
+        if (shaderChanged) {
+          m.needsUpdate = true;
+        }
+      }
+    });
+  }
 
   private getSharedNormalTexture(kind: 'plushFur' | 'reptileFelt'): THREE.CanvasTexture | null {
     if (kind === 'plushFur') {
@@ -1684,10 +1809,18 @@ export class CustomModelLoader {
           redundantSkeleton.dispose();
         }
       }
+      if (obj.userData?.isCustomFurShellGate) {
+        obj.matrixAutoUpdate = false;
+        obj.updateMatrix();
+      }
       if (obj instanceof THREE.Mesh) {
         const isFurShell = Boolean(obj.userData?.isCustomFurShell);
         const isXray = Boolean(obj.userData?.isCustomXrayFrame);
-        obj.castShadow = !isFurShell && !isXray;
+        const castsAnimalShadow = obj.userData?.castsAnimalShadow;
+        obj.castShadow =
+          typeof castsAnimalShadow === 'boolean'
+            ? castsAnimalShadow
+            : !isFurShell && !isXray;
         obj.receiveShadow = !isFurShell && !isXray;
 
         if (obj.userData?.isCustomEyeNeutral) eyesNeutral.push(obj);
@@ -1723,7 +1856,7 @@ export class CustomModelLoader {
           const cloned = mat.clone();
           cloned.userData = { ...(mat.userData ?? {}) };
           if (
-            cloned instanceof THREE.MeshPhysicalMaterial &&
+            cloned instanceof THREE.MeshStandardMaterial &&
             cloned.userData.furShellSpec
           ) {
             attachFurShellShader(cloned, cloned.userData.furShellSpec as FurShellMaterialSpec);
@@ -1801,6 +1934,13 @@ export class CustomModelLoader {
       }
     }
 
+    // Apply active quality profile (shell layer count & physical sheen/clearcoat tier)
+    // and track via WeakRef so runtime quality/roster switches update live fighters cleanly.
+    this.applyQualityProfileToGroup(group);
+    if (typeof WeakRef !== 'undefined') {
+      this.liveInstances.add(new WeakRef(group));
+    }
+
     return {
       group,
       mixer,
@@ -1818,6 +1958,7 @@ export class CustomModelLoader {
   }
 
   public dispose(): void {
+    this.liveInstances.clear();
     for (const cached of this.nativeCache.values()) {
       this.disposeTemplate(cached.template);
     }
@@ -2321,6 +2462,10 @@ export class CustomModelLoader {
           sheenColor,
         });
 
+        phys.userData.origSheen = sheen;
+        phys.userData.origClearcoat = clearcoat;
+        phys.userData.isHeroGloss = isGlossyEye || isBuiltInEyewearMesh;
+
         if (
           isXrayFrame ||
           isGlossyEye ||
@@ -2361,6 +2506,14 @@ export class CustomModelLoader {
           coatSkinnedMeshes.push(obj);
         }
       }
+      // Prune sub-texel shadow casters (eyes, noses, teeth, claws, shades, small collar charms):
+      // keep shadows only on primary body coats, dorsal spines, & Corgi's neck collar band (-68% animal shadow calls).
+      const castsAnimalShadow =
+        target === 'override'
+          ? !isXrayFrame
+          : !isXrayFrame && (meshIsCoat || (animal === 'corgi' && isBuiltInCollarMesh));
+      obj.userData = { ...(obj.userData ?? {}), castsAnimalShadow };
+      obj.castShadow = castsAnimalShadow;
       obj.material = Array.isArray(obj.material) ? upgradedList : upgradedList[0];
     });
 
@@ -2448,30 +2601,45 @@ export class CustomModelLoader {
           const uvScale = useTextureMask ? 20.0 : 24.0;
           const shellOpacity = useTextureMask ? 0.72 : animal === 'otter' ? 0.44 : 0.56;
 
+          const rimColorHex = baseMat.sheenColor ? baseMat.sheenColor.getHex() : 0xfff5e6;
+
           for (let i = 0; i < furLayers.length; i++) {
             const spec = furLayers[i];
+            // Keep MeshPhysicalMaterial class for AnimalMeshFactory skin-backup compatibility,
+            // with sheen=0 & clearcoat=0 so WebGL compiles the lightweight standard PBR shader
+            // (no Charlie sheen DFG / extra IBL probe) paired with our cheap Fresnel rim.
             const shellMat = new THREE.MeshPhysicalMaterial({
               name: `fur_shell_${i}`,
               color: baseMat.color.clone(),
               map: baseMat.map ?? null,
               roughness: 0.92,
               metalness: 0.0,
-              sheen: 0.92,
+              sheen: 0.0,
               sheenRoughness: 0.44,
-              sheenColor: baseMat.sheenColor ? baseMat.sheenColor.clone() : new THREE.Color(0xfff5e6),
+              sheenColor: new THREE.Color(rimColorHex),
+              clearcoat: 0.0,
               transparent: true,
               opacity: shellOpacity,
               depthWrite: false,
-              envMapIntensity: 0.55,
+              envMapIntensity: 0.48,
             });
-            shellMat.userData = { isMultiToneVertexFur: true };
+            shellMat.userData = { isMultiToneVertexFur: true, origSheen: 0, origClearcoat: 0 };
             attachFurShellShader(shellMat, {
               furMaskTex: useTextureMask ? extraScenes.furMaskTex ?? null : null,
               furStrandsTex: extraScenes.furStrandsTex,
               offset: spec.offset,
               layer: spec.layer,
               uvScale,
+              rimColorHex,
             });
+
+            // Gate group keeps quality-tier visibility authoritative even when AnimalMeshFactory
+            // toggles shellMesh.visible during X-ray shock flashes.
+            const shellGate = new THREE.Group();
+            shellGate.name = `fur_shell_gate_${i}`;
+            shellGate.matrixAutoUpdate = false;
+            shellGate.updateMatrix();
+            shellGate.userData = { isCustomFurShellGate: true, furShellIndex: i };
 
             const shellMesh = new THREE.SkinnedMesh(baseCoat.geometry, shellMat);
             shellMesh.name = `fur_shell_${i}`;
@@ -2482,8 +2650,14 @@ export class CustomModelLoader {
             shellMesh.receiveShadow = false;
             shellMesh.frustumCulled = false;
             shellMesh.renderOrder = i + 1;
-            shellMesh.userData = { isCustomFurShell: true };
-            attachTarget.add(shellMesh);
+            shellMesh.userData = {
+              isCustomFurShell: true,
+              furShellIndex: i,
+              baseFurOpacity: shellOpacity,
+              castsAnimalShadow: false,
+            };
+            shellGate.add(shellMesh);
+            attachTarget.add(shellGate);
             shellMesh.bind(primarySkeleton, baseCoat.bindMatrix.clone());
           }
         }

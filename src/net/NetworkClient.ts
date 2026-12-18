@@ -23,6 +23,13 @@ import type {
   TransportMode,
   WeaponType,
 } from '../../shared/types';
+import {
+  createWireSnapshotDecoder,
+  createWireSnapshotEncoder,
+  type WireSnapshot,
+  type WireSnapshotDecoder,
+  type WireSnapshotEncoder,
+} from '../../shared/snapshotCodec';
 import type { IGameSession } from './LocalGameClient';
 import { P2PManager } from './P2PManager';
 
@@ -43,9 +50,13 @@ export interface NetworkCallbacks {
   onDisconnect?: (reason?: string) => void;
 }
 
-const WS_MOVE_THROTTLE_MS = 16;
-const P2P_MOVE_THROTTLE_MS = 12;
+const WS_MOVE_THROTTLE_MS = 33;
+const P2P_MOVE_THROTTLE_MS = 25;
+const WS_HOLD_KEEPALIVE_MS = 500;
+const P2P_HOLD_KEEPALIVE_MS = 120;
+const WS_MOVE_MAX_BUFFER = 8192;
 const PING_INTERVAL_MS = 2500;
+const RTT_WINDOW_SIZE = 5;
 
 export class NetworkClient implements IGameSession {
   private readonly callbacks: NetworkCallbacks;
@@ -68,11 +79,17 @@ export class NetworkClient implements IGameSession {
 
   private pingTimer: number | null = null;
   private smoothedRttMs: number | null = null;
+  private readonly rttSamples: number[] = [];
 
   private lastP2PTick = 0;
   private bufferedP2PEvents: GameEvent[] = [];
   private lastP2PSnapshot: GameSnapshot | null = null;
   private eventFlushTimer: number | null = null;
+  private readonly wsSnapshotDecoder: WireSnapshotDecoder = createWireSnapshotDecoder();
+  private readonly p2pSnapshotDecoder: WireSnapshotDecoder = createWireSnapshotDecoder();
+  private readonly p2pSnapshotEncoder: WireSnapshotEncoder = createWireSnapshotEncoder({
+    keyframeInterval: 45,
+  });
 
   constructor(callbacks: NetworkCallbacks) {
     this.callbacks = callbacks;
@@ -82,6 +99,9 @@ export class NetworkClient implements IGameSession {
       },
       onReadyChange: (ready) => {
         this.send({ type: 'rtc_ready', ready });
+      },
+      onGuestChannelOpen: () => {
+        this.p2pSnapshotEncoder.markFullSync();
       },
       onPeerInput: (peerId, input) => {
         this.callbacks.onPeerInput?.(peerId, input);
@@ -209,6 +229,7 @@ export class NetworkClient implements IGameSession {
         this.ws = null;
       }
       this.clearPendingInput();
+      this.wsSnapshotDecoder.reset();
       this.stopPingLoop();
       this.p2p.closeAll();
       if (!this.disposed && !this.intentionalClose) {
@@ -310,8 +331,13 @@ export class NetworkClient implements IGameSession {
     this.send({ type: 'start_game', mode: resolvedMode });
   }
 
-  broadcastP2PSnapshot(snap: GameSnapshot): void {
-    this.p2p.broadcastSnapshot(snap);
+  broadcastP2PSnapshot(snap: GameSnapshot, forceFull = false): void {
+    const wire = this.p2pSnapshotEncoder.encode(snap, forceFull);
+    this.p2p.broadcastSnapshot(wire);
+  }
+
+  markP2PFullSync(): void {
+    this.p2pSnapshotEncoder.markFullSync();
   }
 
   broadcastP2PEvents(events: GameEvent[]): void {
@@ -381,10 +407,24 @@ export class NetworkClient implements IGameSession {
 
     const isMovingOrSprinting =
       quantized.moveX !== 0 || quantized.moveZ !== 0 || quantized.sprint;
+    const keepaliveMs =
+      this.transportMode === 'p2p-guest' ? P2P_HOLD_KEEPALIVE_MS : WS_HOLD_KEEPALIVE_MS;
     const heartbeatDue =
-      isMovingOrSprinting && performance.now() - this.lastSendTime >= 50;
+      isMovingOrSprinting && performance.now() - this.lastSendTime >= keepaliveMs;
 
     if (!hasEmote && !buttonsChanged && !stoppedMoving && !moveChanged && !heartbeatDue) {
+      input.seq = this.inputSeq;
+      return;
+    }
+
+    const isUrgentEdge = hasEmote || buttonsChanged || stoppedMoving;
+    // Backpressure guard: drop non-urgent intermediate move updates when WS send buffer is congested
+    if (
+      !isUrgentEdge &&
+      this.transportMode !== 'p2p-guest' &&
+      this.ws &&
+      this.ws.bufferedAmount > WS_MOVE_MAX_BUFFER
+    ) {
       input.seq = this.inputSeq;
       return;
     }
@@ -394,7 +434,7 @@ export class NetworkClient implements IGameSession {
     input.seq = seq;
     quantized.seq = seq;
 
-    if (hasEmote || buttonsChanged || stoppedMoving || heartbeatDue) {
+    if (isUrgentEdge || heartbeatDue) {
       this.clearPendingInput();
       this.emitInput(quantized);
       return;
@@ -417,6 +457,13 @@ export class NetworkClient implements IGameSession {
         if (this.pendingMoveInput && !this.disposed) {
           const next = this.pendingMoveInput;
           this.pendingMoveInput = null;
+          if (
+            this.transportMode !== 'p2p-guest' &&
+            this.ws &&
+            this.ws.bufferedAmount > WS_MOVE_MAX_BUFFER
+          ) {
+            return;
+          }
           this.emitInput(next);
         }
       }, throttleMs - elapsed);
@@ -441,6 +488,7 @@ export class NetworkClient implements IGameSession {
     this.intentionalClose = true;
     this.clearPendingInput();
     this.clearP2PState();
+    this.wsSnapshotDecoder.reset();
     this.stopPingLoop();
     this.p2p.closeAll();
     this.queue.length = 0;
@@ -465,6 +513,7 @@ export class NetworkClient implements IGameSession {
     this.intentionalClose = true;
     this.clearPendingInput();
     this.clearP2PState();
+    this.wsSnapshotDecoder.reset();
     this.stopPingLoop();
     this.p2p.dispose();
     this.queue.length = 0;
@@ -481,8 +530,9 @@ export class NetworkClient implements IGameSession {
     }
   }
 
-  private handleIncomingP2PSnapshot(snap: GameSnapshot): void {
+  private handleIncomingP2PSnapshot(rawSnap: WireSnapshot | GameSnapshot): void {
     if (this.disposed || this.transportMode !== 'p2p-guest') return;
+    const snap = this.p2pSnapshotDecoder.decode(rawSnap);
 
     const isResetToRound1 =
       snap.phase === 'playing' &&
@@ -544,6 +594,8 @@ export class NetworkClient implements IGameSession {
     this.lastP2PTick = 0;
     this.bufferedP2PEvents = [];
     this.lastP2PSnapshot = null;
+    this.p2pSnapshotDecoder.reset();
+    this.p2pSnapshotEncoder.reset();
     if (this.eventFlushTimer !== null) {
       window.clearTimeout(this.eventFlushTimer);
       this.eventFlushTimer = null;
@@ -560,6 +612,7 @@ export class NetworkClient implements IGameSession {
 
   private sendPing(): void {
     if (this.disposed || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
     this.send({ type: 'ping', t: performance.now() });
   }
 
@@ -569,6 +622,19 @@ export class NetworkClient implements IGameSession {
       this.pingTimer = null;
     }
     this.smoothedRttMs = null;
+    this.rttSamples.length = 0;
+  }
+
+  private recordRttSample(sample: number): number {
+    this.rttSamples.push(sample);
+    if (this.rttSamples.length > RTT_WINDOW_SIZE) {
+      this.rttSamples.shift();
+    }
+    const sorted = [...this.rttSamples].sort((a, b) => a - b);
+    const median = sorted[Math.floor(sorted.length / 2)];
+    this.smoothedRttMs =
+      this.smoothedRttMs === null ? median : this.smoothedRttMs * 0.45 + median * 0.55;
+    return Math.round(this.smoothedRttMs);
   }
 
   private clearPendingInput(): void {
@@ -615,6 +681,7 @@ export class NetworkClient implements IGameSession {
         this.localPlayerId = msg.playerId;
         this.currentLobby = msg.lobby;
         this.transportMode = 'server';
+        this.wsSnapshotDecoder.reset();
         this.clearP2PState();
         this.callbacks.onRoomJoined?.({
           roomCode: msg.roomCode,
@@ -627,6 +694,7 @@ export class NetworkClient implements IGameSession {
         this.currentLobby = msg.lobby;
         if (msg.lobby.phase === 'lobby') {
           this.transportMode = 'server';
+          this.wsSnapshotDecoder.reset();
           this.clearP2PState();
         }
         this.callbacks.onLobbyState?.(msg.lobby);
@@ -665,16 +733,22 @@ export class NetworkClient implements IGameSession {
         if (this.transportMode !== 'server') {
           this.transportMode = 'server';
         }
-        this.callbacks.onSnapshot?.(msg.snapshot);
+        this.callbacks.onSnapshot?.(
+          this.wsSnapshotDecoder.decode(msg.snapshot as WireSnapshot | GameSnapshot)
+        );
         break;
       case 'pong': {
         if (this.transportMode === 'p2p-host' || this.transportMode === 'p2p-guest') {
           break;
         }
+        if (typeof document !== 'undefined' && document.hidden) {
+          break;
+        }
         const sample = Math.max(0, performance.now() - msg.t);
-        this.smoothedRttMs =
-          this.smoothedRttMs === null ? sample : this.smoothedRttMs * 0.7 + sample * 0.3;
-        this.callbacks.onPing?.(Math.round(this.smoothedRttMs));
+        if (sample > 4000 && this.rttSamples.length > 0) {
+          break;
+        }
+        this.callbacks.onPing?.(this.recordRttSample(sample));
         break;
       }
       case 'error':

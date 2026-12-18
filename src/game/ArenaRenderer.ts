@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { MAPS } from '../../shared/constants';
 import type {
   BossSnapshot,
@@ -13,7 +14,6 @@ import type {
 } from '../../shared/types';
 import { disposeHierarchy } from './WeaponMeshFactory';
 import {
-  createCheeringSpectator,
   createDetailedAnchorPillar,
   createDetailedDeckCannon,
   createDetailedHazardButton,
@@ -280,6 +280,23 @@ interface MapPropVisual {
   sparkMesh?: THREE.Mesh;
 }
 
+interface CrowdInstanceSlot {
+  x: number;
+  baseY: number;
+  z: number;
+  cosY: number;
+  sinY: number;
+  phase: number;
+  shirtHex: number;
+  hatHex: number;
+}
+
+interface InstancedCrowdBatch {
+  meshes: THREE.InstancedMesh[];
+  slots: CrowdInstanceSlot[];
+  lastUpdateTime: number;
+}
+
 const OCT_SIN = Math.sin(Math.PI / 8); // ~0.3826834324
 const OCT_COS = Math.cos(Math.PI / 8); // ~0.9238795325
 const HEX_APOTHEM = 0.8660254037844386;
@@ -365,7 +382,7 @@ export class ArenaRenderer {
   private stadiumGoalRight: THREE.Group | null = null;
   private stadiumGoalGlowLeft: THREE.MeshStandardMaterial | null = null;
   private stadiumGoalGlowRight: THREE.MeshStandardMaterial | null = null;
-  private stadiumCrowd: Array<{ mesh: THREE.Object3D; baseY: number; phase: number }> = [];
+  private stadiumCrowdBatch: InstancedCrowdBatch | null = null;
   private stadiumFlags: THREE.Mesh[] = [];
   private stadiumFloodMat: THREE.MeshStandardMaterial | null = null;
   private stadiumLedMat: THREE.MeshStandardMaterial | null = null;
@@ -417,7 +434,7 @@ export class ArenaRenderer {
   // Ice Rink refs
   private iceRinkGoalGlowLeft: THREE.MeshStandardMaterial | null = null;
   private iceRinkGoalGlowRight: THREE.MeshStandardMaterial | null = null;
-  private iceRinkCrowd: Array<{ mesh: THREE.Object3D; baseY: number; phase: number }> = [];
+  private iceRinkCrowdBatch: InstancedCrowdBatch | null = null;
 
   // Deadly Green Poison Fog refs
   private poisonFogGroup: THREE.Group | null = null;
@@ -473,6 +490,7 @@ export class ArenaRenderer {
   private plazaGachaGlobe: THREE.Group | null = null;
   private plazaGachaTimer = 0;
   private microDetailHandle: MicroDetailHandle | null = null;
+  private microDetailGroups: THREE.Object3D[] = [];
   private northPoleBeltTexN: THREE.CanvasTexture | null = null;
   private northPoleBeltTexS: THREE.CanvasTexture | null = null;
   private northPoleBeltGifts: Array<{ group: THREE.Group; isNorth: boolean; baseX: number; baseZ: number; phase: number }> = [];
@@ -534,7 +552,12 @@ export class ArenaRenderer {
       this.buildVolcano();
     }
 
+    const preMicroChildCount = this.root.children.length;
     this.microDetailHandle = buildMapMicroDetails(map, this.root);
+    this.microDetailGroups = this.root.children.slice(preMicroChildCount);
+
+    this.pruneArenaShadowCasters(map);
+    this.applyQualityToCurrentArena();
   }
 
   public getGroundYAt(x: number, z: number, hazard: HazardSnapshot | null): number | null {
@@ -811,7 +834,9 @@ export class ArenaRenderer {
       wfMat.uniforms.uTime.value = time;
     }
     this.updateBackgroundProps(hazard, dt, time);
-    this.microDetailHandle?.update(dt, time);
+    if (this.lightingQuality !== 'smooth') {
+      this.microDetailHandle?.update(dt, time);
+    }
     animateChristmasProps(this.root, time);
   }
 
@@ -822,9 +847,351 @@ export class ArenaRenderer {
 
   public setLightingQuality(quality: GraphicsQuality): void {
     this.lightingQuality = quality;
-    const showRays = quality !== 'smooth';
+    this.applyQualityToCurrentArena();
+  }
+
+  /**
+   * One-time post-build arena optimization pass:
+   * - Tags ArenaMicroDetails & decorative holiday props for quality tiering
+   * - Prunes shadow casters sitting outside the shadow camera footprint or tiny sub-0.36m baubles
+   * - Records baseline material clearcoat/sheen & max mesh radius so quality switches stay zero-leak
+   */
+  private pruneArenaShadowCasters(map: MapId): void {
+    this.root.updateMatrixWorld(true);
+
+    const floorSet = new Set<THREE.Object3D>(this.floorMeshes);
+    const microSet = new Set<THREE.Object3D>();
+    for (const grp of this.microDetailGroups) {
+      grp.traverse((o) => microSet.add(o));
+    }
+
+    const maxX = 18.5;
+    const maxZ = map === 'gauntlet' ? 42.0 : 16.5;
+    const minY = -2.5;
+    const tmpCenter = new THREE.Vector3();
+    const tmpScale = new THREE.Vector3();
+
+    const isInsideNamedGroup = (obj: THREE.Object3D, pattern: RegExp): boolean => {
+      let cur: THREE.Object3D | null = obj;
+      while (cur && cur !== this.root) {
+        if (cur.name && pattern.test(cur.name)) return true;
+        cur = cur.parent;
+      }
+      return false;
+    };
+
+    this.root.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+
+      const isFloor = floorSet.has(obj);
+      const isMicro = microSet.has(obj);
+      const isWreathOrLights = isInsideNamedGroup(obj, /^(ChristmasWreath|FairyLightStrand)$/i);
+      const isDecorProp =
+        isWreathOrLights || isInsideNamedGroup(obj, /^(ChristmasTree|GingerbreadHouse)$/i);
+
+      let worldRadius = 1.0;
+      if (obj.geometry) {
+        if (!obj.geometry.boundingSphere) {
+          obj.geometry.computeBoundingSphere();
+        }
+        const bs = obj.geometry.boundingSphere;
+        if (bs) {
+          tmpCenter.copy(bs.center).applyMatrix4(obj.matrixWorld);
+          tmpScale.setFromMatrixScale(obj.matrixWorld);
+          const maxAxisScale = Math.max(
+            Math.abs(tmpScale.x),
+            Math.abs(tmpScale.y),
+            Math.abs(tmpScale.z)
+          );
+          worldRadius = bs.radius * maxAxisScale;
+        } else {
+          obj.getWorldPosition(tmpCenter);
+        }
+      } else {
+        obj.getWorldPosition(tmpCenter);
+      }
+
+      if (obj.castShadow && !isFloor) {
+        const outOfShadowBox =
+          Math.abs(tmpCenter.x) > maxX ||
+          Math.abs(tmpCenter.z) > maxZ ||
+          tmpCenter.y < minY;
+        if (outOfShadowBox || isWreathOrLights || worldRadius < 0.36) {
+          obj.castShadow = false;
+        }
+      }
+
+      obj.userData = {
+        ...(obj.userData ?? {}),
+        isArenaMicroDetail: isMicro,
+        isArenaDecorProp: isDecorProp,
+        isArenaFloorMesh: isFloor,
+        arenaWorldRadius: worldRadius,
+        ultraCastShadow: obj.castShadow,
+      };
+
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const mat of mats) {
+        if (!mat || !(mat instanceof THREE.MeshPhysicalMaterial)) continue;
+        if (mat.userData.arenaOrigSheen === undefined) {
+          mat.userData.arenaOrigSheen = mat.sheen;
+          mat.userData.arenaOrigClearcoat = mat.clearcoat;
+          mat.userData.arenaMaxMeshRadius = worldRadius;
+        } else {
+          mat.userData.arenaMaxMeshRadius = Math.max(
+            mat.userData.arenaMaxMeshRadius as number,
+            worldRadius
+          );
+        }
+      }
+    });
+  }
+
+  private applyQualityToCurrentArena(): void {
+    const quality = this.lightingQuality;
+    const isSmooth = quality === 'smooth';
+    const isHigh = quality === 'high';
+    const showRays = !isSmooth;
+
     for (const mesh of this.godRayMeshes) {
       mesh.visible = showRays && !(this.bossActive && this.blackholeCenterRays.includes(mesh));
+    }
+
+    for (const grp of this.microDetailGroups) {
+      grp.visible = !isSmooth;
+    }
+
+    const visitedMats = new Set<THREE.Material>();
+
+    this.root.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+
+      if (typeof obj.userData?.ultraCastShadow === 'boolean') {
+        const ultraCast = obj.userData.ultraCastShadow as boolean;
+        if (quality === 'ultra') {
+          obj.castShadow = ultraCast;
+        } else if (isHigh) {
+          const isFloor = Boolean(obj.userData.isArenaFloorMesh);
+          const isMicro = Boolean(obj.userData.isArenaMicroDetail);
+          const isDecor = Boolean(obj.userData.isArenaDecorProp);
+          const radius =
+            typeof obj.userData.arenaWorldRadius === 'number'
+              ? (obj.userData.arenaWorldRadius as number)
+              : 1.0;
+          obj.castShadow = ultraCast && (isFloor || (!isMicro && !isDecor && radius >= 0.85));
+        } else {
+          obj.castShadow = false;
+        }
+      }
+
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const mat of mats) {
+        if (!mat || visitedMats.has(mat)) continue;
+        visitedMats.add(mat);
+
+        // Studio cyclorama backdrop: opaque non-bump pass on 'smooth' to cut full-screen overdraw
+        if (mat.userData?.isStudioCyclorama && mat instanceof THREE.MeshStandardMaterial) {
+          const origAlpha = (mat.userData.origAlphaMap as THREE.Texture | null) ?? null;
+          const origBump = (mat.userData.origBumpMap as THREE.Texture | null) ?? null;
+          const origBumpScale =
+            typeof mat.userData.origBumpScale === 'number' ? mat.userData.origBumpScale : 0;
+          const origOpacity =
+            typeof mat.userData.origOpacity === 'number' ? mat.userData.origOpacity : 0.96;
+
+          const nextAlpha = isSmooth ? null : origAlpha;
+          const nextBump = isSmooth ? null : origBump;
+          const nextTransparent = isSmooth ? false : Boolean(origAlpha);
+          const shaderChanged =
+            mat.alphaMap !== nextAlpha ||
+            mat.bumpMap !== nextBump ||
+            mat.transparent !== nextTransparent;
+
+          mat.alphaMap = nextAlpha;
+          mat.bumpMap = nextBump;
+          mat.bumpScale = isSmooth ? 0 : origBumpScale;
+          mat.transparent = nextTransparent;
+          mat.depthWrite = !nextTransparent;
+          mat.opacity = isSmooth ? 1.0 : origOpacity;
+          if (shaderChanged) {
+            mat.needsUpdate = true;
+          }
+          continue;
+        }
+
+        if (!(mat instanceof THREE.MeshPhysicalMaterial)) continue;
+
+        if (mat.userData.arenaOrigSheen === undefined) {
+          mat.userData.arenaOrigSheen = mat.sheen;
+          mat.userData.arenaOrigClearcoat = mat.clearcoat;
+        }
+        const origSheen = mat.userData.arenaOrigSheen as number;
+        const origClearcoat = mat.userData.arenaOrigClearcoat as number;
+        const maxRadius =
+          typeof mat.userData.arenaMaxMeshRadius === 'number'
+            ? (mat.userData.arenaMaxMeshRadius as number)
+            : 2.0;
+
+        let nextSheen = origSheen;
+        let nextClearcoat = origClearcoat;
+        if (isSmooth) {
+          nextSheen = 0;
+          nextClearcoat = 0;
+        } else if (isHigh) {
+          // Keep lush clearcoat/sheen on hero surfaces (water, glass, ice, main decks) and drop on small props
+          const keepHero = mat.transparent || maxRadius >= 1.35;
+          if (!keepHero) {
+            nextSheen = 0;
+            nextClearcoat = 0;
+          }
+        }
+
+        const shaderChanged =
+          (mat.sheen > 0) !== (nextSheen > 0) ||
+          (mat.clearcoat > 0) !== (nextClearcoat > 0);
+        mat.sheen = nextSheen;
+        mat.clearcoat = nextClearcoat;
+        if (shaderChanged) {
+          mat.needsUpdate = true;
+        }
+      }
+    });
+  }
+
+  /**
+   * Builds a 5-draw-call InstancedMesh cheering crowd matching createCheeringSpectator's
+   * stylized jersey/beanie/pom/raised-arm silhouette (~1,600 draws -> 5 draws in Stadium!).
+   */
+  private buildInstancedCrowd(slots: CrowdInstanceSlot[]): InstancedCrowdBatch {
+    const count = slots.length;
+    const mergeAndFree = (parts: THREE.BufferGeometry[]): THREE.BufferGeometry => {
+      const merged = mergeGeometries(parts, false) ?? parts[0].clone();
+      for (const p of parts) p.dispose();
+      return merged;
+    };
+
+    // 1) Shirt layer: plump torso + 2 raised cheering arms (per-instance jersey color)
+    const torso = new THREE.SphereGeometry(0.26, 10, 8);
+    torso.scale(1, 1.15, 0.88);
+    torso.translate(0, 0.5, 0);
+    const leftArm = new THREE.CapsuleGeometry(0.065, 0.22, 3, 6);
+    leftArm.rotateZ(0.45);
+    leftArm.rotateX(-0.35);
+    leftArm.translate(-0.29, 0.72, 0.06);
+    const rightArm = new THREE.CapsuleGeometry(0.065, 0.22, 3, 6);
+    rightArm.rotateZ(-0.45);
+    rightArm.rotateX(-0.35);
+    rightArm.translate(0.29, 0.72, 0.06);
+    const shirtGeo = mergeAndFree([torso, leftArm, rightArm]);
+
+    // 2) Beanie hat layer (per-instance team accent color)
+    const hatGeo = new THREE.SphereGeometry(0.22, 10, 7, 0, Math.PI * 2, 0, Math.PI * 0.55);
+    hatGeo.translate(0, 0.91, 0);
+
+    // 3) Head skin layer
+    const headGeo = new THREE.SphereGeometry(0.21, 10, 8);
+    headGeo.translate(0, 0.88, 0);
+
+    // 4) White jersey stripe + beanie pom-pom
+    const stripe = new THREE.CylinderGeometry(0.255, 0.255, 0.11, 10);
+    stripe.scale(1, 1, 0.89);
+    stripe.translate(0, 0.52, 0);
+    const pom = new THREE.SphereGeometry(0.065, 6, 5);
+    pom.translate(0, 1.15, 0);
+    const trimGeo = mergeAndFree([stripe, pom]);
+
+    // 5) Dark legs + eyes
+    const legL = new THREE.CylinderGeometry(0.08, 0.09, 0.3, 6);
+    legL.translate(-0.11, 0.15, 0);
+    const legR = new THREE.CylinderGeometry(0.08, 0.09, 0.3, 6);
+    legR.translate(0.11, 0.15, 0);
+    const eyeL = new THREE.SphereGeometry(0.032, 5, 5);
+    eyeL.translate(-0.075, 0.9, 0.18);
+    const eyeR = new THREE.SphereGeometry(0.032, 5, 5);
+    eyeR.translate(0.075, 0.9, 0.18);
+    const darkGeo = mergeAndFree([legL, legR, eyeL, eyeR]);
+
+    const shirtMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.78, metalness: 0.02 });
+    const hatMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.78, metalness: 0.02 });
+    const skinMat = new THREE.MeshStandardMaterial({ color: 0xffe0c4, roughness: 0.72 });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.78 });
+    const darkMat = new THREE.MeshStandardMaterial({ color: 0x242a34, roughness: 0.55 });
+
+    const shirtMesh = new THREE.InstancedMesh(shirtGeo, shirtMat, count);
+    const hatMesh = new THREE.InstancedMesh(hatGeo, hatMat, count);
+    const headMesh = new THREE.InstancedMesh(headGeo, skinMat, count);
+    const trimMesh = new THREE.InstancedMesh(trimGeo, trimMat, count);
+    const darkMesh = new THREE.InstancedMesh(darkGeo, darkMat, count);
+
+    const meshes = [shirtMesh, hatMesh, headMesh, trimMesh, darkMesh];
+    const tmpColor = new THREE.Color();
+    for (let i = 0; i < count; i++) {
+      const s = slots[i];
+      shirtMesh.setColorAt(i, tmpColor.setHex(s.shirtHex));
+      hatMesh.setColorAt(i, tmpColor.setHex(s.hatHex));
+    }
+    if (shirtMesh.instanceColor) shirtMesh.instanceColor.needsUpdate = true;
+    if (hatMesh.instanceColor) hatMesh.instanceColor.needsUpdate = true;
+
+    for (const m of meshes) {
+      m.castShadow = false;
+      m.receiveShadow = false;
+      m.frustumCulled = false;
+      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      this.root.add(m);
+    }
+
+    const batch: InstancedCrowdBatch = { meshes, slots, lastUpdateTime: -1 };
+    this.updateInstancedCrowd(batch, 0, 4.2, 0.0, true);
+    return batch;
+  }
+
+  private updateInstancedCrowd(
+    batch: InstancedCrowdBatch | null,
+    time: number,
+    crowdSpeed: number,
+    crowdAmp: number,
+    force = false
+  ): void {
+    if (!batch || batch.slots.length === 0) return;
+    // Throttle gentle idle crowd bounce to ~20Hz on 'smooth' preset
+    if (
+      !force &&
+      this.lightingQuality === 'smooth' &&
+      batch.lastUpdateTime >= 0 &&
+      Math.abs(time - batch.lastUpdateTime) < 0.05
+    ) {
+      return;
+    }
+    batch.lastUpdateTime = time;
+
+    const baseArr = batch.meshes[0].instanceMatrix.array as Float32Array;
+    const slots = batch.slots;
+    for (let i = 0; i < slots.length; i++) {
+      const s = slots[i];
+      const y = s.baseY + (crowdAmp > 0 ? Math.abs(Math.sin(time * crowdSpeed + s.phase)) * crowdAmp : 0);
+      const o = i * 16;
+      baseArr[o] = s.cosY;
+      baseArr[o + 1] = 0;
+      baseArr[o + 2] = -s.sinY;
+      baseArr[o + 3] = 0;
+      baseArr[o + 4] = 0;
+      baseArr[o + 5] = 1;
+      baseArr[o + 6] = 0;
+      baseArr[o + 7] = 0;
+      baseArr[o + 8] = s.sinY;
+      baseArr[o + 9] = 0;
+      baseArr[o + 10] = s.cosY;
+      baseArr[o + 11] = 0;
+      baseArr[o + 12] = s.x;
+      baseArr[o + 13] = y;
+      baseArr[o + 14] = s.z;
+      baseArr[o + 15] = 1;
+    }
+    batch.meshes[0].instanceMatrix.needsUpdate = true;
+    for (let m = 1; m < batch.meshes.length; m++) {
+      const mesh = batch.meshes[m];
+      (mesh.instanceMatrix.array as Float32Array).set(baseArr);
+      mesh.instanceMatrix.needsUpdate = true;
     }
   }
 
@@ -1609,10 +1976,19 @@ export class ArenaRenderer {
         for (const mat of mats) mat.dispose();
       }
     });
+    if (this.stadiumCrowdBatch) {
+      for (const m of this.stadiumCrowdBatch.meshes) m.dispose();
+      this.stadiumCrowdBatch = null;
+    }
+    if (this.iceRinkCrowdBatch) {
+      for (const m of this.iceRinkCrowdBatch.meshes) m.dispose();
+      this.iceRinkCrowdBatch = null;
+    }
     delete this.root.userData.__xmasAnimCache;
     disposeHierarchy(this.root);
     this.root.clear();
     this.microDetailHandle = null;
+    this.microDetailGroups = [];
     for (const tex of this.arenaTextures) {
       if (!isSharedPbrTexture(tex)) tex.dispose();
     }
@@ -1670,7 +2046,7 @@ export class ArenaRenderer {
     this.stadiumGoalRight = null;
     this.stadiumGoalGlowLeft = null;
     this.stadiumGoalGlowRight = null;
-    this.stadiumCrowd = [];
+    this.stadiumCrowdBatch = null;
     this.stadiumFlags = [];
     this.stadiumFloodMat = null;
     this.stadiumLedMat = null;
@@ -1715,7 +2091,7 @@ export class ArenaRenderer {
 
     this.iceRinkGoalGlowLeft = null;
     this.iceRinkGoalGlowRight = null;
-    this.iceRinkCrowd = [];
+    this.iceRinkCrowdBatch = null;
 
     this.poisonFogGroup = null;
     this.poisonFogFloorShader = null;
@@ -8464,13 +8840,7 @@ export class ArenaRenderer {
     const crowdMats = crowdColors.map(
       (c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.68, metalness: 0.04 })
     );
-    const spectatorTemplates = crowdColors.map((c, idx) => {
-      const sp = createCheeringSpectator(c, crowdColors[(idx + 2) % crowdColors.length]);
-      sp.traverse((o) => {
-        if (o instanceof THREE.Mesh) o.castShadow = false;
-      });
-      return sp;
-    });
+    const crowdSlots: CrowdInstanceSlot[] = [];
 
     // North Stand (z = -11.2 .. -17.5)
     for (let t = 0; t < 4; t++) {
@@ -8487,15 +8857,25 @@ export class ArenaRenderer {
       const baseY = 0.98 + t * 1.15;
       for (let i = 0; i < 20; i++) {
         const fx = -13.5 + i * 1.42;
-        const fan = spectatorTemplates[(i + t) % spectatorTemplates.length].clone();
-        fan.position.set(fx, baseY, fz);
-        this.root.add(fan);
-        this.stadiumCrowd.push({ mesh: fan, baseY, phase: i * 0.7 + t * 1.3 });
+        const cIdx = (i + t) % crowdColors.length;
+        crowdSlots.push({
+          x: fx,
+          baseY,
+          z: fz,
+          cosY: 1,
+          sinY: 0,
+          phase: i * 0.7 + t * 1.3,
+          shirtHex: crowdColors[cIdx],
+          hatHex: crowdColors[(cIdx + 2) % crowdColors.length],
+        });
       }
     }
 
     // West & East Side Stands behind goals (x = ±16.8 .. ±20.8, z ∈ [-9.5, 8.5])
     for (const side of [-1, 1]) {
+      const rotY = side < 0 ? Math.PI / 2 : -Math.PI / 2;
+      const cosY = Math.cos(rotY);
+      const sinY = Math.sin(rotY);
       for (let t = 0; t < 3; t++) {
         const fx = side * (16.8 + t * 2.0);
         const sideTier = new THREE.Mesh(new THREE.BoxGeometry(2.1, 1.2, 18.0), standConcreteMat);
@@ -8509,14 +8889,21 @@ export class ArenaRenderer {
         const baseY = 0.9 + t * 1.15;
         for (let i = 0; i < 11; i++) {
           const fz = -8.2 + i * 1.55;
-          const fan = spectatorTemplates[(i + t + (side > 0 ? 1 : 0)) % spectatorTemplates.length].clone();
-          fan.rotation.y = side < 0 ? Math.PI / 2 : -Math.PI / 2;
-          fan.position.set(fx, baseY, fz);
-          this.root.add(fan);
-          this.stadiumCrowd.push({ mesh: fan, baseY, phase: i * 0.85 + t });
+          const cIdx = (i + t + (side > 0 ? 1 : 0)) % crowdColors.length;
+          crowdSlots.push({
+            x: fx,
+            baseY,
+            z: fz,
+            cosY,
+            sinY,
+            phase: i * 0.85 + t,
+            shirtHex: crowdColors[cIdx],
+            hatHex: crowdColors[(cIdx + 2) % crowdColors.length],
+          });
         }
       }
     }
+    this.stadiumCrowdBatch = this.buildInstancedCrowd(crowdSlots);
 
     // Giant Stadium Arch Scoreboard behind North Stand
     const archGroup = new THREE.Group();
@@ -8686,9 +9073,7 @@ export class ArenaRenderer {
     // Cheering spectators bounce faster & higher during goal celebrations!
     const crowdSpeed = goalActive ? 14 : 4.2;
     const crowdAmp = goalActive ? 0.34 : 0.1;
-    for (const fan of this.stadiumCrowd) {
-      fan.mesh.position.y = fan.baseY + Math.abs(Math.sin(time * crowdSpeed + fan.phase)) * crowdAmp;
-    }
+    this.updateInstancedCrowd(this.stadiumCrowdBatch, time, crowdSpeed, crowdAmp, goalActive);
 
     for (let i = 0; i < this.stadiumFlags.length; i++) {
       this.stadiumFlags[i].rotation.z = Math.sin(time * 5.2 + i * 0.6) * 0.24;
@@ -10565,13 +10950,7 @@ export class ArenaRenderer {
     this.root.add(arenaFloor);
 
     const crowdColors = [0xff4757, 0x2e86ff, 0xf8fafc, 0xffd166, 0x52b788];
-    const iceSpectators = crowdColors.map((c, idx) => {
-      const sp = createCheeringSpectator(c, crowdColors[(idx + 2) % crowdColors.length]);
-      sp.traverse((o) => {
-        if (o instanceof THREE.Mesh) o.castShadow = false;
-      });
-      return sp;
-    });
+    const iceCrowdSlots: CrowdInstanceSlot[] = [];
 
     for (let t = 0; t < 4; t++) {
       const fz = -11.4 - t * 2.1;
@@ -10585,12 +10964,20 @@ export class ArenaRenderer {
 
       const baseY = 0.92 + t * 1.15;
       for (let i = 0; i < 20; i++) {
-        const fan = iceSpectators[(i + t) % iceSpectators.length].clone();
-        fan.position.set(-13.5 + i * 1.42, baseY, fz);
-        this.root.add(fan);
-        this.iceRinkCrowd.push({ mesh: fan, baseY, phase: i * 0.6 + t * 1.1 });
+        const cIdx = (i + t) % crowdColors.length;
+        iceCrowdSlots.push({
+          x: -13.5 + i * 1.42,
+          baseY,
+          z: fz,
+          cosY: 1,
+          sinY: 0,
+          phase: i * 0.6 + t * 1.1,
+          shirtHex: crowdColors[cIdx],
+          hatHex: crowdColors[(cIdx + 2) % crowdColors.length],
+        });
       }
     }
+    this.iceRinkCrowdBatch = this.buildInstancedCrowd(iceCrowdSlots);
 
     // High Suspended Colossal 4-Sided Center-Ice LED Jumbotron (y = 11.6..14.6 at z = -5.5, clear of camera & fighters!)
     const jumbo = new THREE.Group();
@@ -10741,9 +11128,7 @@ export class ArenaRenderer {
 
     const crowdSpeed = goalActive ? 14.0 : 4.2;
     const crowdAmp = goalActive ? 0.32 : 0.09;
-    for (const fan of this.iceRinkCrowd) {
-      fan.mesh.position.y = fan.baseY + Math.abs(Math.sin(time * crowdSpeed + fan.phase)) * crowdAmp;
-    }
+    this.updateInstancedCrowd(this.iceRinkCrowdBatch, time, crowdSpeed, crowdAmp, goalActive);
 
     const pulse = goalActive ? 0.5 + 0.5 * Math.sin(time * 24) : 0;
     if (this.iceRinkGoalGlowLeft) {
