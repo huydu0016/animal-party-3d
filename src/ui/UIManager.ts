@@ -20,6 +20,7 @@ import {
   LOBBY_STICKERS,
   MAP_IDS,
   MAPS,
+  normalizeAnimalId,
   normalizeBotDifficulty,
   normalizeLoadout,
   PHYSICS,
@@ -90,6 +91,7 @@ import {
 import {
   CAPSULE_COST,
   DEFAULT_KEYBINDS,
+  getFavoriteAnimal,
   getRankInfo,
   loadControlPreset,
   loadProgression,
@@ -542,7 +544,7 @@ export class UIManager {
     this.lobbyPlazaWalkActive = false;
     this.closeModal();
     this.playerName = opts.name || 'Người Chơi';
-    this.selectedAnimal = opts.animal;
+    this.selectedAnimal = normalizeAnimalId(opts.animal);
     if (opts.loadout !== undefined) {
       this.selectedLoadout = normalizeLoadout(opts.loadout, opts.accessory);
       this.selectedAccessory = loadoutPrimaryAccessory(this.selectedLoadout);
@@ -582,9 +584,9 @@ export class UIManager {
     }
     if (opts.hasCustomModel !== undefined) {
       if (opts.hasCustomModel) {
-        this.customModelActive.add(opts.animal);
+        this.customModelActive.add(this.selectedAnimal);
       } else {
-        this.customModelActive.delete(opts.animal);
+        this.customModelActive.delete(this.selectedAnimal);
       }
     }
     if (opts.prefilledRoomCode !== undefined) {
@@ -778,7 +780,7 @@ export class UIManager {
     playPane.appendChild(heroCard);
 
     const syncHeroSummary = (): void => {
-      const animalMeta = ANIMALS[this.selectedAnimal];
+      const animalMeta = ANIMALS[normalizeAnimalId(this.selectedAnimal)];
       const skinMeta = SKINS[this.selectedSkin];
       const accIcons = this.formatLoadoutEmojis(this.selectedLoadout, this.selectedAccessory);
       const titleMeta =
@@ -821,7 +823,8 @@ export class UIManager {
 
     const taglineEl = document.createElement('div');
     taglineEl.className = 'ap-animal-tagline';
-    taglineEl.textContent = `${ANIMALS[this.selectedAnimal].emoji} ${ANIMALS[this.selectedAnimal].subtitle} — ${ANIMALS[this.selectedAnimal].tagline}`;
+    const selectedAnimalMeta = ANIMALS[normalizeAnimalId(this.selectedAnimal)];
+    taglineEl.textContent = `${selectedAnimalMeta.emoji} ${selectedAnimalMeta.subtitle} — ${selectedAnimalMeta.tagline}`;
     this.menuTaglineEl = taglineEl;
 
     const animalCards: HTMLElement[] = [];
@@ -1255,10 +1258,11 @@ export class UIManager {
   }
 
   setCustomModelActive(animal: AnimalId, active: boolean): void {
+    const safeAnimal = normalizeAnimalId(animal);
     if (active) {
-      this.customModelActive.add(animal);
+      this.customModelActive.add(safeAnimal);
     } else {
-      this.customModelActive.delete(animal);
+      this.customModelActive.delete(safeAnimal);
     }
     this.syncCustomGlbUI();
   }
@@ -2801,7 +2805,7 @@ export class UIManager {
           this.ultMeterEl.classList.toggle('ap-hidden', !showUlt);
           this.ultMeterEl.classList.toggle('is-ready', ultReady);
           if (showUlt) {
-            const uEmoji = localFighter ? ULTIMATES[localFighter.animal].emoji : '⚡';
+            const uEmoji = localFighter ? ULTIMATES[normalizeAnimalId(localFighter.animal)].emoji : '⚡';
             this.ultLblEl.textContent = ultActive
               ? `${uEmoji} ĐANG BÙNG NỔ!`
               : ultCharge >= 100
@@ -3164,7 +3168,7 @@ export class UIManager {
     this.screenMode = 'lobby';
     const isHost = lobby.hostId === localPlayerId;
     const localPlayer = lobby.players.find((p) => p.id === localPlayerId);
-    const localAnimal = localPlayer?.animal ?? this.selectedAnimal;
+    const localAnimal = normalizeAnimalId(localPlayer?.animal ?? this.selectedAnimal);
     const localLoadout = normalizeLoadout(
       localPlayer?.loadout,
       localPlayer?.accessory ?? this.selectedAccessory
@@ -3432,7 +3436,7 @@ export class UIManager {
     rosterGrid.className = `ap-roster-grid ap-lobby-players${isDenseLobby ? ' is-dense-10' : ''}`;
 
     for (const p of activePlayers.slice(0, lobby.maxFighters)) {
-      const meta = ANIMALS[p.animal];
+      const meta = ANIMALS[normalizeAnimalId(p.animal)];
       const teamClass = isTeamMode && p.team ? ` is-team-${p.team}` : '';
       const card = document.createElement('div');
       card.className = `ap-slot-card${p.id === localPlayerId ? ' is-self' : ''}${teamClass}`;
@@ -3914,7 +3918,7 @@ export class UIManager {
 
     dot.style.background =
       fighter.team === 'red' ? '#ff4757' : fighter.team === 'blue' ? '#2e86ff' : fighter.color;
-    emoji.textContent = ANIMALS[fighter.animal].emoji;
+    emoji.textContent = ANIMALS[normalizeAnimalId(fighter.animal)].emoji;
 
     if (!this.isMultiplayerMatch && fighter.isBot && fighter.personality) {
       const pMeta = BOT_PERSONALITIES[fighter.personality];
@@ -3975,7 +3979,7 @@ export class UIManager {
     const champion =
       ranked.find((f) => f.id === snapshot.winnerId) ??
       (isTeamMode ? null : ranked[0]);
-    const championMeta = champion ? ANIMALS[champion.animal] : null;
+    const championMeta = champion ? ANIMALS[normalizeAnimalId(champion.animal)] : null;
     const championLabel =
       snapshot.gameMode === 'boss_raid' && snapshot.boss
         ? snapshot.boss.hp <= 0 || snapshot.boss.action === 'defeated'
@@ -4002,7 +4006,7 @@ export class UIManager {
       row.className = `ap-podium-row rank-${idx + 1}`;
       const teamMark = isTeamMode && f.team ? (f.team === 'red' ? '🔴 ' : '🔵 ') : '';
       const left = document.createElement('span');
-      left.textContent = `${medals[idx]} ${teamMark}${ANIMALS[f.animal].emoji} ${f.name}`;
+      left.textContent = `${medals[idx]} ${teamMark}${ANIMALS[normalizeAnimalId(f.animal)].emoji} ${f.name}`;
       const right = document.createElement('span');
       right.textContent = `${f.score} 👑`;
       row.append(left, right);
@@ -4530,11 +4534,7 @@ export class UIManager {
         // 0. Rank Level, Tier & Career Profile Card
         const rankCard = document.createElement('div');
         rankCard.className = 'ap-modal-subcard ap-rank-hero-card';
-        const favEntry = Object.entries(state.career?.animalPlayCounts ?? {}).sort(
-          (a, b) => (b[1] ?? 0) - (a[1] ?? 0)
-        )[0];
-        const favAnimal =
-          (favEntry ? ANIMALS[favEntry[0] as AnimalId] : undefined) ?? ANIMALS[this.selectedAnimal];
+        const favAnimal = ANIMALS[getFavoriteAnimal(state.career, this.selectedAnimal)];
         const matches = state.totals.matches;
         const winRate = matches > 0 ? Math.round((state.totals.wins / matches) * 100) : 0;
 
@@ -5191,7 +5191,7 @@ export class UIManager {
       sorted.forEach((e, idx) => {
         const row = document.createElement('div');
         row.className = `ap-lb-row${idx === 0 ? ' rank-1' : ''}`;
-        const meta = ANIMALS[e.animal];
+        const meta = ANIMALS[normalizeAnimalId(e.animal)];
         row.innerHTML = `
           <span class="ap-lb-rank">#${idx + 1}</span>
           <span class="ap-lb-name">${meta.emoji} ${this.escapeHtml(e.name)}${e.winStreak >= 2 ? ` 🔥${e.winStreak}` : ''}</span>
@@ -5295,12 +5295,13 @@ export class UIManager {
   }
 
   private makeAnimalCardElement(id: AnimalId, selected: boolean): HTMLButtonElement {
-    const meta = ANIMALS[id];
+    const safeId = normalizeAnimalId(id);
+    const meta = ANIMALS[safeId];
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = `ap-animal-card${selected ? ' is-selected' : ''}`;
-    btn.dataset.animal = id;
-    btn.title = HD_SCULPTED_ANIMALS.has(id)
+    btn.dataset.animal = safeId;
+    btn.title = HD_SCULPTED_ANIMALS.has(safeId)
       ? `${meta.name} (3D điêu khắc HD) — ${meta.tagline}`
       : `${meta.name} — ${meta.tagline}`;
 
@@ -5308,7 +5309,7 @@ export class UIManager {
     swatch.className = 'ap-animal-swatch';
     swatch.style.background = meta.primaryColor;
 
-    if (HD_SCULPTED_ANIMALS.has(id)) {
+    if (HD_SCULPTED_ANIMALS.has(safeId)) {
       const hdBadge = document.createElement('span');
       hdBadge.className = 'ap-animal-hd';
       hdBadge.textContent = '3D';
@@ -5724,10 +5725,11 @@ export class UIManager {
   }
 
   private syncCustomGlbUI(): void {
-    const hasCustom = this.customModelActive.has(this.selectedAnimal);
+    const safeAnimal = normalizeAnimalId(this.selectedAnimal);
+    const hasCustom = this.customModelActive.has(safeAnimal);
     if (this.menuGlbStatusEl) {
       this.menuGlbStatusEl.textContent = hasCustom
-        ? `✨ Đang dùng .glb riêng (${ANIMALS[this.selectedAnimal].name})`
+        ? `✨ Đang dùng .glb riêng (${ANIMALS[safeAnimal].name})`
         : '🧸 Mô hình 3D tùy chỉnh:';
     }
     if (this.menuGlbResetBtn) {
@@ -5770,7 +5772,7 @@ export class UIManager {
         .slice(0, 6)
         .map(
           (f) =>
-            `<span class="ap-intro-chip">${ANIMALS[f.animal].emoji} ${this.escapeHtml(f.name)}</span>`
+            `<span class="ap-intro-chip">${ANIMALS[normalizeAnimalId(f.animal)].emoji} ${this.escapeHtml(f.name)}</span>`
         )
         .join('') +
       (snapshot.fighters.length > 6

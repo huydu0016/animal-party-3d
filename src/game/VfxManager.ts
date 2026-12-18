@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { BossSnapshot, GameEvent, MapId, TrailId } from '../../shared/types';
-import { ULTIMATES } from '../../shared/constants';
+import { normalizeAnimalId, ULTIMATES } from '../../shared/constants';
 import { isSharedPbrTexture, tagSharedPbr } from './PbrAssetLibrary';
 
 const SWING_EDGE_WARM_TINT = new THREE.Color(0xfff4d2);
@@ -1907,7 +1907,7 @@ export class VfxManager {
         }
 
         case 'ultimate': {
-          const ultColorStr = ev.animal ? ULTIMATES[ev.animal]?.color : undefined;
+          const ultColorStr = ev.animal ? ULTIMATES[normalizeAnimalId(ev.animal)]?.color : undefined;
           const ultHex = ultColorStr ? parseInt(ultColorStr.replace('#', ''), 16) : 0xffd700;
           const ultActor = ev.actorId && actorPositions ? actorPositions.get(ev.actorId) : undefined;
           const ultYaw = ultActor?.facing ?? 0;

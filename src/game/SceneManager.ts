@@ -6,7 +6,12 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { FXAAShader } from 'three/examples/jsm/shaders/FXAAShader.js';
-import { DEFAULT_LOADOUT, loadoutPrimaryAccessory, normalizeLoadout } from '../../shared/constants';
+import {
+  DEFAULT_LOADOUT,
+  loadoutPrimaryAccessory,
+  normalizeAnimalId,
+  normalizeLoadout,
+} from '../../shared/constants';
 import type {
   AccessoryId,
   AccessoryLoadout,
@@ -266,6 +271,8 @@ export class SceneManager {
   private readonly arenaRenderer = new ArenaRenderer();
   private readonly vfx = new VfxManager();
   private readonly customModels = new CustomModelLoader();
+  private customModelsReady = false;
+  private onCustomModelsReady: (() => void) | null = null;
 
   private mode: SceneMode = 'menu';
   private elapsedTime = 0;
@@ -473,7 +480,7 @@ export class SceneManager {
       powerPreference: 'high-performance',
     });
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -675,13 +682,32 @@ export class SceneManager {
     window.addEventListener('pointercancel', this.onPointerUp);
 
     void this.customModels.initFromManifest().then(() => {
-      if (!this.disposed && this.menuRig && this.customModels.hasCustomModel(this.menuRig.animal)) {
+      if (this.disposed) return;
+      this.customModelsReady = true;
+      if (this.menuRig && this.customModels.hasCustomModel(this.menuRig.animal)) {
         this.animalFactory.applyCustomModel(this.menuRig, this.customModels);
       }
+      for (const rig of this.fighterRigs.values()) {
+        if (this.customModels.hasCustomModel(rig.animal)) {
+          this.animalFactory.applyCustomModel(rig, this.customModels);
+        }
+      }
+      for (const entry of this.podiumEntries) {
+        if (this.customModels.hasCustomModel(entry.rig.animal)) {
+          this.animalFactory.applyCustomModel(entry.rig, this.customModels);
+        }
+      }
+      this.onCustomModelsReady?.();
     });
 
     void preloadStudioAssets(() => {
       if (this.disposed) return;
+      const onStudioStage =
+        (this.mode === 'menu' && this.menuStageTheme === 'studio') ||
+        (this.mode === 'match' && this.currentMap === 'studio');
+      if (onStudioStage) {
+        this.scene.environment = this.graphicsQuality === 'smooth' ? null : this.envMapTex;
+      }
       this.arenaRenderer.invalidateStudioEnvCache();
       if (this.mode === 'menu' && this.menuStageTheme === 'studio') {
         const savedAngle = this.menuTurntableAngle;
@@ -698,10 +724,16 @@ export class SceneManager {
           this.menuLoadout,
           this.menuSkinId
         );
+        this.menuTargetAngle = null;
+        this.menuPopScale = 1;
+        if (this.menuRig) {
+          this.menuRig.root.scale.setScalar(1);
+        }
         this.applyEnvironmentForKey('menu_studio');
       } else if (this.mode === 'match' && this.currentMap === 'studio') {
         this.arenaRenderer.buildMap('studio', null);
         this.applyEnvironmentForKey('studio');
+        this.arenaRenderer.setLightingQuality(this.graphicsQuality);
       }
     });
 
@@ -857,7 +889,13 @@ export class SceneManager {
       this.menuTurntable.rotation.y = this.menuTurntableAngle;
     }
 
-    this.setMenuAnimal(animal, false, this.menuAccessoryId, this.menuLoadout, this.menuSkinId);
+    this.setMenuAnimal(
+      normalizeAnimalId(animal),
+      false,
+      this.menuAccessoryId,
+      this.menuLoadout,
+      this.menuSkinId
+    );
     this.menuCelebrateTimer = 0;
     this.menuTargetAngle = null;
     this.menuPopScale = 1;
@@ -874,6 +912,7 @@ export class SceneManager {
     loadout?: AccessoryLoadout,
     skin?: SkinId
   ): void {
+    const safeAnimal = normalizeAnimalId(animal);
     if (loadout !== undefined) {
       this.menuLoadout = normalizeLoadout(loadout);
       this.menuAccessoryId = loadoutPrimaryAccessory(this.menuLoadout);
@@ -885,8 +924,8 @@ export class SceneManager {
       this.menuSkinId = skin;
     }
 
-    const changed = !this.menuRig || this.menuAnimalId !== animal;
-    this.menuAnimalId = animal;
+    const changed = !this.menuRig || this.menuAnimalId !== safeAnimal;
+    this.menuAnimalId = safeAnimal;
 
     if (changed) {
       if (this.menuRig && this.menuTurntable) {
@@ -896,7 +935,7 @@ export class SceneManager {
       }
       const rig = this.animalFactory.createRig(
         'menu-preview',
-        animal,
+        safeAnimal,
         '',
         '#ffd13b',
         false,
@@ -970,10 +1009,11 @@ export class SceneManager {
   }
 
   public async loadCustomAnimalGlb(animal: AnimalId, file: File): Promise<boolean> {
-    const ok = await this.customModels.loadFromFile(animal, file);
+    const safeAnimal = normalizeAnimalId(animal);
+    const ok = await this.customModels.loadFromFile(safeAnimal, file);
     if (!ok || this.disposed) return false;
-    this.refreshAnimalRigs(animal);
-    if (this.mode === 'menu' && this.menuAnimalId === animal) {
+    this.refreshAnimalRigs(safeAnimal);
+    if (this.mode === 'menu' && this.menuAnimalId === safeAnimal) {
       this.menuPopScale = 0.76;
       this.menuCelebrateTimer = 0.65;
     }
@@ -981,15 +1021,23 @@ export class SceneManager {
   }
 
   public clearCustomAnimalGlb(animal: AnimalId): void {
-    this.customModels.clearCustomModel(animal);
-    this.refreshAnimalRigs(animal);
-    if (this.mode === 'menu' && this.menuAnimalId === animal) {
+    const safeAnimal = normalizeAnimalId(animal);
+    this.customModels.clearCustomModel(safeAnimal);
+    this.refreshAnimalRigs(safeAnimal);
+    if (this.mode === 'menu' && this.menuAnimalId === safeAnimal) {
       this.menuPopScale = 0.84;
     }
   }
 
   public hasCustomAnimalGlb(animal: AnimalId): boolean {
-    return this.customModels.hasCustomModel(animal);
+    return this.customModels.hasCustomModel(normalizeAnimalId(animal));
+  }
+
+  public setOnCustomModelsReady(cb: (() => void) | null): void {
+    this.onCustomModelsReady = cb;
+    if (cb && this.customModelsReady && !this.disposed) {
+      cb();
+    }
   }
 
   public setModeMatch(map: MapId, customMap?: CustomMapDefinition | null): void {
@@ -1177,7 +1225,7 @@ export class SceneManager {
   public setMenuStageTheme(theme: MenuStageTheme): void {
     if (this.menuStageTheme === theme) return;
     this.menuStageTheme = theme;
-    if (this.mode !== 'menu') return;
+    if (this.mode !== 'menu' || !this.menuTurntable) return;
     const savedAngle = this.menuTurntableAngle;
     this.clearMenuState();
     this.buildMenuDiorama();
@@ -1192,6 +1240,11 @@ export class SceneManager {
       this.menuLoadout,
       this.menuSkinId
     );
+    this.menuTargetAngle = null;
+    this.menuPopScale = 1;
+    if (this.menuRig) {
+      this.menuRig.root.scale.setScalar(1);
+    }
     const menuEnvKey = this.resolveMenuEnvKey();
     this.applyLightingForMode('menu');
     this.applyEnvironmentForKey(menuEnvKey);
@@ -1376,15 +1429,16 @@ export class SceneManager {
     for (const f of snapshot.fighters) {
       activeFighterIds.add(f.id);
 
+      const safeAnimal = normalizeAnimalId(f.animal);
       let rig = this.fighterRigs.get(f.id);
-      if (!rig || rig.animal !== f.animal) {
+      if (!rig || rig.animal !== safeAnimal) {
         if (rig) {
           this.matchGroup.remove(rig.root);
           this.animalFactory.disposeRig(rig);
         }
         rig = this.animalFactory.createRig(
           f.id,
-          f.animal,
+          safeAnimal,
           f.name,
           f.color,
           true,
@@ -2373,6 +2427,7 @@ export class SceneManager {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.onCustomModelsReady = null;
 
     const canvas = this.renderer.domElement;
     canvas.removeEventListener('pointerdown', this.onPointerDown);
@@ -2415,12 +2470,18 @@ export class SceneManager {
   }
 
   private refreshAnimalRigs(animal: AnimalId): void {
-    if (this.menuRig && this.menuRig.animal === animal) {
+    const safeAnimal = normalizeAnimalId(animal);
+    if (this.menuRig && this.menuRig.animal === safeAnimal) {
       this.animalFactory.applyCustomModel(this.menuRig, this.customModels);
     }
     for (const rig of this.fighterRigs.values()) {
-      if (rig.animal === animal) {
+      if (rig.animal === safeAnimal) {
         this.animalFactory.applyCustomModel(rig, this.customModels);
+      }
+    }
+    for (const entry of this.podiumEntries) {
+      if (entry.rig.animal === safeAnimal) {
+        this.animalFactory.applyCustomModel(entry.rig, this.customModels);
       }
     }
   }
@@ -2484,7 +2545,10 @@ export class SceneManager {
       this.menuLanternCoreMat.emissiveIntensity = glow;
     }
     if (this.menuLanternLight && this.graphicsQuality !== 'smooth') {
-      const pulse = 1.3 + Math.sin(this.elapsedTime * 7.6) * 0.2 + Math.cos(this.elapsedTime * 13.4) * 0.08;
+      const pulse =
+        this.menuStageTheme === 'studio'
+          ? 1.25 + Math.sin(this.elapsedTime * 2.0) * 0.08
+          : 1.3 + Math.sin(this.elapsedTime * 7.6) * 0.2 + Math.cos(this.elapsedTime * 13.4) * 0.08;
       this.menuLanternLight.intensity = pulse;
     }
     for (const sb of this.menuStudioSpotBeams) {
@@ -3697,7 +3761,7 @@ export class SceneManager {
 
       const rig = this.animalFactory.createRig(
         `podium-${fighter.id}`,
-        fighter.animal,
+        normalizeAnimalId(fighter.animal),
         fighter.name,
         fighter.color,
         false,
@@ -4366,11 +4430,13 @@ export class SceneManager {
       this.menuRig = null;
     }
     if (this.menuMotes) {
+      this.menuGroup.remove(this.menuMotes);
       this.menuMotes.geometry.dispose();
       (this.menuMotes.material as THREE.Material).dispose();
       this.menuMotes = null;
     }
     if (this.menuSnowflakes) {
+      this.menuGroup.remove(this.menuSnowflakes);
       this.menuSnowflakes.geometry.dispose();
       (this.menuSnowflakes.material as THREE.Material).dispose();
       this.menuSnowflakes = null;
@@ -4665,11 +4731,13 @@ export class SceneManager {
     this.podiumEntries = [];
     this.podiumSpotlights = [];
     if (this.podiumBokeh) {
+      this.podiumGroup.remove(this.podiumBokeh);
       this.podiumBokeh.geometry.dispose();
       (this.podiumBokeh.material as THREE.Material).dispose();
       this.podiumBokeh = null;
     }
     if (this.podiumSnowflakes) {
+      this.podiumGroup.remove(this.podiumSnowflakes);
       this.podiumSnowflakes.geometry.dispose();
       (this.podiumSnowflakes.material as THREE.Material).dispose();
       this.podiumSnowflakes = null;

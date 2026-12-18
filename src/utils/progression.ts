@@ -11,6 +11,9 @@ import {
   ACHIEVEMENTS,
   ACHIEVEMENT_IDS,
   ANIMAL_IDS,
+  DEFAULT_ANIMAL_ID,
+  isValidAnimalId,
+  normalizeAnimalId,
   TITLES,
   TITLE_IDS,
   TRAILS,
@@ -434,6 +437,25 @@ function applyUnlockAllView(state: ProgressionState): ProgressionState {
   };
 }
 
+export function getFavoriteAnimal(
+  career?: CareerStats | null,
+  fallback: AnimalId = DEFAULT_ANIMAL_ID
+): AnimalId {
+  const safeFallback = normalizeAnimalId(fallback);
+  const counts = career?.animalPlayCounts;
+  if (!counts || typeof counts !== 'object') return safeFallback;
+  let bestId: AnimalId | null = null;
+  let bestCount = 0;
+  for (const id of ANIMAL_IDS) {
+    const count = toNonNegInt((counts as Record<string, unknown>)[id]);
+    if (count > bestCount) {
+      bestCount = count;
+      bestId = id;
+    }
+  }
+  return bestId ?? safeFallback;
+}
+
 export function loadProgression(unlockAll = false): ProgressionState {
   const rawStr = readStorageItem(PROGRESSION_STORAGE_KEY);
   if (!rawStr) {
@@ -441,7 +463,36 @@ export function loadProgression(unlockAll = false): ProgressionState {
     return unlockAll ? applyUnlockAllView(def) : def;
   }
   try {
-    return sanitizeProgression(JSON.parse(rawStr), unlockAll);
+    const parsed = JSON.parse(rawStr) as unknown;
+    const cleanEarned = sanitizeProgression(parsed, false);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const obj = parsed as {
+        career?: { animalPlayCounts?: unknown };
+        equippedTrail?: unknown;
+        equippedTitle?: unknown;
+      };
+      const rawCounts = obj.career && typeof obj.career === 'object' ? obj.career.animalPlayCounts : null;
+      if (rawCounts && typeof rawCounts === 'object' && !Array.isArray(rawCounts)) {
+        const hasStaleAnimalKey = Object.keys(rawCounts as Record<string, unknown>).some(
+          (key) => !isValidAnimalId(key)
+        );
+        if (hasStaleAnimalKey) {
+          const migrated: ProgressionState = {
+            ...cleanEarned,
+            equippedTrail:
+              typeof obj.equippedTrail === 'string' && TRAIL_IDS.includes(obj.equippedTrail as TrailId)
+                ? (obj.equippedTrail as TrailId)
+                : cleanEarned.equippedTrail,
+            equippedTitle:
+              typeof obj.equippedTitle === 'string' && TITLE_IDS.includes(obj.equippedTitle as TitleId)
+                ? (obj.equippedTitle as TitleId)
+                : cleanEarned.equippedTitle,
+          };
+          writeStorageItem(PROGRESSION_STORAGE_KEY, JSON.stringify(migrated));
+        }
+      }
+    }
+    return sanitizeProgression(parsed, unlockAll);
   } catch {
     const def = createDefaultProgression();
     return unlockAll ? applyUnlockAllView(def) : def;
@@ -507,9 +558,10 @@ export function recordMatchProgression(opts: {
     state.totals.blackholeSurvived += blackholeSurvived;
     state.totals.candyScored += candyScored;
 
-    if (opts.animal && ANIMAL_IDS.includes(opts.animal)) {
-      state.career.animalPlayCounts[opts.animal] =
-        (state.career.animalPlayCounts[opts.animal] ?? 0) + 1;
+    if (opts.animal) {
+      const safeAnimal = normalizeAnimalId(opts.animal);
+      state.career.animalPlayCounts[safeAnimal] =
+        (state.career.animalPlayCounts[safeAnimal] ?? 0) + 1;
     }
     state.career.cratesBroken += crates;
     state.career.bossesDefeated += bosses;

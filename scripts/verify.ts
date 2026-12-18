@@ -6,19 +6,25 @@ import * as CANNON from 'cannon-es';
 import WebSocket from 'ws';
 import {
   ANIMAL_IDS,
+  ANIMALS,
   BOSSES,
+  DEFAULT_ANIMAL_ID,
   DEFAULT_CUSTOM_RULES,
   DEFAULT_INPUT,
+  isValidAnimalId,
   MAP_IDS,
   MAPS,
+  normalizeAnimalId,
   normalizeBotDifficulty,
   PHYSICS,
   ULTIMATES,
   WEAPON_TYPES,
 } from '../shared/constants';
 import { buildArena } from '../shared/simulation/ArenaBuilder';
+import { BotAI } from '../shared/simulation/BotAI';
 import { GameSimulation } from '../shared/simulation/GameSimulation';
 import type {
+  AnimalId,
   BossId,
   ClientMessage,
   CustomMapDefinition,
@@ -99,7 +105,7 @@ function makeInput(overrides: Partial<PlayerInput> = {}): PlayerInput {
 }
 
 function makeRoster(humanCount: number, botCount: number): RosterEntry[] {
-  const animals = ['corgi', 'cat', 'duck', 'panda', 'bunny', 'croc'] as const;
+  const animals = ANIMAL_IDS;
   const colors = ['#ff595e', '#ffca3a', '#8ac926', '#1982c4', '#9b5de5', '#ff7b00'];
   const accessories = ['goggles', 'beanie', 'scarf', 'sunglasses', 'cape', 'none'] as const;
   const roster: RosterEntry[] = [];
@@ -826,8 +832,8 @@ function verifyBotDifficultiesAndModes(): void {
       { id: 'human_1', name: 'Hero', animal: 'corgi', isBot: false, color: '#ff595e', accessory: 'goggles' },
       {
         id: 'boss_1',
-        name: 'Boss Gấu Trúc',
-        animal: 'panda',
+        name: 'Boss Cá Sấu',
+        animal: 'croc',
         isBot: true,
         color: '#ffca3a',
         accessory: 'cape',
@@ -843,7 +849,7 @@ function verifyBotDifficultiesAndModes(): void {
     assert.equal(snap.fighters.length, 2, 'Duel mode should have exactly 2 fighters');
   }
   duelSim.dispose();
-  // Verify all 14 AnimalIds instantiate and simulate cleanly
+  // Verify all AnimalIds instantiate and simulate cleanly
   for (let batch = 0; batch * 6 < ANIMAL_IDS.length; batch++) {
     const batchAnimals = ANIMAL_IDS.slice(batch * 6, batch * 6 + 6);
     const roster = batchAnimals.map((animal, idx) => ({
@@ -883,7 +889,7 @@ function verifyNewModesAndMechanics(): void {
     targetScore: 2,
     roster: [
       { id: 'red_1', name: 'RedStriker', animal: 'corgi', isBot: false, color: '#ff595e', team: 'red' },
-      { id: 'blue_1', name: 'BlueKeeper', animal: 'duck', isBot: false, color: '#1982c4', team: 'blue' },
+      { id: 'blue_1', name: 'BlueKeeper', animal: 'croc', isBot: false, color: '#1982c4', team: 'blue' },
     ],
   });
   let sawBallMove = false;
@@ -968,8 +974,8 @@ function verifyNewModesAndMechanics(): void {
     targetScore: 3,
     roster: [
       { id: 'r1', name: 'Red1', animal: 'corgi', isBot: false, color: '#ff595e', team: 'red' },
-      { id: 'r2', name: 'Red2', animal: 'cat', isBot: false, color: '#ffca3a', team: 'red' },
-      { id: 'b1', name: 'Blue1', animal: 'duck', isBot: false, color: '#1982c4', team: 'blue' },
+      { id: 'r2', name: 'Red2', animal: 'otter', isBot: false, color: '#ffca3a', team: 'red' },
+      { id: 'b1', name: 'Blue1', animal: 'croc', isBot: false, color: '#1982c4', team: 'blue' },
     ],
   });
   for (let tick = 0; tick < 240; tick++) {
@@ -1229,8 +1235,8 @@ function verifyWave1BProCombatPropsCratesCup(): void {
     targetScore: 5,
     roster: [
       { id: 'p1', name: 'P1', animal: 'corgi', skin: 'golden', isBot: false, color: '#ff595e' },
-      { id: 'p2', name: 'P2', animal: 'cat', skin: 'sakura', isBot: false, color: '#ffca3a' },
-      { id: 'p3', name: 'P3', animal: 'duck', skin: 'obsidian', isBot: false, color: '#8ac926' },
+      { id: 'p2', name: 'P2', animal: 'otter', skin: 'sakura', isBot: false, color: '#ffca3a' },
+      { id: 'p3', name: 'P3', animal: 'dino', skin: 'obsidian', isBot: false, color: '#8ac926' },
     ],
   });
 
@@ -1755,8 +1761,8 @@ function verifyWave2BFidelity(): void {
     targetScore: 1,
     roster: [
       { id: 'r1', name: 'Red1', animal: 'corgi', isBot: false, color: '#ff595e', team: 'red' },
-      { id: 'r2', name: 'Red2', animal: 'cat', isBot: false, color: '#ffca3a', team: 'red' },
-      { id: 'b1', name: 'Blue1', animal: 'duck', isBot: false, color: '#1982c4', team: 'blue' },
+      { id: 'r2', name: 'Red2', animal: 'otter', isBot: false, color: '#ffca3a', team: 'red' },
+      { id: 'b1', name: 'Blue1', animal: 'croc', isBot: false, color: '#1982c4', team: 'blue' },
     ],
   });
   let sawCandyScore = false;
@@ -1797,7 +1803,7 @@ function verifyWave2BFidelity(): void {
     gameMode: 'hockey',
     targetScore: 1,
     roster: [
-      { id: 'r1', name: 'Red1', animal: 'penguin', isBot: false, color: '#ff595e', team: 'red' },
+      { id: 'r1', name: 'Red1', animal: 'husky', isBot: false, color: '#ff595e', team: 'red' },
       { id: 'b1', name: 'Blue1', animal: 'otter', isBot: false, color: '#1982c4', team: 'blue' },
     ],
   });
@@ -1843,15 +1849,25 @@ function verifyWave2BFidelity(): void {
     if (s.phase === 'playing') {
       const f1 = s.fighters.find((f) => f.id === 'human_1')!;
       const f2 = s.fighters.find((f) => f.id === 'human_2')!;
-      // f1 walks off edge to become spectator; throws fish then mini_bomb at stationary f3
+      const f3 = s.fighters.find((f) => f.id === 'human_3')!;
+      const d2c = Math.hypot(f2.x, f2.z);
+      const d3c = Math.hypot(f3.x, f3.z);
+      // f1 walks off edge to become spectator; throws fish then mini_bomb at center targets
       mvSim.setInput('human_1', f1.alive
         ? makeInput({ moveX: 0, moveZ: 1, sprint: true })
         : makeInput({ punch: t % 6 === 0, spectatorItem: sawFishHit ? 'mini_bomb' : 'fish' }));
-      // Once mini_bomb also fires, f2 also steps off edge so human_3 wins!
+      // Keep f2 & f3 anchored near center tile (0,0) so slippery_fish doesn't slide them off ice before mini_bomb lands;
+      // once mini_bomb also fires, f2 steps off edge so human_3 wins cleanly!
       mvSim.setInput('human_2', sawFishHit && sawMiniBomb
         ? makeInput({ moveX: 0, moveZ: f2.swimming ? 0 : -1, sprint: !f2.swimming })
-        : makeInput());
-      mvSim.setInput('human_3', makeInput());
+        : makeInput({
+            moveX: d2c > 1.2 ? (-f2.x / d2c) * 0.7 : 0,
+            moveZ: d2c > 1.2 ? (-f2.z / d2c) * 0.7 : 0,
+          }));
+      mvSim.setInput('human_3', makeInput({
+        moveX: d3c > 1.2 ? (-f3.x / d3c) * 0.7 : 0,
+        moveZ: d3c > 1.2 ? (-f3.z / d3c) * 0.7 : 0,
+      }));
     } else if (s.phase === 'match_end' && s.mapVote) {
       assert.equal(s.mapVote.options.length, 3, 'mapVote must propose 3 distinct maps');
       if (!s.mapVote.votesByPlayerId['human_1']) {
@@ -1976,7 +1992,7 @@ function verifyWave3BFeatures(): void {
     targetScore: 2,
     roster: [
       { id: 'h1', name: 'Striker', animal: 'corgi', isBot: false, color: '#ff595e' },
-      { id: 'h2', name: 'Target', animal: 'cat', isBot: false, color: '#1982c4' },
+      { id: 'h2', name: 'Target', animal: 'croc', isBot: false, color: '#1982c4' },
     ],
     gameMode: 'brawl',
     customRules: {
@@ -2041,7 +2057,7 @@ function verifyWave3BFeatures(): void {
       {
         id: 'local-1',
         name: 'Sensei',
-        animal: 'panda',
+        animal: 'dino',
         isBot: false,
         color: '#ff595e',
         trail: 'rainbow',
@@ -2139,7 +2155,7 @@ function verifyWave3BFeatures(): void {
     map: 'stadium',
     targetScore: 3,
     gameMode: 'dojo',
-    roster: [{ id: 'local-1', name: 'Bonk', animal: 'duck', isBot: false, color: '#ffca3a' }],
+    roster: [{ id: 'local-1', name: 'Bonk', animal: 'otter', isBot: false, color: '#ffca3a' }],
   });
   for (let i = 0; i < 40; i++) bonkSim.step(PHYSICS.FIXED_DT);
   bonkSim.spawnDojoWeapon('nunchucks', 'local-1');
@@ -2173,9 +2189,9 @@ function verifyWave3BFeatures(): void {
     gameMode: 'teams',
     roster: [
       { id: 'local-1', name: 'P1', animal: 'corgi', isBot: false, team: 'red', color: '#ff595e' },
-      { id: 'local-2', name: 'P2', animal: 'cat', isBot: false, team: 'red', color: '#ffca3a' },
-      { id: 'bot_1', name: 'Bot1', animal: 'duck', isBot: true, color: '#8ac926' },
-      { id: 'bot_2', name: 'Bot2', animal: 'panda', isBot: true, color: '#1982c4' },
+      { id: 'local-2', name: 'P2', animal: 'croc', isBot: false, team: 'red', color: '#ffca3a' },
+      { id: 'bot_1', name: 'Bot1', animal: 'otter', isBot: true, color: '#8ac926' },
+      { id: 'bot_2', name: 'Bot2', animal: 'dino', isBot: true, color: '#1982c4' },
     ],
   });
   const coopInit = coopSim.getSnapshot();
@@ -2201,7 +2217,7 @@ function verifyWave3BFeatures(): void {
 }
 
 function verifyWave4BSeason2(): void {
-  console.log('2g. Verifying Wave 4B Season 2.0 (3 Bosses, Parry boss_orb, Revive, 12 Ultimates, Gauntlet Race, Sky Tower, Custom Map)...');
+  console.log(`2g. Verifying Wave 4B Season 2.0 (3 Bosses, Parry boss_orb, Revive, ${ANIMAL_IDS.length} Ultimates, Gauntlet Race, Sky Tower, Custom Map)...`);
 
   // A. Boss 1: magma_rex + teammate downed + grab revive + bossHit
   const rexSim = new GameSimulation({
@@ -2211,7 +2227,7 @@ function verifyWave4BSeason2(): void {
     bossId: 'magma_rex',
     roster: [
       { id: 'h1', name: 'Healer', animal: 'corgi', isBot: false, color: '#ff595e' },
-      { id: 'h2', name: 'Tank', animal: 'panda', isBot: false, color: '#1982c4' },
+      { id: 'h2', name: 'Tank', animal: 'croc', isBot: false, color: '#1982c4' },
     ],
     customRules: {
       ...DEFAULT_CUSTOM_RULES,
@@ -2331,7 +2347,7 @@ function verifyWave4BSeason2(): void {
     gameMode: 'boss_raid',
     bossId: 'kraken',
     roster: [
-      { id: 'h1', name: 'Gunner', animal: 'fox', isBot: false, color: '#ff595e' },
+      { id: 'h1', name: 'Gunner', animal: 'golden', isBot: false, color: '#ff595e' },
       { id: 'h2', name: 'Mate', animal: 'otter', isBot: false, color: '#8ac926' },
     ],
     customRules: {
@@ -2383,8 +2399,8 @@ function verifyWave4BSeason2(): void {
     gameMode: 'boss_raid',
     bossId: 'mecha_void',
     roster: [
-      { id: 'h1', name: 'ParryAce', animal: 'cat', isBot: false, color: '#ffca3a' },
-      { id: 'h2', name: 'Wingman', animal: 'shiba', isBot: false, color: '#9b5de5' },
+      { id: 'h1', name: 'ParryAce', animal: 'dino', isBot: false, color: '#ffca3a' },
+      { id: 'h2', name: 'Wingman', animal: 'husky', isBot: false, color: '#9b5de5' },
     ],
     customRules: {
       ...DEFAULT_CUSTOM_RULES,
@@ -2471,7 +2487,7 @@ function verifyWave4BSeason2(): void {
   assert.ok(sawVoidStun, 'mecha_void: reflected boss_orb must stun boss');
   voidSim.dispose();
 
-  // D1. All 14 Animal Ultimates verified cleanly in Practice Dojo (8 punches vs dummy -> +14% ultCharge each -> ult: true)
+  // D1. All Animal Ultimates verified cleanly in Practice Dojo (8 punches vs dummy -> +14% ultCharge each -> ult: true)
   const ultAnimalsSeen = new Set<string>();
   let sawGoldenSurge = false;
   let sawHuskyFreeze = false;
@@ -2543,7 +2559,7 @@ function verifyWave4BSeason2(): void {
     assert.ok(popped, `Expected animal "${animal}" to charge and trigger its Ultimate`);
   }
   dojoUltSim.dispose();
-  assert.equal(ultAnimalsSeen.size, 14, 'All 14 Animal Ultimates must trigger');
+  assert.equal(ultAnimalsSeen.size, ANIMAL_IDS.length, `All ${ANIMAL_IDS.length} Animal Ultimates must trigger`);
   assert.ok(sawGoldenSurge, 'golden Ultimate must trigger heroic speed/power surge');
   assert.ok(sawHuskyFreeze, 'husky Ultimate must emit blizzard freeze shockwave on nearby foes');
 
@@ -2651,7 +2667,7 @@ function verifyWave4BSeason2(): void {
     targetScore: 1,
     gameMode: 'obstacle_race',
     roster: [
-      { id: 'racer1', name: 'Runner', animal: 'bunny', isBot: false, color: '#ff595e' },
+      { id: 'racer1', name: 'Runner', animal: 'golden', isBot: false, color: '#ff595e' },
       { id: 'racer2', name: 'GlassTester', animal: 'corgi', isBot: false, color: '#1982c4' },
     ],
     customRules: {
@@ -2892,7 +2908,7 @@ function verifyWave4BSeason2(): void {
   customSim.dispose();
 
   console.log(
-    '   ✓ Wave 4B Season 2.0 (3 Bosses, Perfect Parry boss_orb, Revive, 12 Ultimates, Gauntlet Race, Sky Tower, Custom Map) verified.',
+    `   ✓ Wave 4B Season 2.0 (3 Bosses, Perfect Parry boss_orb, Revive, ${ANIMAL_IDS.length} Ultimates, Gauntlet Race, Sky Tower, Custom Map) verified.`,
   );
 }
 
@@ -3102,6 +3118,7 @@ function verifyWave10B10PlayerAndControls(): void {
   // 2) 10-Fighter Stress Simulation Test across north_pole, pirate, submarine, stadium (5v5), and plaza for 320 ticks
   const stressMaps: Array<{ map: MapId; gameMode: 'brawl' | 'teams' | 'plaza' }> = [
     { map: 'north_pole', gameMode: 'brawl' },
+    { map: 'studio', gameMode: 'brawl' },
     { map: 'pirate', gameMode: 'teams' },
     { map: 'submarine', gameMode: 'brawl' },
     { map: 'stadium', gameMode: 'teams' },
@@ -3180,7 +3197,7 @@ function verifyWave10B10PlayerAndControls(): void {
     targetScore: 3,
     roster: [
       { id: 'hero', name: 'OfficeHero', animal: 'corgi', isBot: false, color: '#ff595e' },
-      { id: 'target', name: 'DummyBot', animal: 'cat', isBot: false, color: '#1982c4' },
+      { id: 'target', name: 'DummyBot', animal: 'croc', isBot: false, color: '#1982c4' },
     ],
     customRules: {
       ...DEFAULT_CUSTOM_RULES,
@@ -3286,7 +3303,236 @@ function verifyWave10B10PlayerAndControls(): void {
   feelSim.dispose();
 
   console.log(
-    '   ✓ Wave 10B (170 spawns, 10P stress x 5 arenas, 5v5 teams, Boss HP scale, buffers, 1.42x turnaround & +/-22deg auto-aim) verified.',
+    '   ✓ Wave 10B (170 spawns, 10P stress x 6 arenas incl. studio, 5v5 teams, Boss HP scale, buffers, 1.42x turnaround & +/-22deg auto-aim) verified.',
+  );
+}
+
+function verifyStudioFlashAndAnimalNormalization(): void {
+  console.log('2j. Verifying 6-animal roster, normalizeAnimalId fallback, and Studio Flash Trap (floor hit vs platform safe)...');
+
+  // 1) Roster & normalizeAnimalId unit + simulation checks
+  assert.deepEqual(ANIMAL_IDS, ['corgi', 'croc', 'otter', 'dino', 'golden', 'husky']);
+  assert.equal(Object.keys(ANIMALS).length, ANIMAL_IDS.length);
+  assert.equal(Object.keys(ULTIMATES).length, ANIMAL_IDS.length);
+  assert.equal(DEFAULT_ANIMAL_ID, 'corgi');
+
+  for (const id of ANIMAL_IDS) {
+    assert.equal(isValidAnimalId(id), true, `Expected "${id}" to be valid`);
+    assert.equal(normalizeAnimalId(id), id, `Expected normalizeAnimalId("${id}") to preserve valid ID`);
+  }
+
+  const removedLegacyIds = ['cat', 'duck', 'panda', 'bunny', 'shiba', 'fox', 'penguin', 'pig'];
+  for (const bad of [...removedLegacyIds, '', 'unknown', null, undefined, 42, {}]) {
+    assert.equal(isValidAnimalId(bad), false, `Expected "${String(bad)}" to be invalid`);
+    assert.equal(
+      normalizeAnimalId(bad),
+      'corgi',
+      `Expected normalizeAnimalId("${String(bad)}") to fall back to "corgi"`,
+    );
+  }
+  assert.equal(normalizeAnimalId('cat', 'husky'), 'husky', 'Custom fallback should be respected');
+
+  // GameSimulation constructor + syncPlazaRoster defensive fallback for legacy removed IDs
+  const legacySim = new GameSimulation({
+    map: 'studio',
+    targetScore: 1,
+    roster: [
+      { id: 'leg_1', name: 'OldCat', animal: 'cat' as unknown as AnimalId, isBot: false, color: '#ff595e' },
+      { id: 'leg_2', name: 'OldShiba', animal: 'shiba' as unknown as AnimalId, isBot: false, color: '#1982c4' },
+    ],
+    customRules: { ...DEFAULT_CUSTOM_RULES, weaponRate: 'off', enableChaos: false, enablePoisonFog: false },
+  });
+  for (let i = 0; i < 30; i++) legacySim.step(PHYSICS.FIXED_DT);
+  const legSnap = legacySim.flushSnapshot();
+  assertFiniteSnapshot(legSnap, 'legacy-animal-fallback');
+  for (const f of legSnap.fighters) {
+    assert.equal(f.animal, 'corgi', `GameSimulation must normalize legacy animal on ${f.id} to "corgi"`);
+  }
+  legacySim.dispose();
+
+  const plazaNormSim = new GameSimulation({
+    map: 'plaza',
+    gameMode: 'plaza',
+    targetScore: 1,
+    roster: [{ id: 'pl_1', name: 'OldDuck', animal: 'duck' as unknown as AnimalId, isBot: false, color: '#ffca3a' }],
+  });
+  assert.equal(plazaNormSim.getSnapshot().fighters[0]?.animal, 'corgi');
+  plazaNormSim.syncPlazaRoster([
+    { id: 'pl_1', name: 'OldPanda', animal: 'panda' as unknown as AnimalId, isBot: false, color: '#ffca3a' },
+    { id: 'pl_2', name: 'OldFox', animal: 'fox' as unknown as AnimalId, isBot: false, color: '#1982c4' },
+  ]);
+  for (const f of plazaNormSim.getSnapshot().fighters) {
+    assert.equal(f.animal, 'corgi', `syncPlazaRoster must normalize legacy animal on ${f.id} to "corgi"`);
+  }
+  plazaNormSim.dispose();
+
+  // 2) Studio Flash Trap: hits grounded main-floor fighters (y ~= 0.55) and spares elevated platform fighters
+  const studioSim = new GameSimulation({
+    map: 'studio',
+    targetScore: 3,
+    roster: [
+      { id: 'floor_1', name: 'FloorCorgi', animal: 'corgi', isBot: false, color: '#ff595e' },
+      { id: 'floor_2', name: 'FloorCroc', animal: 'croc', isBot: false, color: '#ffca3a' },
+      { id: 'floor_3', name: 'FloorOtter', animal: 'otter', isBot: false, color: '#8ac926' },
+      { id: 'floor_4', name: 'FloorDino', animal: 'dino', isBot: false, color: '#1982c4' },
+      { id: 'side_1', name: 'SideGolden', animal: 'golden', isBot: false, color: '#9b5de5' },
+      { id: 'side_2', name: 'SideHusky', animal: 'husky', isBot: false, color: '#ff7b00' },
+      { id: 'plinth_1', name: 'PlinthCorgi', animal: 'corgi', isBot: false, color: '#06d6a0' },
+      { id: 'step_1', name: 'StepCroc', animal: 'croc', isBot: false, color: '#ff4d94' },
+    ],
+    customRules: {
+      ...DEFAULT_CUSTOM_RULES,
+      weaponRate: 'off',
+      enableChaos: false,
+      enablePoisonFog: false,
+    },
+  });
+
+  // Settle all 8 fighters onto their studio surfaces
+  for (let i = 0; i < 60; i++) studioSim.step(PHYSICS.FIXED_DT);
+  const settled = studioSim.getSnapshot();
+  const sFloor = settled.fighters.find((f) => f.id === 'floor_1')!;
+  const sSide = settled.fighters.find((f) => f.id === 'side_1')!;
+  const sPlinth = settled.fighters.find((f) => f.id === 'plinth_1')!;
+  const sStep = settled.fighters.find((f) => f.id === 'step_1')!;
+
+  assert.ok(
+    Math.abs(sFloor.y - PHYSICS.FIGHTER_RADIUS) < 0.12,
+    `Expected studio floor fighter y ~= 0.55, got ${sFloor.y}`,
+  );
+  assert.ok(
+    Math.abs(sStep.y - (0.45 + PHYSICS.FIGHTER_RADIUS)) < 0.12,
+    `Expected studio low step (topY=0.45) fighter y ~= 1.00, got ${sStep.y}`,
+  );
+  assert.ok(
+    Math.abs(sSide.y - (0.75 + PHYSICS.FIGHTER_RADIUS)) < 0.12,
+    `Expected studio side block (topY=0.75) fighter y ~= 1.30, got ${sSide.y}`,
+  );
+  assert.ok(
+    Math.abs(sPlinth.y - (1.15 + PHYSICS.FIGHTER_RADIUS)) < 0.12,
+    `Expected studio rear plinth (topY=1.15) fighter y ~= 1.70, got ${sPlinth.y}`,
+  );
+  // Spawn[6] must not overlap btn_studio at (0, 1.15, -5.6)
+  assert.ok(
+    Math.hypot(sPlinth.x - 0, sPlinth.z - -5.6) > 1.2,
+    `Expected studio spawn[6] to clear btn_studio at (0, -5.6), got (${sPlinth.x}, ${sPlinth.z})`,
+  );
+
+  // Also test BotAI Studio Flash evasion when grounded at y ~= 0.55 during warning
+  const studioBotAi = new BotAI();
+  const studioWorld = new CANNON.World();
+  const studioArenaHandle = buildArena(
+    studioWorld,
+    'studio',
+    new CANNON.Material('f'),
+    new CANNON.Material('w'),
+  );
+  let sawBotFlashEvade = false;
+  let sawFlashPhase = false;
+  let sawFloorHitEvent = false;
+  let sawFloorLaunch = false;
+  let plinthHitByFlash = false;
+  let plinthWasInsideRadius = false;
+
+  for (let tick = 0; tick < 960; tick++) {
+    const cur = studioSim.getSnapshot();
+    const fl1 = cur.fighters.find((f) => f.id === 'floor_1')!;
+    const pl1 = cur.fighters.find((f) => f.id === 'plinth_1')!;
+
+    // Guide floor_1 to (-1.5, 0) cleanly inside flash circle on main floor before flash hits
+    if (!sawFlashPhase) {
+      const fdx = -1.5 - fl1.x;
+      const fdz = 0 - fl1.z;
+      const fd = Math.hypot(fdx, fdz);
+      studioSim.setInput(
+        'floor_1',
+        makeInput({ moveX: fd > 0.25 ? fdx / fd : 0, moveZ: fd > 0.25 ? fdz / fd : 0 }),
+      );
+      // Guide plinth_1 gently to (0, -4.52) on the Rear Director Plinth so distXZ (~4.52) < 4.6 while elevated at y ~= 1.70!
+      const pdx = 0 - pl1.x;
+      const pdz = -4.52 - pl1.z;
+      const pd = Math.hypot(pdx, pdz);
+      studioSim.setInput(
+        'plinth_1',
+        makeInput({
+          moveX: pd > 0.08 ? (pdx / pd) * 0.45 : 0,
+          moveZ: pd > 0.08 ? (pdz / pd) * 0.45 : 0,
+        }),
+      );
+    } else {
+      studioSim.setInput('floor_1', makeInput());
+      studioSim.setInput('plinth_1', makeInput());
+    }
+
+    if (cur.hazard.map === 'studio' && cur.hazard.phase === 'warning' && !sawBotFlashEvade) {
+      const botOut = studioBotAi.computeInput(
+        fl1,
+        cur,
+        studioArenaHandle,
+        PHYSICS.FIXED_DT,
+        'medium',
+      );
+      if (Math.hypot(botOut.moveX, botOut.moveZ) > 0.5) {
+        sawBotFlashEvade = true;
+      }
+    }
+
+    studioSim.step(PHYSICS.FIXED_DT);
+    const out = studioSim.flushSnapshot();
+    assertFiniteSnapshot(out, `studio-flash@${tick}`);
+
+    if (out.hazard.map === 'studio' && out.hazard.phase === 'flash') {
+      if (!sawFlashPhase) {
+        const plNow = out.fighters.find((f) => f.id === 'plinth_1')!;
+        if (Math.hypot(plNow.x, plNow.z) < 4.6 && plNow.y >= 1.5) {
+          plinthWasInsideRadius = true;
+        }
+      }
+      sawFlashPhase = true;
+    }
+
+    for (const ev of out.events) {
+      if (ev.type === 'hit' && ev.text === 'CHÓI MẮT!' && ev.targetId === 'floor_1') {
+        sawFloorHitEvent = true;
+      }
+      if (ev.type === 'hit' && ev.text === 'CHÓI MẮT!' && ev.targetId === 'plinth_1') {
+        plinthHitByFlash = true;
+      }
+    }
+
+    if (sawFlashPhase) {
+      const flAfter = out.fighters.find((f) => f.id === 'floor_1')!;
+      if (flAfter.vy > 3.5 && flAfter.hp <= 88) {
+        sawFloorLaunch = true;
+      }
+      if (sawFloorHitEvent && sawFloorLaunch && out.hazard.map === 'studio' && out.hazard.phase === 'calm') {
+        break;
+      }
+    }
+  }
+
+  const endSnap = studioSim.getSnapshot();
+  const endFloor = endSnap.fighters.find((f) => f.id === 'floor_1')!;
+  const endSide = endSnap.fighters.find((f) => f.id === 'side_1')!;
+  const endPlinth = endSnap.fighters.find((f) => f.id === 'plinth_1')!;
+  const endStep = endSnap.fighters.find((f) => f.id === 'step_1')!;
+
+  studioArenaHandle.dispose();
+  studioSim.dispose();
+
+  assert.ok(sawBotFlashEvade, 'BotAI on studio main floor (y ~= 0.55) must flee during Flash Trap warning');
+  assert.ok(sawFlashPhase, 'Studio Flash Trap must enter flash phase');
+  assert.ok(plinthWasInsideRadius, 'Expected plinth_1 to stand inside flash horizontal radius (r < 4.6) at y >= 1.5');
+  assert.ok(sawFloorHitEvent, 'Studio Flash Trap must emit CHÓI MẮT! hit event for grounded floor fighter');
+  assert.ok(sawFloorLaunch, 'Studio Flash Trap must launch and damage grounded floor fighter');
+  assert.equal(endFloor.hp, 88, `Expected floor fighter HP = 88 after 12 flash damage, got ${endFloor.hp}`);
+  assert.equal(plinthHitByFlash, false, 'Elevated Rear Plinth fighter inside flash radius must NOT be hit');
+  assert.equal(endPlinth.hp, 100, `Expected elevated plinth fighter HP = 100, got ${endPlinth.hp}`);
+  assert.equal(endStep.hp, 100, `Expected elevated low-step fighter HP = 100, got ${endStep.hp}`);
+  assert.equal(endSide.hp, 100, `Expected elevated side-block fighter HP = 100, got ${endSide.hp}`);
+
+  console.log(
+    '   ✓ 6-animal roster, normalizeAnimalId fallback, BotAI studio dodge, and Studio Flash Trap (hits floor y~0.55, spares elevated platforms) verified.',
   );
 }
 
@@ -3468,14 +3714,14 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
     assert.equal(joined1.lobby.players[0]?.accessory, 'goggles', 'Host initial accessory should be goggles');
 
     // Guest joins room with initial accessory
-    client2.send({ type: 'join_room', roomCode, name: 'GuestCat', animal: 'cat', accessory: 'scarf' });
+    client2.send({ type: 'join_room', roomCode, name: 'GuestCroc', animal: 'croc', accessory: 'scarf' });
     const joined2 = await client2.waitFor((m) => m.type === 'room_joined');
     assert.equal(joined2.type, 'room_joined');
     assert.equal(joined2.roomCode, roomCode);
     await client1.waitFor((m) => m.type === 'lobby_state' && m.lobby.players.length === 2);
 
     // Switch animals + multi-slot loadout + skin + team + sticker chat + ready + update settings
-    client1.send({ type: 'select_animal', animal: 'panda' });
+    client1.send({ type: 'select_animal', animal: 'dino' });
     client1.send({
       type: 'select_loadout',
       loadout: { head: 'crown', eyes: 'sunglasses', back: 'angel_wings' },
@@ -3483,7 +3729,7 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
     client1.send({ type: 'select_skin', skin: 'golden' });
     client1.send({ type: 'select_cosmetics', trail: 'flame', title: 'hotpot_god' });
     client1.send({ type: 'select_team', team: 'red' });
-    client2.send({ type: 'select_animal', animal: 'duck' });
+    client2.send({ type: 'select_animal', animal: 'otter' });
     client2.send({ type: 'select_accessory', accessory: 'cape' });
     client2.send({ type: 'select_skin', skin: 'sakura' });
     client2.send({ type: 'select_cosmetics', trail: 'snow', title: 'ice_storm' });
@@ -3509,7 +3755,7 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
         m.lobby.players.some(
           (p) =>
             p.id === client1.playerId &&
-            p.animal === 'panda' &&
+            p.animal === 'dino' &&
             p.accessory === 'crown' &&
             p.skin === 'golden' &&
             p.loadout?.eyes === 'sunglasses' &&
@@ -3519,7 +3765,7 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
         m.lobby.players.some(
           (p) =>
             p.id === client2.playerId &&
-            p.animal === 'duck' &&
+            p.animal === 'otter' &&
             p.accessory === 'cape' &&
             p.skin === 'sakura' &&
             p.team === 'blue' &&
@@ -3665,7 +3911,7 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
       const p2pJoined1 = await p2pHost.waitFor((m) => m.type === 'room_joined');
       assert.equal(p2pJoined1.type, 'room_joined');
 
-      p2pGuest.send({ type: 'join_room', roomCode: p2pJoined1.roomCode, name: 'P2PGuest', animal: 'duck' });
+      p2pGuest.send({ type: 'join_room', roomCode: p2pJoined1.roomCode, name: 'P2PGuest', animal: 'golden' });
       await p2pGuest.waitFor((m) => m.type === 'room_joined');
       await p2pHost.waitFor((m) => m.type === 'lobby_state' && m.lobby.players.length === 2);
 
@@ -4004,12 +4250,18 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
         'Fighter with winStreak >= 2 must have onFireStreak: true',
       );
 
-      // Standalone solo Dojo WS check -> start_game with 1 human + dojo_spawn_weapon
+      // Standalone solo Dojo WS check -> verify legacy removed animal ID falls back to 'corgi' + start_game with 1 human + dojo_spawn_weapon
       const dojoClient = new WsTestClient('ws://127.0.0.1:3456/ws');
       await dojoClient.open();
       try {
-        dojoClient.send({ type: 'create_room', name: 'DojoWS', animal: 'panda' });
-        await dojoClient.waitFor((m) => m.type === 'room_joined');
+        dojoClient.send({ type: 'create_room', name: 'DojoWS', animal: 'panda' as unknown as AnimalId });
+        const dojoJoined = await dojoClient.waitFor((m) => m.type === 'room_joined');
+        assert.equal(dojoJoined.type, 'room_joined');
+        assert.equal(
+          dojoJoined.lobby.players[0]?.animal,
+          'corgi',
+          'Server RoomManager must normalize legacy removed animal ID in create_room to "corgi"',
+        );
         dojoClient.send({
           type: 'update_settings',
           settings: { map: 'stadium', gameMode: 'dojo', botCount: 0 },
@@ -4167,8 +4419,9 @@ async function verifyMultiplayerServerE2E(): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  assert.equal(ANIMAL_IDS.length, 14, 'Expected 14 animals in ANIMAL_IDS');
-  assert.equal(Object.keys(ULTIMATES).length, 14, 'Expected 14 animals in ULTIMATES');
+  assert.equal(ANIMAL_IDS.length, 6, 'Expected 6 animals in ANIMAL_IDS');
+  assert.equal(Object.keys(ANIMALS).length, ANIMAL_IDS.length, 'Expected ANIMALS count to match ANIMAL_IDS.length');
+  assert.equal(Object.keys(ULTIMATES).length, ANIMAL_IDS.length, 'Expected ULTIMATES count to match ANIMAL_IDS.length');
   assert.equal(MAP_IDS.length, 15, 'Expected 15 maps in MAP_IDS');
   assert.equal(Object.keys(MAPS).length, 17, 'Expected 17 total maps in MAPS');
   assert.equal(WEAPON_TYPES.length, 13, 'Expected 13 weapon types in WEAPON_TYPES');
@@ -4184,6 +4437,7 @@ async function main(): Promise<void> {
   verifyWave4BSeason2();
   verifyWave8BNorthPoleAndAwards();
   verifyWave10B10PlayerAndControls();
+  verifyStudioFlashAndAnimalNormalization();
   await verifyMultiplayerServerE2E();
   console.log('\nALL AUTOMATED VERIFICATION CHECKS PASSED!');
 }

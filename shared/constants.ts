@@ -39,20 +39,25 @@ import type {
 
 export const ANIMAL_IDS: AnimalId[] = [
   'corgi',
-  'cat',
-  'duck',
-  'panda',
-  'bunny',
   'croc',
-  'shiba',
-  'fox',
-  'penguin',
-  'pig',
   'otter',
   'dino',
   'golden',
   'husky',
 ];
+
+export const DEFAULT_ANIMAL_ID: AnimalId = 'corgi';
+
+export function isValidAnimalId(id: unknown): id is AnimalId {
+  return typeof id === 'string' && ANIMAL_IDS.includes(id as AnimalId);
+}
+
+export function normalizeAnimalId(
+  id: unknown,
+  fallback: AnimalId = DEFAULT_ANIMAL_ID,
+): AnimalId {
+  return isValidAnimalId(id) ? id : fallback;
+}
 
 export const ANIMALS: Record<AnimalId, AnimalMetadata> = {
   corgi: {
@@ -65,46 +70,6 @@ export const ANIMALS: Record<AnimalId, AnimalMetadata> = {
     accentColor: '#ff6b6b',
     tagline: 'Mông tròn nảy bật, tung cú húc siêu lầy!',
   },
-  cat: {
-    id: 'cat',
-    name: 'Mèo Tam Thể',
-    subtitle: 'Quàng Thượng Ngái Ngủ',
-    emoji: '🐱',
-    primaryColor: '#f4a261',
-    secondaryColor: '#fff8f0',
-    accentColor: '#3d3448',
-    tagline: 'Nhanh nhẹn né đòn, vả nhẹ là bay xa!',
-  },
-  duck: {
-    id: 'duck',
-    name: 'Vịt Quạc',
-    subtitle: 'Thiếu Gia Hồ Bơi',
-    emoji: '🦆',
-    primaryColor: '#ffd13b',
-    secondaryColor: '#fff4b8',
-    accentColor: '#ff7b00',
-    tagline: 'Quạc quạc ầm ĩ, lạch bạch nhưng cực gắt!',
-  },
-  panda: {
-    id: 'panda',
-    name: 'Gấu Trúc',
-    subtitle: 'Cao Thủ Kungfu',
-    emoji: '🐼',
-    primaryColor: '#f5f7fa',
-    secondaryColor: '#222630',
-    accentColor: '#4cc98a',
-    tagline: 'Béo tròn mềm mại, ôm quăng không trượt phát nào!',
-  },
-  bunny: {
-    id: 'bunny',
-    name: 'Thỏ Bông',
-    subtitle: 'Siêu Quậy Tai Dài',
-    emoji: '🐰',
-    primaryColor: '#f8a5c2',
-    secondaryColor: '#fff0f6',
-    accentColor: '#ff477e',
-    tagline: 'Bật nhảy như lò xo, tung dropkick từ trên cao!',
-  },
   croc: {
     id: 'croc',
     name: 'Cá Sấu Nhỏ',
@@ -114,46 +79,6 @@ export const ANIMALS: Record<AnimalId, AnimalMetadata> = {
     secondaryColor: '#d9f7be',
     accentColor: '#f9c74f',
     tagline: 'Da dày lì đòn, cầm chảo gang cực chắc tay!',
-  },
-  shiba: {
-    id: 'shiba',
-    name: 'Shiba Láo',
-    subtitle: 'Chó Nhật Tinh Nghịch',
-    emoji: '🐕',
-    primaryColor: '#e07b39',
-    secondaryColor: '#fff6e5',
-    accentColor: '#d62828',
-    tagline: 'Mặt tỉnh bơ, đuôi cuộn tròn, né đòn cực gắt!',
-  },
-  fox: {
-    id: 'fox',
-    name: 'Cáo Cam',
-    subtitle: 'Thợ Săn Rừng Thu',
-    emoji: '🦊',
-    primaryColor: '#eb6b2c',
-    secondaryColor: '#fff8f0',
-    accentColor: '#2c2732',
-    tagline: 'Đuôi bông siêu bự, lướt nhanh như chớp!',
-  },
-  penguin: {
-    id: 'penguin',
-    name: 'Cánh Cụt',
-    subtitle: 'Hoàng Đế Nam Cực',
-    emoji: '🐧',
-    primaryColor: '#2c3a57',
-    secondaryColor: '#f8fbff',
-    accentColor: '#ff9f1c',
-    tagline: 'Trượt bụng trên băng, vỗ cánh cực lực!',
-  },
-  pig: {
-    id: 'pig',
-    name: 'Heo Hồng',
-    subtitle: 'Bé Mũm Mĩm',
-    emoji: '🐷',
-    primaryColor: '#f9a8c4',
-    secondaryColor: '#ffd6e5',
-    accentColor: '#ff6b9d',
-    tagline: 'Mũm mĩm nặng ký, húc đầu bay sạch đối thủ!',
   },
   otter: {
     id: 'otter',
@@ -555,38 +480,6 @@ export const ULTIMATES: Record<AnimalId, UltimateMetadata> = {
     color: '#f59e0b',
     duration: 4.5,
   },
-  cat: {
-    id: 'cat',
-    name: 'Liên Hoàn Móng Vuốt',
-    emoji: '🐱',
-    description: 'Tốc độ chớp nhoáng kèm cú vả bay nửa sân!',
-    color: '#fb923c',
-    duration: 4.5,
-  },
-  duck: {
-    id: 'duck',
-    name: 'Sóng Âm Quạc Quạc',
-    emoji: '🦆',
-    description: 'Gào sóng âm 360° đẩy văng toàn bộ đối thủ gần!',
-    color: '#facc15',
-    duration: 4.0,
-  },
-  panda: {
-    id: 'panda',
-    name: 'Lăn Tròn Kungfu',
-    emoji: '🐼',
-    description: 'Hóa quả cầu gấu trúc lăn nghiền nát sàn đấu!',
-    color: '#10b981',
-    duration: 4.5,
-  },
-  bunny: {
-    id: 'bunny',
-    name: 'Siêu Bật Lò Xo',
-    emoji: '🐰',
-    description: 'Bật nhảy siêu cao & tung Dropkick địa chấn trên không!',
-    color: '#f472b6',
-    duration: 5.0,
-  },
   croc: {
     id: 'croc',
     name: 'Vòng Xoáy Tử Thần',
@@ -594,38 +487,6 @@ export const ULTIMATES: Record<AnimalId, UltimateMetadata> = {
     description: 'Quay cuồng càn quét miễn khống chế cực gắt!',
     color: '#22c55e',
     duration: 4.5,
-  },
-  shiba: {
-    id: 'shiba',
-    name: 'Hào Quang Láo Cá',
-    emoji: '🐕',
-    description: 'Tăng tốc né tránh tối đa & cú đấm Bonk chí mạng!',
-    color: '#ea580c',
-    duration: 4.5,
-  },
-  fox: {
-    id: 'fox',
-    name: 'Ảo Ảnh Đuôi Lửa',
-    emoji: '🦊',
-    description: 'Lướt nhanh rực lửa hất văng mọi kẻ cản đường!',
-    color: '#ff6b35',
-    duration: 4.5,
-  },
-  penguin: {
-    id: 'penguin',
-    name: 'Bão Tuyết Nam Cực',
-    emoji: '🐧',
-    description: 'Trượt băng siêu tốc kèm luồng khí đóng băng quanh thân!',
-    color: '#38bdf8',
-    duration: 4.5,
-  },
-  pig: {
-    id: 'pig',
-    name: 'Cú Húc Khổng Lồ',
-    emoji: '🐷',
-    description: 'Phóng to nặng ký tông bay cả đội hình đối phương!',
-    color: '#fb7185',
-    duration: 5.0,
   },
   otter: {
     id: 'otter',
@@ -1045,7 +906,7 @@ export const MAPS: Record<MapId, MapMetadata> = {
       [3.4, 1.2, 2.2],
       [-6.8, 1.9, -3.8],
       [6.8, 1.9, -3.8],
-      [0, 2.3, -5.6],
+      [-1.8, 2.3, -5.6],
       [-5.4, 1.6, 4.2],
       [5.4, 1.6, 4.2],
       [0, 1.2, 4.6],

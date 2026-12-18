@@ -2,10 +2,6 @@
   "models": {
     "corgi": "/models/corgi.glb",
     "croc": "/models/croc.glb",
-    "shiba": "",
-    "fox": "",
-    "penguin": "",
-    "pig": "",
     "otter": "/models/otter.glb",
     "dino": "/models/dino.glb",
     "golden": "/models/golden.glb",

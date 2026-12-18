@@ -43,6 +43,7 @@ import {
   loadoutPrimaryAccessory,
   LOBBY_STICKERS,
   MAP_IDS,
+  normalizeAnimalId,
   normalizeBotDifficulty,
   normalizeLoadout,
   PHYSICS,
@@ -1694,10 +1695,7 @@ export class RoomManager {
   }
 
   private sanitizeAnimal(animal: unknown): AnimalId {
-    if (typeof animal === 'string' && ANIMAL_IDS.includes(animal as AnimalId)) {
-      return animal as AnimalId;
-    }
-    return 'corgi';
+    return normalizeAnimalId(animal);
   }
 
   private sanitizeAccessory(accessory: unknown): AccessoryId {

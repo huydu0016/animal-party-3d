@@ -557,7 +557,7 @@ export class BotAI {
         }
       }
     } else if (snapshot.hazard.map === 'studio') {
-      if (snapshot.hazard.phase !== 'calm' && Math.hypot(bot.x, bot.z) < 4.8 && bot.y < 0.45) {
+      if (snapshot.hazard.phase !== 'calm' && Math.hypot(bot.x, bot.z) < 4.8 && bot.y < 0.85) {
         hazardUrgent = true;
         const targetX = bot.x >= 0 ? 6.8 : -6.8;
         const targetZ = -3.8;

@@ -1,3 +1,4 @@
+import { normalizeAnimalId } from '../../shared/constants';
 import type { AnimalId, FighterSnapshot, GameEvent, MapId, WeaponType } from '../../shared/types';
 
 export type BgmTheme = 'christmas' | 'pirate' | 'space' | 'boss' | 'party';
@@ -442,103 +443,19 @@ export class SoundManager {
     const ctx = this.readySfxContext();
     if (!ctx) return;
     const t = ctx.currentTime;
+    const safeAnimal = normalizeAnimalId(animal);
 
-    switch (animal) {
+    switch (safeAnimal) {
       case 'corgi': {
         // Two bouncy playful barks ("arf-arf!")
         this.formantNote(ctx, t, 'sawtooth', 410, 560, 320, 900, 0.09, 0.22);
         this.formantNote(ctx, t + 0.13, 'sawtooth', 450, 620, 350, 980, 0.1, 0.24);
         break;
       }
-      case 'cat': {
-        // Expressive rising-falling "mreow~"
-        this.tonePitchCurve(
-          ctx,
-          t,
-          'triangle',
-          [
-            [0, 520],
-            [0.08, 760],
-            [0.2, 680],
-            [0.32, 470],
-          ],
-          0.34,
-          0.24
-        );
-        this.tone(ctx, t + 0.02, 'sine', 1040, 940, 0.24, 0.07);
-        break;
-      }
-      case 'duck': {
-        // Nasal comic double "quack-quack!"
-        this.quack(ctx, t, 0.11, 0.28);
-        this.quack(ctx, t + 0.14, 0.12, 0.25);
-        break;
-      }
-      case 'panda': {
-        // Gentle chubby round "mhm-hm!"
-        this.tone(ctx, t, 'sine', 210, 265, 0.12, 0.22);
-        this.tone(ctx, t + 0.13, 'sine', 250, 200, 0.15, 0.2);
-        this.tone(ctx, t + 0.01, 'triangle', 420, 480, 0.09, 0.07);
-        break;
-      }
-      case 'bunny': {
-        // High cute double squeak
-        this.tone(ctx, t, 'sine', 960, 1480, 0.075, 0.19);
-        this.tone(ctx, t + 0.09, 'sine', 1120, 1680, 0.085, 0.2);
-        break;
-      }
       case 'croc': {
         // Playful snappy chomp + low friendly growl
         this.noiseBurst(ctx, t, 0.035, 1800, 'bandpass', 0.28);
         this.formantNote(ctx, t + 0.04, 'sawtooth', 170, 210, 130, 520, 0.18, 0.24);
-        break;
-      }
-      case 'shiba': {
-        // Cheeky crisp double bark-yip ("arf! yip!")
-        this.formantNote(ctx, t, 'triangle', 460, 740, 520, 1750, 0.085, 0.28);
-        this.formantNote(ctx, t + 0.1, 'triangle', 540, 880, 620, 2000, 0.095, 0.27);
-        break;
-      }
-      case 'fox': {
-        // Sly high playful trill-yip
-        this.tonePitchCurve(
-          ctx,
-          t,
-          'triangle',
-          [
-            [0, 680],
-            [0.04, 1180],
-            [0.11, 860],
-            [0.18, 1290],
-          ],
-          0.2,
-          0.23
-        );
-        this.noiseBurst(ctx, t + 0.02, 0.05, 2600, 'bandpass', 0.08);
-        break;
-      }
-      case 'penguin': {
-        // Bouncy "noot-noot!" whistle-chirp
-        this.tone(ctx, t, 'triangle', 760, 1340, 0.09, 0.22);
-        this.tonePitchCurve(
-          ctx,
-          t + 0.105,
-          'triangle',
-          [
-            [0, 1280],
-            [0.05, 920],
-            [0.13, 1460],
-          ],
-          0.14,
-          0.22
-        );
-        break;
-      }
-      case 'pig': {
-        // Goofy double snort-oink
-        this.noiseBurst(ctx, t, 0.045, 720, 'bandpass', 0.2, 1100);
-        this.formantNote(ctx, t + 0.03, 'sawtooth', 195, 290, 240, 680, 0.11, 0.25);
-        this.formantNote(ctx, t + 0.155, 'sawtooth', 225, 340, 260, 760, 0.1, 0.23);
         break;
       }
       case 'otter': {
@@ -1604,26 +1521,16 @@ export class SoundManager {
   }
 
   private getAnimalPitchScale(animal?: AnimalId): number {
-    switch (animal) {
-      case 'bunny':
+    if (!animal) return 1.0;
+    switch (normalizeAnimalId(animal)) {
       case 'otter':
         return 1.38;
-      case 'cat':
-      case 'penguin':
-      case 'duck':
-        return 1.24;
-      case 'fox':
-      case 'shiba':
       case 'corgi':
         return 1.08;
       case 'husky':
         return 1.04;
       case 'golden':
         return 0.98;
-      case 'pig':
-        return 0.94;
-      case 'panda':
-        return 0.84;
       case 'croc':
       case 'dino':
         return 0.72;
@@ -2053,31 +1960,6 @@ export class SoundManager {
         }
       }
     };
-  }
-
-  private quack(ctx: AudioContext, t: number, dur: number, vol: number): void {
-    const osc = ctx.createOscillator();
-    const filter = ctx.createBiquadFilter();
-    const g = ctx.createGain();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(340, t);
-    osc.frequency.exponentialRampToValueAtTime(245, t + dur);
-
-    filter.type = 'bandpass';
-    filter.Q.setValueAtTime(4.2, t);
-    filter.frequency.setValueAtTime(1250, t);
-    filter.frequency.exponentialRampToValueAtTime(640, t + dur);
-
-    g.gain.setValueAtTime(0.001, t);
-    g.gain.linearRampToValueAtTime(vol, t + 0.015);
-    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-
-    osc.connect(filter);
-    filter.connect(g);
-    if (this.sfxGain) g.connect(this.sfxGain);
-
-    osc.start(t);
-    osc.stop(t + dur + 0.02);
   }
 
   private formantNote(

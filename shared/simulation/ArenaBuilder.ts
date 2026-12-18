@@ -46,6 +46,7 @@ export interface ArenaHazardEvent {
   x: number;
   y: number;
   z: number;
+  targetId?: string;
   text?: string;
   intensity?: number;
 }
@@ -2436,7 +2437,10 @@ export function buildArena(
         if (phase !== 'flash') return [];
         const forces: ArenaHazardForce[] = [];
         for (const f of fighters) {
-          if (!f.alive || flashHitIds.has(f.id) || f.y >= 0.35) continue;
+          // Main studio floor is y = 0 -> fighter sphere center sits at y ~= FIGHTER_RADIUS (0.55).
+          // Lowest elevated step block is topY = 0.45 -> fighter center sits at y ~= 1.00.
+          // Threshold 0.85 hits all grounded floor fighters while sparing anyone on elevated blocks or mid-jump.
+          if (!f.alive || flashHitIds.has(f.id) || f.y >= 0.85) continue;
           const distXZ = Math.hypot(f.x, f.z);
           if (distXZ > 4.6) continue;
           flashHitIds.add(f.id);
@@ -2449,6 +2453,15 @@ export function buildArena(
             impulseZ: dirZ * 14.5,
             damage: 12,
             hitText: 'CHÓI MẮT!',
+          });
+          pendingEvents.push({
+            type: 'hit',
+            x: f.x,
+            y: f.y + 0.5,
+            z: f.z,
+            targetId: f.id,
+            text: 'CHÓI MẮT!',
+            intensity: 1.25,
           });
         }
         return forces;

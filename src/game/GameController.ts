@@ -7,10 +7,12 @@ import {
   BOT_DIFFICULTIES,
   BOT_NAMES,
   BOT_PERSONALITY_IDS,
+  DEFAULT_ANIMAL_ID,
   DEFAULT_CUSTOM_RULES,
   DEFAULT_LOADOUT,
   loadoutPrimaryAccessory,
   MAPS,
+  normalizeAnimalId,
   normalizeBotDifficulty,
   normalizeLoadout,
   PHYSICS,
@@ -492,6 +494,13 @@ export class GameController {
       menuStageTheme: this.menuStageTheme,
     });
 
+    this.scene.setOnCustomModelsReady(() => {
+      if (this.disposed) return;
+      for (const id of ANIMAL_IDS) {
+        this.ui.setCustomModelActive(id, this.scene.hasCustomAnimalGlb(id));
+      }
+    });
+
     void this.prefetchLanInfo();
 
     window.addEventListener('resize', this.handleResize);
@@ -643,15 +652,16 @@ export class GameController {
   }
 
   private handleSelectMenuAnimal(animal: AnimalId): void {
+    const safeAnimal = normalizeAnimalId(animal);
     this.sound.unlock();
     this.sound.playUiClick();
-    this.sound.playAnimalVoice(animal);
-    this.selectedAnimal = animal;
+    this.sound.playAnimalVoice(safeAnimal);
+    this.selectedAnimal = safeAnimal;
     this.saveProfile();
-    this.scene.setMenuAnimal(animal, true, this.selectedAccessory);
+    this.scene.setMenuAnimal(safeAnimal, true, this.selectedAccessory);
     this.scene.setMenuLoadout(this.selectedLoadout);
     this.setMenuSkinIfAvailable(this.selectedSkin);
-    this.ui.setCustomModelActive(animal, this.scene.hasCustomAnimalGlb(animal));
+    this.ui.setCustomModelActive(safeAnimal, this.scene.hasCustomAnimalGlb(safeAnimal));
   }
 
   private handleSelectMenuAccessory(accessory: AccessoryId): void {
@@ -685,17 +695,18 @@ export class GameController {
   }
 
   private async handleLoadCustomGlb(animal: AnimalId, file: File): Promise<void> {
+    const safeAnimal = normalizeAnimalId(animal);
     this.sound.unlock();
     this.sound.playUiClick();
     try {
-      const ok = await this.scene.loadCustomAnimalGlb(animal, file);
+      const ok = await this.scene.loadCustomAnimalGlb(safeAnimal, file);
       if (ok) {
-        this.sound.playAnimalVoice(animal);
-        this.scene.setMenuAnimal(animal, true, this.selectedAccessory);
+        this.sound.playAnimalVoice(safeAnimal);
+        this.scene.setMenuAnimal(safeAnimal, true, this.selectedAccessory);
         this.scene.setMenuLoadout(this.selectedLoadout);
         this.setMenuSkinIfAvailable(this.selectedSkin);
-        this.ui.setCustomModelActive(animal, true);
-        this.ui.showInfoToast(`Đã nạp mô hình 3D cho ${ANIMALS[animal].name}!`);
+        this.ui.setCustomModelActive(safeAnimal, true);
+        this.ui.showInfoToast(`Đã nạp mô hình 3D cho ${ANIMALS[safeAnimal].name}!`);
       } else {
         this.ui.showErrorToast('Không thể đọc file .glb/.gltf này!');
       }
@@ -705,26 +716,28 @@ export class GameController {
   }
 
   private handleClearCustomGlb(animal: AnimalId): void {
+    const safeAnimal = normalizeAnimalId(animal);
     this.sound.unlock();
     this.sound.playUiClick();
-    this.scene.clearCustomAnimalGlb(animal);
-    this.scene.setMenuAnimal(animal, false, this.selectedAccessory);
+    this.scene.clearCustomAnimalGlb(safeAnimal);
+    this.scene.setMenuAnimal(safeAnimal, false, this.selectedAccessory);
     this.scene.setMenuLoadout(this.selectedLoadout);
     this.setMenuSkinIfAvailable(this.selectedSkin);
-    this.ui.setCustomModelActive(animal, false);
-    this.ui.showInfoToast(`Đã khôi phục thú bông mặc định cho ${ANIMALS[animal].name}!`);
+    this.ui.setCustomModelActive(safeAnimal, false);
+    this.ui.showInfoToast(`Đã khôi phục thú bông mặc định cho ${ANIMALS[safeAnimal].name}!`);
   }
 
   private handleLobbySelectAnimal(animal: AnimalId): void {
+    const safeAnimal = normalizeAnimalId(animal);
     this.sound.unlock();
     this.sound.playUiClick();
-    this.sound.playAnimalVoice(animal);
-    this.selectedAnimal = animal;
+    this.sound.playAnimalVoice(safeAnimal);
+    this.selectedAnimal = safeAnimal;
     this.saveProfile();
-    this.scene.setMenuAnimal(animal, true, this.selectedAccessory);
+    this.scene.setMenuAnimal(safeAnimal, true, this.selectedAccessory);
     this.scene.setMenuLoadout(this.selectedLoadout);
     this.setMenuSkinIfAvailable(this.selectedSkin);
-    this.netClient?.selectAnimal(animal);
+    this.netClient?.selectAnimal(safeAnimal);
   }
 
   private handleLobbySelectAccessory(accessory: AccessoryId): void {
@@ -826,7 +839,7 @@ export class GameController {
     this.cleanupSession();
 
     this.playerName = opts.name;
-    this.selectedAnimal = opts.animal;
+    this.selectedAnimal = normalizeAnimalId(opts.animal);
     this.selectedLoadout = sanitizeUnlockedLoadout(
       normalizeLoadout(opts.loadout, opts.accessory),
       this.profileWins,
@@ -869,7 +882,7 @@ export class GameController {
     const clampedBots = Math.min(PHYSICS.MAX_FIGHTERS - 1, Math.max(0, opts.botCount));
     const roster = this.buildSoloRoster(
       opts.name,
-      opts.animal,
+      this.selectedAnimal,
       this.selectedLoadout,
       this.selectedSkin,
       opts.soloMode,
@@ -947,13 +960,14 @@ export class GameController {
       soloMode === 'candy_heist' ||
       soloMode === 'hockey';
     const isCoopRaid = soloMode === 'boss_raid';
-    const otherAnimals = this.shuffled(ANIMAL_IDS.filter((id) => id !== playerAnimal));
+    const safePlayerAnimal = normalizeAnimalId(playerAnimal);
+    const otherAnimals = this.shuffled(ANIMAL_IDS.filter((id) => id !== safePlayerAnimal));
     const localId = localCoop ? 'local-1' : 'local-player';
     const roster: RosterEntry[] = [
       {
         id: localId,
         name: localCoop ? `${playerName} (P1)` : playerName,
-        animal: playerAnimal,
+        animal: safePlayerAnimal,
         isBot: false,
         color: PLAYER_COLORS[0],
         accessory: loadoutPrimaryAccessory(playerLoadout),
@@ -966,7 +980,10 @@ export class GameController {
     ];
 
     if (localCoop) {
-      const p2Animal = otherAnimals.shift() ?? 'cat';
+      const p2Animal =
+        otherAnimals.shift() ??
+        ANIMAL_IDS.find((id) => id !== safePlayerAnimal) ??
+        DEFAULT_ANIMAL_ID;
       roster.push({
         id: 'local-2',
         name: 'Người Chơi 2',
@@ -983,7 +1000,10 @@ export class GameController {
 
     if (soloMode === 'duel') {
       if (!localCoop) {
-        const bossAnimal = otherAnimals[0] ?? 'croc';
+        const bossAnimal =
+          otherAnimals[0] ??
+          ANIMAL_IDS.find((id) => id !== safePlayerAnimal) ??
+          DEFAULT_ANIMAL_ID;
         const funAccessories = ACCESSORY_IDS.filter((a) => a !== 'none');
         const bossAccessory =
           funAccessories[Math.floor(Math.random() * funAccessories.length)] ?? 'cape';
@@ -1057,7 +1077,7 @@ export class GameController {
     this.sound.unlock();
     this.sound.playUiClick();
     this.playerName = opts.name;
-    this.selectedAnimal = opts.animal;
+    this.selectedAnimal = normalizeAnimalId(opts.animal);
     this.selectedLoadout = sanitizeUnlockedLoadout(
       normalizeLoadout(opts.loadout, opts.accessory),
       this.profileWins,
@@ -1076,7 +1096,7 @@ export class GameController {
     const net = this.prepareNetworkClient();
     net.createRoom(
       opts.name,
-      opts.animal,
+      this.selectedAnimal,
       this.selectedAccessory,
       this.selectedLoadout,
       this.selectedSkin,
@@ -1096,7 +1116,7 @@ export class GameController {
     this.sound.unlock();
     this.sound.playUiClick();
     this.playerName = opts.name;
-    this.selectedAnimal = opts.animal;
+    this.selectedAnimal = normalizeAnimalId(opts.animal);
     this.selectedLoadout = sanitizeUnlockedLoadout(
       normalizeLoadout(opts.loadout, opts.accessory),
       this.profileWins,
@@ -1116,7 +1136,7 @@ export class GameController {
     net.joinRoom(
       opts.roomCode,
       opts.name,
-      opts.animal,
+      this.selectedAnimal,
       this.selectedAccessory,
       this.selectedLoadout,
       this.selectedSkin,
@@ -1147,7 +1167,7 @@ export class GameController {
         this.currentLobby = lobby;
         const self = lobby.players.find((p) => p.id === this.localPlayerId);
         if (self) {
-          this.selectedAnimal = self.animal;
+          this.selectedAnimal = normalizeAnimalId(self.animal);
           if (self.skin) {
             this.selectedSkin = self.skin;
           }
@@ -1449,7 +1469,7 @@ export class GameController {
         stats: playerStats,
         winStreak: this.soloWinStreak,
         isDojo,
-        animal: localFighter.animal,
+        animal: normalizeAnimalId(localFighter.animal),
         map: snapshot.map,
         wearsFestiveHat,
         cratesBroken: playerStats?.cratesBroken,
@@ -1883,7 +1903,7 @@ export class GameController {
             };
           }
           return {
-            text: `${ANIMALS[attacker.animal].emoji} ${attacker.name} hạ đo ván ${victim.name}!`,
+            text: `${ANIMALS[normalizeAnimalId(attacker.animal)].emoji} ${attacker.name} hạ đo ván ${victim.name}!`,
             tone: 'ko',
           };
         }
@@ -2107,7 +2127,11 @@ export class GameController {
         };
       }
       case 'ultimate': {
-        const uMeta = actor ? ULTIMATES[actor.animal] : ev.animal ? ULTIMATES[ev.animal] : null;
+        const uMeta = actor
+          ? ULTIMATES[normalizeAnimalId(actor.animal)]
+          : ev.animal
+            ? ULTIMATES[normalizeAnimalId(ev.animal)]
+            : null;
         return {
           text: `${uMeta?.emoji ?? '⚡'} ${actor?.name ?? 'Thú bông'} tung TUYỆT CHIÊU ${uMeta?.name ?? ''}!`,
           tone: 'power',
@@ -2765,6 +2789,10 @@ export class GameController {
       this.p2pBroadcastTick = 0;
       this.hostBroadcastAccum = 0;
       const gameMode = settings.gameMode ?? 'brawl';
+      const safeRoster = roster.map((entry) => ({
+        ...entry,
+        animal: normalizeAnimalId(entry.animal),
+      }));
       this.p2pHostSim = new GameSimulation({
         map: this.resolveSignatureMap(gameMode, settings.map, settings.bossId),
         targetScore:
@@ -2773,7 +2801,7 @@ export class GameController {
             : gameMode === 'boss_raid' || gameMode === 'obstacle_race'
               ? 1
               : settings.targetScore,
-        roster,
+        roster: safeRoster,
         botDifficulty: normalizeBotDifficulty(settings.botDifficulty),
         gameMode,
         customRules: settings.customRules ? { ...settings.customRules } : { ...this.customRules },
@@ -3167,7 +3195,7 @@ export class GameController {
   private loadProfile(): StoredProfile {
     const fallback: StoredProfile = {
       name: 'Người Chơi',
-      animal: 'corgi',
+      animal: DEFAULT_ANIMAL_ID,
       loadout: { ...DEFAULT_LOADOUT },
       skin: 'classic',
       wins: 0,
@@ -3177,11 +3205,8 @@ export class GameController {
     try {
       const raw = window.localStorage?.getItem(PROFILE_STORAGE_KEY);
       if (!raw) return fallback;
-      const parsed = JSON.parse(raw) as Partial<StoredProfile>;
-      const animal =
-        typeof parsed.animal === 'string' && ANIMAL_IDS.includes(parsed.animal as AnimalId)
-          ? (parsed.animal as AnimalId)
-          : fallback.animal;
+      const parsed = JSON.parse(raw) as Partial<StoredProfile> & { animal?: unknown };
+      const animal = normalizeAnimalId(parsed.animal, fallback.animal);
       const skin =
         typeof parsed.skin === 'string' && SKIN_IDS.includes(parsed.skin as SkinId)
           ? (parsed.skin as SkinId)
@@ -3192,7 +3217,7 @@ export class GameController {
           : fallback.name;
       const cleanInt = (v: unknown): number =>
         typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0;
-      return {
+      const profile: StoredProfile = {
         name,
         animal,
         loadout: normalizeLoadout(parsed.loadout),
@@ -3201,6 +3226,14 @@ export class GameController {
         kos: cleanInt(parsed.kos),
         winStreak: cleanInt(parsed.winStreak),
       };
+      if (parsed.animal !== animal) {
+        try {
+          window.localStorage?.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile));
+        } catch {
+          // Ignore storage write failures during profile migration
+        }
+      }
+      return profile;
     } catch {
       return fallback;
     }
@@ -3210,7 +3243,7 @@ export class GameController {
     try {
       const payload: StoredProfile = {
         name: this.playerName.trim().slice(0, 16) || 'Người Chơi',
-        animal: this.selectedAnimal,
+        animal: normalizeAnimalId(this.selectedAnimal),
         loadout: this.selectedLoadout,
         skin: this.selectedSkin,
         wins: this.profileWins,

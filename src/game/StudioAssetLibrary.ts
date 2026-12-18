@@ -24,10 +24,16 @@ const STUDIO_DITHER_NOISE_URL = '/models/studio/dither_noise.png';
 const STUDIO_ENV_PROBE_URL = '/models/studio/env_probe.png';
 
 const gltfLoader = new GLTFLoader();
+const textureLoader = new THREE.TextureLoader();
 const cachedGeos = new Map<string, THREE.BufferGeometry>();
+const fallbackPrimitiveGeos = new Map<StudioPrimitiveKey, THREE.BufferGeometry>();
 const cachedTextures = new Map<string, THREE.Texture>();
+const cachedMarqueeTextures = new Map<string, THREE.CanvasTexture>();
+let fallbackCycloramaGeo: THREE.BufferGeometry | null = null;
+let cachedMarqueeFaceGeo: THREE.BufferGeometry | null = null;
 let cachedEnvProbeImage: HTMLImageElement | null = null;
 let preloadPromise: Promise<void> | null = null;
+let preloadDone = false;
 const readyCallbacks: Array<() => void> = [];
 
 function tagSharedGeo(geo: THREE.BufferGeometry): THREE.BufferGeometry {
@@ -44,10 +50,12 @@ async function fetchGlbFirstGeometry(url: string): Promise<THREE.BufferGeometry 
     const gltf = await gltfLoader.parseAsync(buffer, '');
     let found: THREE.BufferGeometry | null = null;
     gltf.scene.traverse((obj) => {
-      if (!found && obj instanceof THREE.Mesh && obj.geometry) {
-        found = obj.geometry;
-      }
       if (obj instanceof THREE.Mesh) {
+        if (!found && obj.geometry) {
+          found = obj.geometry;
+        } else if (obj.geometry && obj.geometry !== found) {
+          obj.geometry.dispose();
+        }
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
         for (const m of mats) m?.dispose();
       }
@@ -82,17 +90,34 @@ function loadTextureSafe(
       ctx.drawImage(img, 0, 0);
       const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
       const d = imgData.data;
+
+      // stage_alpha_mask.png stores a radial mask in the RGBA alpha channel (R=G=B=0, A=0..255).
+      // Detect alpha variation so RGBA alpha-only masks convert A -> grayscale for Three.js alphaMap
+      // (which samples .g), while opaque RGB grayscale masks gracefully fall back to luminance.
+      let minAlpha = 255;
+      for (let i = 3; i < d.length; i += 4) {
+        if (d[i] < minAlpha) {
+          minAlpha = d[i];
+          if (minAlpha === 0) break;
+        }
+      }
+      const useAlphaChannel = minAlpha < 250;
       for (let i = 0; i < d.length; i += 4) {
-        const a = d[i + 3];
-        d[i] = a;
-        d[i + 1] = a;
-        d[i + 2] = a;
+        const g = useAlphaChannel
+          ? d[i + 3]
+          : Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+        d[i] = g;
+        d[i + 1] = g;
+        d[i + 2] = g;
         d[i + 3] = 255;
       }
       ctx.putImageData(imgData, 0, 0);
       const tex = new THREE.CanvasTexture(canvas);
       tex.colorSpace = THREE.NoColorSpace;
+      tex.wrapS = THREE.ClampToEdgeWrapping;
+      tex.wrapT = THREE.ClampToEdgeWrapping;
       tex.flipY = false;
+      tex.needsUpdate = true;
       tagSharedPbr(tex);
       cachedTextures.set(url, tex);
       return tex;
@@ -100,8 +125,7 @@ function loadTextureSafe(
   }
 
   return new Promise((resolve) => {
-    const loader = new THREE.TextureLoader();
-    loader.load(
+    textureLoader.load(
       url,
       (tex) => {
         tex.colorSpace = opts.isSrgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
@@ -132,11 +156,11 @@ function loadImageSafe(url: string): Promise<HTMLImageElement | null> {
 }
 
 export function areStudioAssetsReady(): boolean {
-  return cachedGeos.has(STUDIO_BACKDROP_URL);
+  return preloadDone;
 }
 
 export function preloadStudioAssets(onReady?: () => void): Promise<void> {
-  if (onReady && !areStudioAssetsReady()) {
+  if (onReady && !preloadDone) {
     readyCallbacks.push(onReady);
   }
   if (preloadPromise) return preloadPromise;
@@ -175,6 +199,7 @@ export function preloadStudioAssets(onReady?: () => void): Promise<void> {
     );
 
     await Promise.all(jobs);
+    preloadDone = true;
 
     const cbs = readyCallbacks.splice(0, readyCallbacks.length);
     for (const cb of cbs) {
@@ -205,6 +230,9 @@ export function getStudioPrimitiveGeometry(key: StudioPrimitiveKey): THREE.Buffe
   const cached = cachedGeos.get(key);
   if (cached) return cached;
 
+  const existingFallback = fallbackPrimitiveGeos.get(key);
+  if (existingFallback) return existingFallback;
+
   let fallback: THREE.BufferGeometry;
   switch (key) {
     case 'prim_box':
@@ -223,7 +251,9 @@ export function getStudioPrimitiveGeometry(key: StudioPrimitiveKey): THREE.Buffe
       fallback = new THREE.IcosahedronGeometry(1, 2);
       break;
   }
-  return tagSharedGeo(fallback);
+  tagSharedGeo(fallback);
+  fallbackPrimitiveGeos.set(key, fallback);
+  return fallback;
 }
 
 /**
@@ -303,6 +333,7 @@ export function createStudioCycloramaBackdrop(opts: {
     bumpMap: ditherTex ?? null,
     bumpScale: ditherTex ? 0.01 : 0,
     transparent: Boolean(alphaMask),
+    depthWrite: !alphaMask,
     opacity: opts.opacity ?? 0.96,
     side: THREE.DoubleSide,
   });
@@ -318,17 +349,21 @@ export function createStudioCycloramaBackdrop(opts: {
     mesh.rotation.x = -Math.PI / 2;
     mesh.scale.set(wScale, dScale, hScale);
     mesh.receiveShadow = true;
+    mesh.renderOrder = -1;
     group.add(mesh);
   } else {
-    // Instant procedural cyclorama curve fallback
-    const cycGeo = tagSharedGeo(
-      new THREE.CylinderGeometry(28, 28, 48, 24, 1, true, Math.PI * 0.7, Math.PI * 0.6)
-    );
-    const cyc = new THREE.Mesh(cycGeo, mat);
+    // Instant procedural cyclorama curve fallback (single cached shared geometry to prevent GPU leaks)
+    if (!fallbackCycloramaGeo) {
+      fallbackCycloramaGeo = tagSharedGeo(
+        new THREE.CylinderGeometry(28, 28, 48, 24, 1, true, Math.PI * 0.7, Math.PI * 0.6)
+      );
+    }
+    const cyc = new THREE.Mesh(fallbackCycloramaGeo, mat);
     cyc.rotation.z = Math.PI / 2;
     cyc.position.set(0, 12, -16);
     cyc.scale.set(hScale * 3.2, wScale * 3.8, dScale * 3.2);
     cyc.receiveShadow = true;
+    cyc.renderOrder = -1;
     group.add(cyc);
   }
 
@@ -383,43 +418,53 @@ export function createFluffyStudioMarqueeSign(
   signGroup.add(trim);
 
   if (typeof document !== 'undefined') {
-    const canvas = document.createElement('canvas');
-    canvas.width = 1024;
-    canvas.height = 256;
-    const ctx = canvas.getContext('2d');
-    if (ctx) {
-      const grad = ctx.createLinearGradient(0, 0, 1024, 256);
-      grad.addColorStop(0, '#0f172a');
-      grad.addColorStop(0.5, '#1e1b4b');
-      grad.addColorStop(1, '#0f172a');
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, 1024, 256);
+    const cacheKey = `${title}\0${subtitle}`;
+    let tex = cachedMarqueeTextures.get(cacheKey) ?? null;
+    if (!tex) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 1024;
+      canvas.height = 256;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        const grad = ctx.createLinearGradient(0, 0, 1024, 256);
+        grad.addColorStop(0, '#0f172a');
+        grad.addColorStop(0.5, '#1e1b4b');
+        grad.addColorStop(1, '#0f172a');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, 1024, 256);
 
-      ctx.strokeStyle = '#38bdf8';
-      ctx.lineWidth = 8;
-      ctx.strokeRect(14, 14, 996, 228);
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 8;
+        ctx.strokeRect(14, 14, 996, 228);
 
-      ctx.font = '900 84px "Baloo 2", "Be Vietnam Pro", system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.shadowColor = 'rgba(56, 189, 248, 0.85)';
-      ctx.shadowBlur = 22;
-      ctx.fillStyle = '#fef08a';
-      ctx.fillText(`🐾 ${title}`, 512, 104);
+        ctx.font = '900 84px "Baloo 2", "Be Vietnam Pro", system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.shadowColor = 'rgba(56, 189, 248, 0.85)';
+        ctx.shadowBlur = 22;
+        ctx.fillStyle = '#fef08a';
+        ctx.fillText(`🐾 ${title}`, 512, 104);
 
-      ctx.shadowColor = 'rgba(251, 191, 36, 0.55)';
-      ctx.shadowBlur = 12;
-      ctx.font = '700 34px "Be Vietnam Pro", "Baloo 2", system-ui, sans-serif';
-      ctx.fillStyle = '#7dd3fc';
-      ctx.fillText(subtitle, 512, 186);
+        ctx.shadowColor = 'rgba(251, 191, 36, 0.55)';
+        ctx.shadowBlur = 12;
+        ctx.font = '700 34px "Be Vietnam Pro", "Baloo 2", system-ui, sans-serif';
+        ctx.fillStyle = '#7dd3fc';
+        ctx.fillText(subtitle, 512, 186);
 
-      const tex = new THREE.CanvasTexture(canvas);
-      tex.colorSpace = THREE.SRGBColorSpace;
-      tex.userData = { ...(tex.userData ?? {}), disposeWithHierarchy: true };
+        tex = new THREE.CanvasTexture(canvas);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tagSharedPbr(tex);
+        cachedMarqueeTextures.set(cacheKey, tex);
+      }
+    }
+    if (tex) {
+      if (!cachedMarqueeFaceGeo) {
+        cachedMarqueeFaceGeo = tagSharedGeo(new THREE.PlaneGeometry(7.35, 1.65));
+      }
       const faceMat = new THREE.MeshBasicMaterial({
         map: tex,
       });
-      const face = new THREE.Mesh(new THREE.PlaneGeometry(7.35, 1.65), faceMat);
+      const face = new THREE.Mesh(cachedMarqueeFaceGeo, faceMat);
       face.position.z = 0.17;
       signGroup.add(face);
     }

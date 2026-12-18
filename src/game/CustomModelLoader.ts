@@ -63,13 +63,16 @@ interface FurShellMaterialSpec {
 
 function attachFurShellShader(mat: THREE.MeshPhysicalMaterial, spec: FurShellMaterialSpec): void {
   mat.userData = { ...(mat.userData ?? {}), furShellSpec: spec };
-  mat.customProgramCacheKey = () => 'hound-fur-shell-v1';
+  mat.customProgramCacheKey = () => 'hound-fur-shell-v2';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uFurOffset = { value: spec.offset };
     shader.uniforms.uFurLayer = { value: spec.layer };
     shader.uniforms.uFurMaskMap = { value: spec.furMaskTex };
     shader.uniforms.uFurStrandsMap = { value: spec.furStrandsTex };
 
+    // Apply shell extrusion AFTER #include <skinning_vertex> so objectNormal (already transformed
+    // once in #include <skinnormal_vertex>) is never double-skinned, while static non-skinned
+    // meshes still receive the exact same normal-extrusion cleanly.
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -83,9 +86,10 @@ function attachFurShellShader(mat: THREE.MeshPhysicalMaterial, spec: FurShellMat
         vFurUv = uv;`
       )
       .replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
-        transformed += normalize(objectNormal) * uFurOffset;`
+        '#include <skinning_vertex>',
+        `#include <skinning_vertex>
+        vec3 furNormalDir = length(objectNormal) > 0.0001 ? normalize(objectNormal) : vec3(0.0, 1.0, 0.0);
+        transformed += furNormalDir * uFurOffset;`
       );
 
     shader.fragmentShader = shader.fragmentShader
@@ -100,7 +104,9 @@ function attachFurShellShader(mat: THREE.MeshPhysicalMaterial, spec: FurShellMat
       .replace(
         '#include <alphamap_fragment>',
         `#include <alphamap_fragment>
-        float furMask = texture2D(uFurMaskMap, vFurUv).r;
+        vec3 furMaskSample = texture2D(uFurMaskMap, vFurUv).rgb;
+        float furLengthGate = smoothstep(uFurLayer * 0.58, uFurLayer * 0.58 + 0.24, furMaskSample.g);
+        float furMask = furMaskSample.r * furLengthGate;
         vec4 strandSample = texture2D(uFurStrandsMap, vFurUv * 20.0);
         float strand = max(strandSample.r, strandSample.g);
         float furAlpha = smoothstep(uFurLayer - 0.14, uFurLayer + 0.16, strand) * furMask;
@@ -109,6 +115,141 @@ function attachFurShellShader(mat: THREE.MeshPhysicalMaterial, spec: FurShellMat
       );
   };
   mat.needsUpdate = true;
+}
+
+/**
+ * Safely remaps an extra SkinnedMesh's `skinIndex` attribute (by cloning geometry/attributes so
+ * shared templates are never mutated) to match `primarySkeleton.bones` by bone name, and computes
+ * a compatible bindMatrix so modular parts (eyes_dazed, eyes_squint, xray_frame) track the main
+ * rig with zero jitter or offset even when source bone indices/order or rig transforms differ.
+ */
+function rebindSkinnedPartToPrimarySkeleton(
+  sm: THREE.SkinnedMesh,
+  primarySkeleton: THREE.Skeleton,
+  primaryBoneIndexByName: Map<string, number>
+): THREE.Matrix4 {
+  const srcSkeleton = sm.skeleton;
+  const srcBones = srcSkeleton?.bones ?? [];
+  const srcInverses = srcSkeleton?.boneInverses ?? [];
+  const primaryInverses = primarySkeleton.boneInverses;
+
+  const indexRemap = new Int32Array(srcBones.length);
+  let needsRemap = srcBones.length !== primarySkeleton.bones.length;
+  let firstMatchedSrc = -1;
+  let firstMatchedDst = -1;
+  let maxTargetIndex = 0;
+
+  for (let i = 0; i < srcBones.length; i++) {
+    const srcBone = srcBones[i];
+    let dstIdx = srcBone?.name ? primaryBoneIndexByName.get(srcBone.name) : undefined;
+    if (dstIdx === undefined && srcBone) {
+      // Fall back to nearest named ancestor bone present in primarySkeleton
+      let parent = srcBone.parent;
+      while (parent) {
+        if (parent.name) {
+          const ancestorIdx = primaryBoneIndexByName.get(parent.name);
+          if (ancestorIdx !== undefined) {
+            dstIdx = ancestorIdx;
+            break;
+          }
+        }
+        parent = parent.parent;
+      }
+    }
+    if (dstIdx === undefined) {
+      indexRemap[i] = -1;
+      needsRemap = true;
+    } else {
+      indexRemap[i] = dstIdx;
+      if (dstIdx !== i) needsRemap = true;
+      if (dstIdx > maxTargetIndex) maxTargetIndex = dstIdx;
+      if (firstMatchedSrc < 0 && srcInverses[i] && primaryInverses[dstIdx]) {
+        firstMatchedSrc = i;
+        firstMatchedDst = dstIdx;
+      }
+    }
+  }
+
+  if (needsRemap && sm.geometry?.attributes?.skinIndex) {
+    const origGeo = sm.geometry;
+    const clonedGeo = origGeo.clone();
+    const srcIdxAttr = clonedGeo.attributes.skinIndex;
+    const srcWtAttr = clonedGeo.attributes.skinWeight;
+    const itemSize = srcIdxAttr.itemSize;
+    const vertCount = srcIdxAttr.count;
+    const needsUint16 = maxTargetIndex > 255 || !(srcIdxAttr.array instanceof Uint8Array);
+    const outIdxArray = needsUint16
+      ? new Uint16Array(vertCount * itemSize)
+      : new Uint8Array(vertCount * itemSize);
+
+    let outWtArray: Float32Array | null = null;
+    if (srcWtAttr) {
+      outWtArray = new Float32Array(vertCount * srcWtAttr.itemSize);
+    }
+
+    for (let v = 0; v < vertCount; v++) {
+      let weightSum = 0;
+      let hadUnmappedWeight = false;
+      for (let c = 0; c < itemSize; c++) {
+        const oldIdx = Math.round(srcIdxAttr.getComponent(v, c));
+        const mapped = oldIdx >= 0 && oldIdx < indexRemap.length ? indexRemap[oldIdx] : -1;
+        const w = srcWtAttr && c < srcWtAttr.itemSize ? srcWtAttr.getComponent(v, c) : 0;
+        if (mapped >= 0) {
+          outIdxArray[v * itemSize + c] = mapped;
+          if (outWtArray && c < srcWtAttr.itemSize) {
+            outWtArray[v * srcWtAttr.itemSize + c] = w;
+            weightSum += w;
+          }
+        } else {
+          outIdxArray[v * itemSize + c] = 0;
+          if (outWtArray && c < srcWtAttr.itemSize) {
+            outWtArray[v * srcWtAttr.itemSize + c] = 0;
+            if (w > 0) hadUnmappedWeight = true;
+          }
+        }
+      }
+      if (outWtArray && srcWtAttr && hadUnmappedWeight) {
+        const wtItemSize = srcWtAttr.itemSize;
+        if (weightSum > 1e-6) {
+          const invSum = 1 / weightSum;
+          for (let c = 0; c < wtItemSize; c++) {
+            outWtArray[v * wtItemSize + c] *= invSum;
+          }
+        } else {
+          outIdxArray[v * itemSize] = 0;
+          outWtArray[v * wtItemSize] = 1;
+        }
+      }
+    }
+
+    clonedGeo.setAttribute('skinIndex', new THREE.BufferAttribute(outIdxArray, itemSize, false));
+    if (outWtArray && srcWtAttr) {
+      clonedGeo.setAttribute('skinWeight', new THREE.BufferAttribute(outWtArray, srcWtAttr.itemSize, false));
+    }
+    sm.geometry = clonedGeo;
+    if (origGeo.userData?.sharedCustomGlb !== true) {
+      origGeo.dispose();
+    }
+  }
+
+  // Ensure bindMatrix aligns vertex bind space with primarySkeleton's boneInverses:
+  // primaryIBM[dst] * compatibleBindMatrix == srcIBM[src] * sm.bindMatrix
+  const compatibleBindMatrix = sm.bindMatrix.clone();
+  if (firstMatchedSrc >= 0 && firstMatchedDst >= 0) {
+    const primaryInv = primaryInverses[firstMatchedDst];
+    const srcInv = srcInverses[firstMatchedSrc];
+    let maxDiff = 0;
+    for (let k = 0; k < 16; k++) {
+      const d = Math.abs(primaryInv.elements[k] - srcInv.elements[k]);
+      if (d > maxDiff) maxDiff = d;
+    }
+    if (maxDiff > 1e-4) {
+      const primaryBindFromBone = primaryInv.clone().invert();
+      compatibleBindMatrix.copy(primaryBindFromBone).multiply(srcInv).multiply(sm.bindMatrix);
+    }
+  }
+
+  return compatibleBindMatrix;
 }
 
 const RIG_FK_REPARENTS: ReadonlyArray<readonly [string, string]> = [
@@ -248,7 +389,7 @@ export class CustomModelLoader {
     }
   }
 
-  private loadSharedExtraTexture(url?: string): Promise<THREE.Texture | null> {
+  private loadSharedExtraTexture(url?: string, repeat = true): Promise<THREE.Texture | null> {
     if (!url || typeof document === 'undefined') return Promise.resolve(null);
     const existing = this.sharedExtraTextures.get(url);
     if (existing) return Promise.resolve(existing);
@@ -257,8 +398,9 @@ export class CustomModelLoader {
         url,
         (tex) => {
           tex.flipY = false;
-          tex.wrapS = THREE.RepeatWrapping;
-          tex.wrapT = THREE.RepeatWrapping;
+          const wrap = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
+          tex.wrapS = wrap;
+          tex.wrapT = wrap;
           tagSharedGlbTexture(tex, false, 2);
           this.sharedExtraTextures.set(url, tex);
           resolve(tex);
@@ -295,8 +437,8 @@ export class CustomModelLoader {
           this.loadExtraGlbScene(extrasCfg.eyesDazed),
           this.loadExtraGlbScene(extrasCfg.eyesSquint),
           this.loadExtraGlbScene(extrasCfg.xrayFrame),
-          this.loadSharedExtraTexture(extrasCfg.furLayerMask),
-          this.loadSharedExtraTexture(extrasCfg.furStrands),
+          this.loadSharedExtraTexture(extrasCfg.furLayerMask, false),
+          this.loadSharedExtraTexture(extrasCfg.furStrands, true),
         ]);
         extraScenes = { eyesDazed, eyesSquint, xrayFrame, furMaskTex, furStrandsTex };
       }
@@ -346,9 +488,21 @@ export class CustomModelLoader {
 
     // Clone materials per fighter instance so Skins & chillProgress frost tints never cross-contaminate,
     // while preserving shared geometry & embedded texture references (`userData.sharedCustomGlb = true`).
+    // Also share a single cloned Skeleton across SkinnedMeshes with identical bone arrays (SkeletonUtils.clone
+    // creates one Skeleton & GPU boneTexture per SkinnedMesh).
     group.traverse((obj) => {
-      if (obj instanceof THREE.SkinnedMesh && !primarySkeleton && obj.skeleton) {
-        primarySkeleton = obj.skeleton;
+      if (obj instanceof THREE.SkinnedMesh && obj.skeleton) {
+        if (!primarySkeleton) {
+          primarySkeleton = obj.skeleton;
+        } else if (
+          obj.skeleton !== primarySkeleton &&
+          obj.skeleton.bones.length === primarySkeleton.bones.length &&
+          obj.skeleton.bones.every((b, idx) => b === primarySkeleton!.bones[idx])
+        ) {
+          const redundantSkeleton = obj.skeleton;
+          obj.bind(primarySkeleton, obj.bindMatrix.clone());
+          redundantSkeleton.dispose();
+        }
       }
       if (obj instanceof THREE.Mesh) {
         const isFurShell = Boolean(obj.userData?.isCustomFurShell);
@@ -494,21 +648,49 @@ export class CustomModelLoader {
     // Rebind optional modular rigged parts (dazed eyes, squint eyes, X-ray endoskeleton) onto primarySkeleton
     if (primarySkeleton && extraScenes) {
       const attachTarget = rigRoot ?? (primarySkinned as THREE.Object3D | null)?.parent ?? rawScene;
+      const primaryBoneIndexByName = new Map<string, number>();
+      for (let i = 0; i < primarySkeleton.bones.length; i++) {
+        const bName = primarySkeleton.bones[i]?.name;
+        if (bName) primaryBoneIndexByName.set(bName, i);
+      }
+
       const attachExtraPart = (
         partScene: THREE.Object3D | null | undefined,
         flagKey: 'isCustomEyeDazed' | 'isCustomEyeSquint' | 'isCustomXrayFrame'
       ): void => {
         if (!partScene) return;
+        partScene.updateMatrixWorld(true);
         const skinnedParts: THREE.SkinnedMesh[] = [];
         partScene.traverse((o) => {
           if (o instanceof THREE.SkinnedMesh) skinnedParts.push(o);
         });
+        const oldSkeletons = new Set<THREE.Skeleton>();
         for (const sm of skinnedParts) {
+          if (sm.skeleton && sm.skeleton !== primarySkeleton) {
+            oldSkeletons.add(sm.skeleton);
+          }
+          const compatibleBindMatrix = rebindSkinnedPartToPrimarySkeleton(
+            sm,
+            primarySkeleton,
+            primaryBoneIndexByName
+          );
           sm.userData = { ...(sm.userData ?? {}), [flagKey]: true };
           sm.visible = false;
+          sm.frustumCulled = false;
           attachTarget.add(sm);
-          sm.bind(primarySkeleton, sm.bindMatrix.clone());
+          sm.bind(primarySkeleton, compatibleBindMatrix);
         }
+        for (const sk of oldSkeletons) {
+          sk.dispose();
+        }
+        // Dispose any remaining non-attached helper meshes inside temporary partScene
+        partScene.traverse((o) => {
+          if (o instanceof THREE.Mesh) {
+            o.geometry?.dispose();
+            const mats = Array.isArray(o.material) ? o.material : [o.material];
+            for (const m of mats) m?.dispose();
+          }
+        });
       };
       attachExtraPart(extraScenes.eyesDazed, 'isCustomEyeDazed');
       attachExtraPart(extraScenes.eyesSquint, 'isCustomEyeSquint');
@@ -765,7 +947,7 @@ export class CustomModelLoader {
       const baseMat = (
         Array.isArray(baseCoat.material) ? baseCoat.material[0] : baseCoat.material
       ) as THREE.MeshPhysicalMaterial | undefined;
-      if (baseMat) {
+      if (baseMat && baseCoat.geometry?.attributes?.uv) {
         const attachTarget = rigRoot ?? baseCoat.parent ?? rawScene;
         const furLayers = [
           { layer: 0.28, offset: 0.009 },
@@ -798,9 +980,13 @@ export class CustomModelLoader {
 
           const shellMesh = new THREE.SkinnedMesh(baseCoat.geometry, shellMat);
           shellMesh.name = `fur_shell_${i}`;
+          shellMesh.position.copy(baseCoat.position);
+          shellMesh.quaternion.copy(baseCoat.quaternion);
+          shellMesh.scale.copy(baseCoat.scale);
           shellMesh.castShadow = false;
           shellMesh.receiveShadow = false;
           shellMesh.frustumCulled = false;
+          shellMesh.renderOrder = i + 1;
           shellMesh.userData = { isCustomFurShell: true };
           attachTarget.add(shellMesh);
           shellMesh.bind(primarySkeleton, baseCoat.bindMatrix.clone());
@@ -838,6 +1024,14 @@ export class CustomModelLoader {
 
     wrapper.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh) || !obj.geometry?.attributes?.position) return;
+      if (
+        obj.userData?.isCustomXrayFrame ||
+        obj.userData?.isCustomEyeDazed ||
+        obj.userData?.isCustomEyeSquint ||
+        obj.userData?.isCustomFurShell
+      ) {
+        return;
+      }
       const pos = obj.geometry.attributes.position;
       const step = Math.max(1, Math.floor(pos.count / 1600));
       for (let i = 0; i < pos.count; i += step) {
@@ -901,7 +1095,11 @@ export class CustomModelLoader {
   }
 
   private disposeTemplate(root: THREE.Object3D): void {
+    const skeletons = new Set<THREE.Skeleton>();
     root.traverse((obj) => {
+      if (obj instanceof THREE.SkinnedMesh && obj.skeleton) {
+        skeletons.add(obj.skeleton);
+      }
       if (obj instanceof THREE.Mesh) {
         obj.geometry?.dispose();
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
@@ -918,5 +1116,8 @@ export class CustomModelLoader {
         }
       }
     });
+    for (const sk of skeletons) {
+      sk.dispose();
+    }
   }
 }

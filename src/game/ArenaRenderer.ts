@@ -428,7 +428,7 @@ export class ArenaRenderer {
 
   // Studio PMREM IBL Environment, Quality & Volumetric God-Rays
   private envGenerator: THREE.PMREMGenerator | null = null;
-  private envRenderTargets: THREE.WebGLRenderTarget[] = [];
+  private envTargets = new Map<string, THREE.WebGLRenderTarget>();
   private envCache = new Map<string, THREE.Texture>();
   private lightingQuality: GraphicsQuality = 'high';
   private godRayMeshes: THREE.Mesh[] = [];
@@ -829,8 +829,14 @@ export class ArenaRenderer {
   }
 
   public invalidateStudioEnvCache(): void {
-    this.envCache.delete('studio');
-    this.envCache.delete('menu_studio');
+    for (const key of ['studio', 'menu_studio'] as const) {
+      this.envCache.delete(key);
+      const oldRt = this.envTargets.get(key);
+      if (oldRt) {
+        oldRt.dispose();
+        this.envTargets.delete(key);
+      }
+    }
   }
 
   public createMapEnvironment(
@@ -843,7 +849,8 @@ export class ArenaRenderer {
     if (key === 'studio' || key === 'menu_studio') {
       const probeRt = createStudioEnvFromProbe(renderer);
       if (probeRt) {
-        this.envRenderTargets.push(probeRt);
+        this.envTargets.get(key)?.dispose();
+        this.envTargets.set(key, probeRt);
         this.envCache.set(key, probeRt.texture);
         return probeRt.texture;
       }
@@ -931,7 +938,8 @@ export class ArenaRenderer {
       disposeHierarchy(envScene);
       envScene.clear();
 
-      this.envRenderTargets.push(rt);
+      this.envTargets.get(key)?.dispose();
+      this.envTargets.set(key, rt);
       this.envCache.set(key, rt.texture);
       return rt.texture;
     } catch {
@@ -1772,10 +1780,10 @@ export class ArenaRenderer {
 
   public dispose(): void {
     this.clear();
-    for (const rt of this.envRenderTargets) {
+    for (const rt of this.envTargets.values()) {
       rt.dispose();
     }
-    this.envRenderTargets = [];
+    this.envTargets.clear();
     this.envCache.clear();
     if (this.envGenerator) {
       this.envGenerator.dispose();
@@ -12526,6 +12534,11 @@ export class ArenaRenderer {
       pillar.position.set(sx * 11.6, 3.6, -7.8);
       pillar.castShadow = true;
       this.root.add(pillar);
+
+      const cornerHub = new THREE.Mesh(getStudioPrimitiveGeometry('prim_icosahedron'), goldMat);
+      cornerHub.scale.setScalar(0.34);
+      cornerHub.position.set(sx * 11.6, trussHeight, -7.8);
+      this.root.add(cornerHub);
     }
     const topCross = new THREE.Mesh(getStudioPrimitiveGeometry('shader_capsule_bevel'), trimSteelMat);
     topCross.rotation.z = Math.PI / 2;

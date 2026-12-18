@@ -4228,6 +4228,12 @@ export function disposeHierarchy(root: THREE.Object3D): void {
           disposeTextureIfOwned(mat.metalnessMap);
           disposeTextureIfOwned(mat.aoMap);
           disposeTextureIfOwned(mat.alphaMap);
+        } else if (mat instanceof THREE.MeshBasicMaterial) {
+          disposeTextureIfOwned(mat.map);
+          disposeTextureIfOwned(mat.alphaMap);
+        } else if (mat instanceof THREE.PointsMaterial) {
+          disposeTextureIfOwned(mat.map);
+          disposeTextureIfOwned(mat.alphaMap);
         }
         mat.dispose();
       }

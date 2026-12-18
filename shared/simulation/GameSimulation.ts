@@ -53,6 +53,7 @@ import {
   loadoutPrimaryAccessory,
   MAP_IDS,
   MAPS,
+  normalizeAnimalId,
   normalizeBotDifficulty,
   normalizeLoadout,
   PHYSICS,
@@ -182,7 +183,6 @@ interface FighterState {
   ultCharge: number;
   ultActiveTimer: number;
   ultTickCd: number;
-  ultStepCount: number;
   ultHitIds: Set<string>;
   downedTimer: number;
   reviveProgress: number;
@@ -228,8 +228,7 @@ interface ProjectileState {
     | 'sticky_bomb'
     | 'slippery_fish'
     | 'mini_bomb'
-    | 'boss_orb'
-    | 'egg_bomb';
+    | 'boss_orb';
   ownerId: string;
   x: number;
   y: number;
@@ -458,6 +457,7 @@ export class GameSimulation {
       targetScore: Math.max(1, cfg.targetScore || PHYSICS.DEFAULT_TARGET_SCORE),
       roster: cfg.roster.map((r) => ({
         ...r,
+        animal: normalizeAnimalId(r.animal),
         loadout: r.loadout ? { ...r.loadout } : undefined,
       })),
       botDifficulty: cfg.botDifficulty,
@@ -899,7 +899,7 @@ export class GameSimulation {
         isDummy: true,
       }));
       const dummyNames = ['Bù Nhìn 1', 'Bù Nhìn 2'];
-      const dummyAnimals: AnimalId[] = ['panda', 'corgi'];
+      const dummyAnimals: AnimalId[] = ['croc', 'corgi'];
       while (dummies.length < 2) {
         const dIdx = dummies.length;
         dummies.push({
@@ -1036,7 +1036,7 @@ export class GameSimulation {
       const fighter: FighterState = {
         id: entry.id,
         name: entry.name,
-        animal: entry.animal,
+        animal: normalizeAnimalId(entry.animal),
         accessory,
         loadout,
         skin,
@@ -1136,7 +1136,6 @@ export class GameSimulation {
         ultCharge: 0,
         ultActiveTimer: 0,
         ultTickCd: 0,
-        ultStepCount: 0,
         ultHitIds: new Set<string>(),
         downedTimer: 0,
         reviveProgress: 0,
@@ -1347,6 +1346,7 @@ export class GameSimulation {
     if (hazardEvents && hazardEvents.length > 0) {
       for (const he of hazardEvents) {
         this.emitEvent(he.type, he.x, he.y, he.z, {
+          targetId: he.targetId,
           text: he.text,
           intensity: he.intensity,
         });
@@ -2344,13 +2344,11 @@ export class GameSimulation {
       f.guarding || f.action === 'charge' ? 0.48 : 1.0;
     const ultSpeedMult =
       f.ultActiveTimer > 0
-        ? f.animal === 'fox'
-          ? 1.55
-          : f.animal === 'penguin' || f.animal === 'pig' || f.animal === 'golden'
-            ? 1.45
-            : f.animal === 'corgi' || f.animal === 'cat' || f.animal === 'shiba' || f.animal === 'panda'
-              ? 1.35
-              : 1.15
+        ? f.animal === 'golden'
+          ? 1.45
+          : f.animal === 'corgi'
+            ? 1.35
+            : 1.15
         : 1.0;
     const sprintMult = isSprinting ? PHYSICS.SPRINT_MULTIPLIER : 1.0;
     const maxMoveSpeed =
@@ -4503,10 +4501,7 @@ export class GameSimulation {
     const oneHit = this.customRules.oneHitKo;
     const ultResist =
       target.ultActiveTimer > 0 &&
-      (target.animal === 'pig' ||
-        target.animal === 'panda' ||
-        target.animal === 'croc' ||
-        target.animal === 'golden')
+      (target.animal === 'croc' || target.animal === 'golden')
         ? 0.25
         : 1.0;
     const kbMult = this.customRules.knockbackMult * (oneHit ? 1.6 : 1) * ultResist;
@@ -5539,48 +5534,6 @@ export class GameSimulation {
         continue;
       }
 
-      if (p.kind === 'egg_bomb') {
-        if (p.fuseTimer !== undefined) {
-          p.fuseTimer -= dt;
-          if (p.fuseTimer <= 0) {
-            this.detonateProjectileBlast(p, 3.6, 28, 13.5);
-            toRemove.add(p);
-            continue;
-          }
-        }
-        p.x += p.vx * dt;
-        p.y += p.vy * dt;
-        p.z += p.vz * dt;
-        p.vy -= 9.5 * dt;
-        p.rotY += 6 * dt;
-        const surfEgg = this.arena.getSurfaceY(p.x, p.z);
-        if (surfEgg !== null && p.y <= surfEgg + 0.28 && p.vy < 0) {
-          p.y = surfEgg + 0.28;
-          p.vx *= 0.4;
-          p.vy = Math.max(0, -p.vy * 0.25);
-          p.vz *= 0.4;
-        } else if (p.y < -6.5) {
-          toRemove.add(p);
-          continue;
-        }
-        const hitBossEgg =
-          this.bossState &&
-          this.bossState.hp > 0 &&
-          Math.hypot(this.bossState.x - p.x, this.bossState.z - p.z) <= 3.4;
-        const hitEnemyEgg = this.fighters.some(
-          (f) =>
-            f.alive &&
-            f.id !== p.ownerId &&
-            !this.isFriendly(owner, f) &&
-            Math.hypot(f.body.position.x - p.x, f.body.position.y - p.y, f.body.position.z - p.z) <= 1.2,
-        );
-        if (hitBossEgg || hitEnemyEgg) {
-          this.detonateProjectileBlast(p, 3.6, 28, 13.5);
-          toRemove.add(p);
-        }
-        continue;
-      }
-
       if (p.kind === 'mini_bomb' && p.fuseTimer !== undefined) {
         p.fuseTimer -= dt;
         if (p.fuseTimer <= 0) {
@@ -6587,14 +6540,7 @@ export class GameSimulation {
       guardHp: f.guardHp,
       dodgeTimer: f.dodgeTimer,
       comboCount: f.comboCount,
-      sizeScale:
-        f.animal === 'panda' && f.ultActiveTimer > 0
-          ? 1.6
-          : f.animal === 'pig' && f.ultActiveTimer > 0
-            ? 1.35
-            : this.activeMutator?.id === 'giant'
-              ? 1.45
-              : 1.0,
+      sizeScale: this.activeMutator?.id === 'giant' ? 1.45 : 1.0,
       speechText: f.speechText ?? undefined,
       stumbleTimer: f.stumbleTimer > 0 ? f.stumbleTimer : 0,
       exhausted: f.exhausted,
@@ -6906,7 +6852,7 @@ export class GameSimulation {
       this.bossState.hp > 0 &&
       Math.hypot(this.bossState.x - bx, this.bossState.z - bz) <= blastRadius + 2.8
     ) {
-      const bossBlastDmg = proj.kind === 'egg_bomb' ? 55 : proj.kind === 'sticky_bomb' ? 95 : 50;
+      const bossBlastDmg = proj.kind === 'sticky_bomb' ? 95 : 50;
       this.damageBoss(bossBlastDmg, owner?.id, weaponType);
     }
     const blastTiles = this.arena.damageTileAt?.(bx, by, bz, blastRadius, 55);
@@ -7550,7 +7496,11 @@ export class GameSimulation {
 
   public syncPlazaRoster(roster: RosterEntry[]): void {
     if (this.disposed || this.currentMap !== 'plaza') return;
-    this.config.roster = roster.map((r) => ({ ...r, loadout: r.loadout ? { ...r.loadout } : undefined }));
+    this.config.roster = roster.map((r) => ({
+      ...r,
+      animal: normalizeAnimalId(r.animal),
+      loadout: r.loadout ? { ...r.loadout } : undefined,
+    }));
     const keepIds = new Set(roster.map((r) => r.id));
 
     for (let i = this.fighters.length - 1; i >= 0; i--) {
@@ -7574,7 +7524,7 @@ export class GameSimulation {
 
       if (existing) {
         existing.name = entry.name;
-        existing.animal = entry.animal;
+        existing.animal = normalizeAnimalId(entry.animal);
         existing.loadout = loadout;
         existing.accessory = acc;
         existing.skin = skin;
@@ -7599,7 +7549,7 @@ export class GameSimulation {
       const fighter: FighterState = {
         id: entry.id,
         name: entry.name,
-        animal: entry.animal,
+        animal: normalizeAnimalId(entry.animal),
         accessory: acc,
         loadout,
         skin,
@@ -7699,7 +7649,6 @@ export class GameSimulation {
         ultCharge: 0,
         ultActiveTimer: 0,
         ultTickCd: 0,
-        ultStepCount: 0,
         ultHitIds: new Set<string>(),
         downedTimer: 0,
         reviveProgress: 0,
@@ -7731,7 +7680,6 @@ export class GameSimulation {
     f.ultCharge = 0;
     f.ultActiveTimer = meta.duration;
     f.ultTickCd = 0;
-    f.ultStepCount = 0;
     f.ultHitIds.clear();
     f.action = 'ultimate';
     f.actionTimer = 0.65;
@@ -7777,15 +7725,6 @@ export class GameSimulation {
       }
       if (this.bossState && this.bossState.hp > 0 && Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 5.2) {
         this.damageBoss(110, f.id, undefined, true);
-      }
-    } else if (f.animal === 'bunny') {
-      f.body.velocity.set(fx * 7.5, 16.5, fz * 7.5);
-      f.grounded = false;
-      f.ultStepCount = 1;
-    } else if (f.animal === 'duck') {
-      this.radialUltHit(f, 5.5, 18, 11.5, 5.2, '🦆 SÓNG ÂM QUẠC!');
-      if (this.bossState && this.bossState.hp > 0 && Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 7.0) {
-        this.damageBoss(45, f.id, undefined, true);
       }
     } else if (f.animal === 'golden') {
       f.body.velocity.set(fx * 14.5, Math.max(f.body.velocity.y, 4.8), fz * 14.5);
@@ -7866,99 +7805,9 @@ export class GameSimulation {
 
   private updateUltimateActive(f: FighterState, dt: number): void {
     const pos = f.body.position;
-    const fx = Math.sin(f.facing);
-    const fz = Math.cos(f.facing);
     f.ultTickCd = Math.max(0, f.ultTickCd - dt);
 
-    if (f.animal === 'shiba' && f.ultStepCount < 3 && f.ultTickCd <= 0) {
-      f.ultStepCount += 1;
-      f.ultTickCd = 0.45;
-      f.body.velocity.set(fx * 16.5, Math.max(f.body.velocity.y, 1.8), fz * 16.5);
-      for (const t of this.fighters) {
-        if (t.id === f.id || !t.alive || t.action === 'downed' || this.isFriendly(f, t)) continue;
-        if (Math.hypot(t.body.position.x - pos.x, t.body.position.z - pos.z) <= 2.4) {
-          this.applyHitToTarget(f, t, 22, fx * 12, 6.2, fz * 12, '🐕 SHIBA LƯỚT!', undefined, 1.35, true);
-        }
-      }
-      if (this.bossState && this.bossState.hp > 0 && Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 4.5) {
-        this.damageBoss(45, f.id, undefined, true);
-      }
-    } else if (f.animal === 'cat' && f.ultStepCount < 4 && f.ultTickCd <= 0) {
-      f.ultStepCount += 1;
-      f.ultTickCd = 0.35;
-      f.body.velocity.set(fx * 13.5, Math.max(f.body.velocity.y, 1.5), fz * 13.5);
-      for (const t of this.fighters) {
-        if (t.id === f.id || !t.alive || t.action === 'downed' || this.isFriendly(f, t)) continue;
-        if (Math.hypot(t.body.position.x - pos.x, t.body.position.z - pos.z) <= 2.5) {
-          this.applyHitToTarget(f, t, 18, fx * 11, 5.5, fz * 11, '🐾 MÓNG VUỐT!', undefined, 1.3, true);
-        }
-      }
-      if (this.bossState && this.bossState.hp > 0 && Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 4.5) {
-        this.damageBoss(45, f.id, undefined, true);
-      }
-    } else if (f.animal === 'duck' && f.ultStepCount < 5 && f.ultTickCd <= 0) {
-      f.ultStepCount += 1;
-      f.ultTickCd = 0.4;
-      this.projectiles.push({
-        id: `proj_${++this.projectileSeq}`,
-        kind: 'egg_bomb',
-        ownerId: f.id,
-        x: pos.x - fx * 0.5,
-        y: pos.y + 0.65,
-        z: pos.z - fz * 0.5,
-        vx: -fx * 3.5 + (Math.random() - 0.5) * 4,
-        vy: 4.5,
-        vz: -fz * 3.5 + (Math.random() - 0.5) * 4,
-        rotY: Math.random() * Math.PI * 2,
-        armed: true,
-        armTimer: 0,
-        life: 2.0,
-        fuseTimer: 1.2,
-      });
-    } else if (f.animal === 'penguin' && f.ultTickCd <= 0) {
-      f.ultTickCd = 0.25;
-      f.spinY += 0.8;
-      for (const t of this.fighters) {
-        if (t.id === f.id || !t.alive || t.action === 'downed' || this.isFriendly(f, t) || f.ultHitIds.has(t.id)) continue;
-        if (Math.hypot(t.body.position.x - pos.x, t.body.position.z - pos.z) <= 2.6) {
-          f.ultHitIds.add(t.id);
-          t.frozenTimer = Math.max(t.frozenTimer, 2.0);
-          this.getOrCreateStats(f.id).freezes += 1;
-          this.applyHitToTarget(f, t, 18, fx * 9, 4.5, fz * 9, '❄️ BÃO TUYẾT!', undefined, 1.3, true);
-        }
-      }
-      if (this.bossState && this.bossState.hp > 0 && !f.ultHitIds.has('__boss__') && Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 4.2) {
-        f.ultHitIds.add('__boss__');
-        this.damageBoss(85, f.id, undefined, true);
-      }
-    } else if (f.animal === 'bunny' && f.ultStepCount === 1 && f.grounded && f.body.velocity.y <= 0.5) {
-      f.ultStepCount = 2;
-      this.radialUltHit(f, 6.0, 34, 14.0, 9.5, '🐰 THIÊN THẠCH!');
-      if (this.bossState && this.bossState.hp > 0 && Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 7.0) {
-        this.damageBoss(115, f.id, undefined, true, 1.1);
-      }
-      const brks = this.arena.damageTileAt?.(pos.x, pos.y - 0.55, pos.z, 5.5, 80);
-      if (brks) {
-        for (const te of brks) this.emitEvent(te.type, te.x, te.y, te.z, { actorId: f.id, text: te.text, intensity: 1.2 });
-      }
-    } else if ((f.animal === 'panda' || f.animal === 'fox' || f.animal === 'pig') && f.ultTickCd <= 0) {
-      f.ultTickCd = 0.25;
-      if (f.animal === 'panda') f.spinY += 0.9;
-      for (const t of this.fighters) {
-        if (t.id === f.id || !t.alive || t.action === 'downed' || this.isFriendly(f, t) || f.ultHitIds.has(t.id)) continue;
-        if (Math.hypot(t.body.position.x - pos.x, t.body.position.z - pos.z) <= 2.3) {
-          f.ultHitIds.add(t.id);
-          const dx = t.body.position.x - pos.x;
-          const dz = t.body.position.z - pos.z;
-          const d = Math.hypot(dx, dz) || 1;
-          this.applyHitToTarget(f, t, 26, (dx / d) * 14, 7.2, (dz / d) * 14, f.animal === 'fox' ? '🔥 ĐUÔI LỬA!' : '💥 ỦI SẠCH!', undefined, 1.4, true);
-        }
-      }
-      if (this.bossState && this.bossState.hp > 0 && !f.ultHitIds.has('__boss__') && Math.hypot(this.bossState.x - pos.x, this.bossState.z - pos.z) <= 4.5) {
-        f.ultHitIds.add('__boss__');
-        this.damageBoss(95, f.id, undefined, true);
-      }
-    } else if (f.animal === 'golden' && f.ultTickCd <= 0) {
+    if (f.animal === 'golden' && f.ultTickCd <= 0) {
       f.ultTickCd = 0.25;
       f.stamina = PHYSICS.MAX_STAMINA;
       f.exhausted = false;
